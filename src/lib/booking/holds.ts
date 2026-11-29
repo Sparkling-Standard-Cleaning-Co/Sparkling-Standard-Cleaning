@@ -39,6 +39,8 @@ export interface BookingHold {
    * whole window until management secures the missing seat.
    */
   staffingPending?: boolean;
+  /** The hold relies on non-personnel planning capacity. */
+  planningPending?: boolean;
 }
 
 export type BookingStorageEnv = PaymentStorageEnv;
@@ -189,6 +191,10 @@ export function holdIsActive(hold: BookingHold | null): boolean {
 
 /** Resources a hold blocks. A legacy hold without ids conservatively blocks all. */
 export function holdResourceIds(hold: BookingHold): string[] {
+  // A planning hold reserves its own planning crew; the other planning crew
+  // remains available for a second customer. A real staffing-pending hold
+  // still blocks every resource because the missing seat could be any cleaner.
+  if (hold.planningPending) return hold.resourceIds ?? [];
   if (hold.staffingPending) return [];
   if (hold.resourceIds && hold.resourceIds.length > 0) return hold.resourceIds;
   return activeBookingResources().map((resource) => resource.id);
@@ -217,6 +223,7 @@ export async function createBookingHold(
     crewSize?: number;
     requiredCrewSize?: number;
     staffingPending?: boolean;
+    planningPending?: boolean;
   },
 ): Promise<{ ok: true; hold: BookingHold } | { ok: false; error: 'busy' | 'overlap' | 'invalid' }> {
   const start = new Date(input.start);
@@ -240,8 +247,9 @@ export async function createBookingHold(
     bookingConfig.maxCrewSize,
     Math.max(crewSize, Math.round(input.requiredCrewSize ?? crewSize)),
   );
+  const planningPending = Boolean(input.planningPending);
   const staffingPending =
-    Boolean(input.staffingPending) && requiredCrewSize > crewSize;
+    planningPending || (Boolean(input.staffingPending) && requiredCrewSize > crewSize);
   if (!staffingPending && requiredCrewSize !== crewSize) {
     return { ok: false, error: 'invalid' };
   }
@@ -265,6 +273,7 @@ export async function createBookingHold(
     crewSize,
     requiredCrewSize,
     ...(staffingPending ? { staffingPending: true } : {}),
+    ...(planningPending ? { planningPending: true } : {}),
   };
   return withDayLock(bucket, input.date, async () => {
     const existing = await listActiveHolds(bucket, input.date);

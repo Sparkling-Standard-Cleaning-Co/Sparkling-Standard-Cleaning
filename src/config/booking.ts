@@ -71,6 +71,15 @@ export const bookingConfig = {
   maxCrewSize: 2,
 
   /**
+   * Owner-authorized minimum planning capacity. The public scheduler always
+   * offers at least this many independent anchor crews, adding non-personnel
+   * planning crews only when the real active/bookable roster cannot supply
+   * them. Planning bookings remain staffing-pending until real cleaners are
+   * assigned.
+   */
+  minimumPlanningCrews: 2,
+
+  /**
    * Owner-approved multi-cleaner efficiency. Each additional cleaner adds this
    * fraction of a solo cleaner's output. Used only to plan the on-site crew
    * when a quote provides labor hours; the price itself is unchanged.

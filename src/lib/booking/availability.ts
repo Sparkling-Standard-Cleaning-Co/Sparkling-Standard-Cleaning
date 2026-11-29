@@ -36,6 +36,8 @@ export interface BookingResourceWindow {
    * resources default to anchor so historical configuration keeps working.
    */
   anchor?: boolean;
+  /** Non-personnel planning capacity; the booking must stay staffing-pending. */
+  planning?: boolean;
 }
 
 export interface ExistingJob {
@@ -99,6 +101,8 @@ export interface AvailableSlot {
    * is offered as a staffing-pending reservation.
    */
   crewSize?: number;
+  /** True when the slot relies on non-personnel planning capacity. */
+  planning?: boolean;
 }
 
 export interface AvailabilityResult {
@@ -418,6 +422,9 @@ export async function calculateAvailability(
         ? chooseCrew(feasible, 1, resourcesById, resourceOrder)
         : null);
     if (chosen) {
+      const planning = chosen.some(
+        (evaluation) => resourcesById.get(evaluation.resourceId)?.planning === true,
+      );
       slots.push({
         start: localPartsToIso(candidateStart),
         end: localPartsToIso(candidateEnd),
@@ -425,6 +432,7 @@ export async function calculateAvailability(
         endLabel: formatTime(candidateEnd, request.timeZone),
         resourceIds: chosen.map((evaluation) => evaluation.resourceId),
         crewSize,
+        ...(planning ? { planning: true } : {}),
       });
     }
     cursor = new Date(cursor.getTime() + slotMs);
@@ -515,6 +523,7 @@ export function calculateScheduleAvailability(
       startLabel: formatTime(candidateStart, request.timeZone),
       endLabel: formatTime(candidateEnd, request.timeZone),
       resourceIds: chosen.map((resource) => resource.id),
+      ...(chosen.some((resource) => resource.planning === true) ? { planning: true } : {}),
     });
   }
   return { available: slots.length > 0, enabled: true, ...(slots.length === 0 ? { reason: 'fully_booked' as const } : {}), slots };

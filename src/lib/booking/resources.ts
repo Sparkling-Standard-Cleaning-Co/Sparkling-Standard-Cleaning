@@ -24,6 +24,13 @@ export interface StaffBookingResource {
   isLead: boolean;
   /** A lead or solo cleaner can anchor an independent job. */
   anchor: boolean;
+  /**
+   * A planning crew is a non-personnel capacity placeholder used only when
+   * the real roster cannot provide the owner-authorized minimum. It is never
+   * written to team_members and every booking that uses it stays
+   * staffing-pending until a real cleaner is assigned.
+   */
+  planning?: boolean;
   workdays: ReadonlyArray<number>;
   workdayStart: string;
   workdayEnd: string;
@@ -195,6 +202,49 @@ export async function loadStaffResources(
     });
 }
 
+/**
+ * Applies the owner-authorized minimum planning capacity.
+ *
+ * The owner wants two concurrently operating crews available for customer
+ * reservations even while real employees are still onboarding or unassigned.
+ * Planning crews are added only up to the minimum; they are never stacked on
+ * top of two real anchor cleaners. A planning crew is not an employee record
+ * and any reservation that uses one remains staffing-pending.
+ */
+export function withPlanningCapacity(
+  resources: ReadonlyArray<StaffBookingResource>,
+): StaffBookingResource[] {
+  const existing = [...resources];
+  const anchors = existing.filter((resource) => resource.anchor).length;
+  const requiredAnchors = Math.max(bookingConfig.minimumPlanningCrews, anchors);
+  if (anchors >= requiredAnchors) return existing;
+  const result = [...existing];
+  let index = 1;
+  while (result.filter((resource) => resource.anchor).length < requiredAnchors) {
+    let id = `planning-crew-${index}`;
+    while (result.some((resource) => resource.bookingResourceId === id)) {
+      index += 1;
+      id = `planning-crew-${index}`;
+    }
+    result.push({
+      teamMemberId: id,
+      bookingResourceId: id,
+      displayName: `Planning Crew ${index}`,
+      adminUserId: null,
+      branchId: null,
+      isSolo: false,
+      isLead: true,
+      anchor: true,
+      planning: true,
+      workdays: bookingConfig.workdays,
+      workdayStart: bookingConfig.workdayStart,
+      workdayEnd: bookingConfig.workdayEnd,
+    });
+    index += 1;
+  }
+  return result;
+}
+
 export function toBookingResourceWindows(
   resources: ReadonlyArray<StaffBookingResource>,
   origin: LatLng,
@@ -206,6 +256,7 @@ export function toBookingResourceWindows(
     workdayEnd: resource.workdayEnd,
     origin,
     anchor: resource.anchor,
+    ...(resource.planning ? { planning: true } : {}),
   }));
 }
 

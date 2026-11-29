@@ -6,6 +6,12 @@
 
 import { bookingConfig, isPublicBookingStartMinutes } from '../../src/config/booking.ts';
 import { availabilityForDate, type BookingEnv } from '../../src/lib/booking/service.ts';
+import {
+  availabilityFailureCategory,
+  recordAvailabilityFailure,
+  recordAvailabilitySuccess,
+} from '../../src/lib/booking/availability-monitor.ts';
+import type { CommunicationEnv } from '../../src/lib/admin/communications.ts';
 import { localMinutesOfDay } from '../../src/lib/booking/time.ts';
 import { resolveServiceBranchForPoint, resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
@@ -37,7 +43,10 @@ function validDate(value: string | null): string | null {
   return Number.isFinite(parsed) ? value : null;
 }
 
-export async function onRequestGet(context: { request: Request; env: BookingEnv }): Promise<Response> {
+export async function onRequestGet(context: {
+  request: Request;
+  env: BookingEnv & CommunicationEnv;
+}): Promise<Response> {
   const { request, env } = context;
   if (throttled(request)) return json({ ok: false, error: 'rate_limited' }, 429);
   const url = new URL(request.url);
@@ -83,16 +92,42 @@ export async function onRequestGet(context: { request: Request; env: BookingEnv 
     });
   }
 
-  const result = await availabilityForDate(env, {
-    date,
-    durationMinutes: durationRaw,
-    ...(laborHours ? { laborHours } : {}),
-    destination: { lat, lng },
-    branchId: resolved.branch.id,
-  });
+  let result: Awaited<ReturnType<typeof availabilityForDate>>;
+  try {
+    result = await availabilityForDate(env, {
+      date,
+      durationMinutes: durationRaw,
+      ...(laborHours ? { laborHours } : {}),
+      destination: { lat, lng },
+      branchId: resolved.branch.id,
+      planningCapacity: true,
+    });
+  } catch (error) {
+    console.error('[availability] internal_error', {
+      name: error instanceof Error ? error.name : 'unknown',
+    });
+    await recordAvailabilityFailure(env.DB ?? null, env, {
+      branchId: resolved.branch.id,
+      category: 'internal_error',
+    }).catch(() => undefined);
+    return json(
+      { ok: true, enabled: false, reason: 'availability_unavailable', slots: [] },
+      503,
+    );
+  }
   if (!result.ok) {
+    const category = availabilityFailureCategory(result.reason);
+    if (category) {
+      await recordAvailabilityFailure(env.DB ?? null, env, {
+        branchId: resolved.branch.id,
+        category,
+      }).catch(() => undefined);
+    }
     return json({ ok: true, enabled: false, reason: result.reason, slots: [] });
   }
+  await recordAvailabilitySuccess(env.DB ?? null, env, {
+    branchId: resolved.branch.id,
+  }).catch(() => undefined);
   // The public estimator offers morning and afternoon start windows only.
   // Times outside those windows remain valid for owner/admin scheduling but
   // are not customer-selectable here.

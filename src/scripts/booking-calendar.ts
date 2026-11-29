@@ -178,6 +178,7 @@ export function initBookingCalendar(
   const timesRetryButton = root.querySelector<HTMLButtonElement>('[data-calendar-times-retry]');
   const loadingEl = root.querySelector<HTMLElement>('[data-calendar-loading]');
   const monthLoadingEl = root.querySelector<HTMLElement>('[data-calendar-month-loading]');
+  const monthStatusEl = root.querySelector<HTMLElement>('[data-calendar-month-status]');
   const emptyEl = root.querySelector<HTMLElement>('[data-calendar-empty]');
   const timeNote = root.querySelector<HTMLElement>('[data-calendar-time-note]');
   const dateInput = root.querySelector<HTMLInputElement>('[data-calendar-date-input]');
@@ -205,6 +206,7 @@ export function initBookingCalendar(
   let timesAbort: AbortController | null = null;
   let timesLoading = false;
   let loadedTimesDate = '';
+  let monthErrorReason = '';
 
   function setTimesLoading(loading: boolean): void {
     timesLoading = loading;
@@ -548,10 +550,22 @@ export function initBookingCalendar(
             'This address is outside the standard online booking area. Request a reservation and our team will review travel and availability with you.',
           branch_not_bookable:
             'Online booking is not open for this branch yet. Request a reservation and our team will follow up.',
+          booking_not_enabled:
+            'Online booking is temporarily unavailable. Choose a preferred start below, or request a reservation and our team will confirm your appointment personally.',
           no_public_start_window:
             'No public appointment start is available on this date. Choose another date.',
           travel_unavailable:
             'We could not verify travel to this address. Confirm the address pin, or request a reservation and we will review it personally.',
+          calendar_unavailable:
+            'We could not load live times for this address right now. Choose a preferred start below, or request a reservation and our team will confirm your appointment personally.',
+          auth_failed:
+            'We could not load live times for this address right now. Choose a preferred start below, or request a reservation and our team will confirm your appointment personally.',
+          booking_store_not_configured:
+            'We could not load live times for this address right now. Choose a preferred start below, or request a reservation and our team will confirm your appointment personally.',
+          crew_unavailable:
+            'We could not load live times for this address right now. Choose a preferred start below, or request a reservation and our team will confirm your appointment personally.',
+          availability_unavailable:
+            'We could not load live times for this address right now. Choose a preferred start below, or request a reservation and our team will confirm your appointment personally.',
         };
         const message = data.reason ? messages[data.reason] : '';
         setStatus(message || 'We could not load live times for this address. Choose a preferred start or request a reservation, and our team will confirm with you.', 'error');
@@ -597,11 +611,25 @@ export function initBookingCalendar(
     return from <= to ? { from, to } : null;
   }
 
+  function monthRecoveryMessage(reason: string): string {
+    if (reason === 'service_area_inquiry_required') {
+      return 'This address is outside the standard online booking area. You can still choose a preferred date and time; our team will review travel and availability with you.';
+    }
+    if (reason === 'branch_not_bookable') {
+      return 'Online booking is not open for this branch yet. Choose a preferred date and time and our team will follow up.';
+    }
+    if (reason === 'booking_not_enabled') {
+      return 'Online booking is temporarily unavailable. Choose a preferred date and time and our team will confirm your appointment personally.';
+    }
+    return 'Live availability could not be loaded right now. You can still choose a date and preferred time below; our team will confirm your appointment personally. No payment can start until a time is held.';
+  }
+
   async function loadMonthAvailability(force = false): Promise<void> {
     const range = monthRange();
     const point = coordinates();
     if (!range) {
       monthState = 'idle';
+      monthErrorReason = '';
       monthDays.clear();
       renderCalendar();
       return;
@@ -612,6 +640,7 @@ export function initBookingCalendar(
     const cached = monthCache.get(key);
     if (!force && cached && Date.now() - cached.at < 5 * 60_000) {
       monthDays = new Map(cached.days.map((day) => [day.date, day]));
+      monthErrorReason = '';
       monthState = 'ready';
       renderCalendar();
       return;
@@ -622,6 +651,7 @@ export function initBookingCalendar(
     monthAbort = controller;
     const timeoutId = window.setTimeout(() => controller.abort(), 15_000);
     monthState = 'loading';
+    monthErrorReason = '';
     monthDays.clear();
     renderCalendar();
     try {
@@ -634,15 +664,18 @@ export function initBookingCalendar(
       });
       const response = await fetch(`/api/availability-month?${params}`, {
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(15_000),
+        signal: controller.signal,
       });
+      window.clearTimeout(timeoutId);
       if (seq !== monthSeq) return;
       const data = (await response.json().catch(() => ({}))) as {
         ok?: boolean;
         enabled?: boolean;
+        reason?: string;
         days?: MonthDay[];
       };
       if (!response.ok || data.ok !== true || data.enabled !== true || !Array.isArray(data.days)) {
+        monthErrorReason = typeof data.reason === 'string' ? data.reason : 'availability_unavailable';
         monthState = 'error';
         monthDays.clear();
         renderCalendar();
@@ -651,12 +684,14 @@ export function initBookingCalendar(
       const days = data.days.filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day.date));
       monthCache.set(key, { at: Date.now(), days });
       monthDays = new Map(days.map((day) => [day.date, day]));
+      monthErrorReason = '';
       monthState = 'ready';
       if (retryButton) retryButton.hidden = true;
       renderCalendar();
     } catch {
       window.clearTimeout(timeoutId);
       if (seq !== monthSeq) return;
+      monthErrorReason = 'availability_unavailable';
       monthState = 'error';
       monthDays.clear();
       renderCalendar();
@@ -687,6 +722,11 @@ export function initBookingCalendar(
   function renderCalendar(): void {
     monthLabelEl.textContent = monthLabel(viewYear, viewMonth);
     if (monthLoadingEl) monthLoadingEl.hidden = monthState !== 'loading';
+    if (monthStatusEl) {
+      const showRecovery = monthState === 'error';
+      monthStatusEl.hidden = !showRecovery;
+      monthStatusEl.textContent = showRecovery ? monthRecoveryMessage(monthErrorReason) : '';
+    }
     const first = new Date(Date.UTC(viewYear, viewMonth, 1, 12));
     const daysInMonth = new Date(Date.UTC(viewYear, viewMonth + 1, 0, 12)).getUTCDate();
     const leading = first.getUTCDay();

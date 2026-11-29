@@ -3,6 +3,11 @@
 // calendar display name/timezone and event counts. It never returns credentials,
 // calendar IDs, customer names, addresses or event details.
 import { bookingConfig } from '../../src/config/booking.ts';
+import { BRANCH_PENSACOLA } from '../../src/config/branches.ts';
+import {
+  availabilityForDate,
+  type BookingEnv,
+} from '../../src/lib/booking/service.ts';
 import {
   calendarJobsForDate,
   calendarStatus,
@@ -11,8 +16,10 @@ import {
 } from '../../src/lib/booking/google-calendar.ts';
 import { bookingStore, type BookingStorageEnv } from '../../src/lib/booking/holds.ts';
 import type { RoutingEnv } from '../../src/lib/travel/server-routing.ts';
+import type { D1Database } from '../../src/lib/admin/d1.ts';
 
 interface Env extends GoogleCalendarEnv, BookingStorageEnv, RoutingEnv {
+  DB?: D1Database;
   BOOKING_OWNER_TOKEN?: string;
 }
 
@@ -59,11 +66,32 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     booking_store: Boolean(bookingStore(env)),
     travel_origin: Boolean(env.TRAVEL_ORIGIN?.trim()),
   };
+  const roster = env.DB
+    ? await env.DB
+        .prepare(
+          `SELECT COUNT(*) AS total,
+                  SUM(CASE WHEN status = 'active' AND is_bookable = 1 AND booking_resource_id <> '' THEN 1 ELSE 0 END) AS bookable,
+                  SUM(CASE WHEN status = 'active' AND is_bookable = 1 AND booking_resource_id <> ''
+                            AND (is_solo = 1 OR is_lead = 1) THEN 1 ELSE 0 END) AS anchors
+           FROM team_members`,
+        )
+        .first<{ total: number; bookable: number; anchors: number }>()
+        .catch(() => null)
+    : null;
+  const realAnchors = Math.max(0, Number(roster?.anchors ?? 0));
+  const scheduling = {
+    realBookableResources: Math.max(0, Number(roster?.bookable ?? 0)),
+    realAnchorCrews: realAnchors,
+    minimumPlanningCrews: bookingConfig.minimumPlanningCrews,
+    planningCrews: Math.max(bookingConfig.minimumPlanningCrews, realAnchors),
+    rosterReadable: Boolean(roster),
+  };
   if (!googleConfigured(env)) {
     return json({
       ok: true,
       enabled: bookingConfig.enabled,
       configured,
+      scheduling,
       calendar: { connected: false, reason: 'not_configured' },
     });
   }
@@ -73,6 +101,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       ok: true,
       enabled: bookingConfig.enabled,
       configured,
+      scheduling,
       calendar: { connected: false, reason: status.reason ?? 'calendar_unavailable' },
     });
   }
@@ -82,10 +111,45 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     calendarJobsForDate(env, today, bookingConfig.timeZone),
     calendarJobsForDate(env, tomorrow, bookingConfig.timeZone),
   ]);
+  const probeRequested = new URL(request.url).searchParams.get('probe') === '1';
+  let probe: Record<string, unknown> | null = null;
+  if (probeRequested) {
+    const probeDate = localDate(2);
+    try {
+      const result = await availabilityForDate(env as BookingEnv, {
+        date: probeDate,
+        durationMinutes: 120,
+        laborHours: 8,
+        destination: { lat: 30.4213, lng: -87.2169 },
+        branchId: BRANCH_PENSACOLA,
+        planningCapacity: true,
+      });
+      probe = {
+        date: probeDate,
+        ok: result.ok,
+        reason: result.ok ? null : result.reason,
+        slotCount: result.ok ? result.availability.slots.length : 0,
+        available: result.ok ? result.availability.available : false,
+        planningCapacityUsed: result.ok
+          ? result.availability.slots.some((slot) => slot.planning === true)
+          : false,
+      };
+    } catch (error) {
+      probe = {
+        date: probeDate,
+        ok: false,
+        reason: 'internal_error',
+        slotCount: 0,
+        available: false,
+        errorName: error instanceof Error ? error.name : 'unknown',
+      };
+    }
+  }
   return json({
     ok: true,
     enabled: bookingConfig.enabled,
     configured,
+    scheduling,
     calendar: {
       connected: true,
       name: status.calendarName ?? bookingConfig.calendarName,
@@ -96,6 +160,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       tomorrowEventCount: tomorrowEvents.ok ? tomorrowEvents.jobs.length : null,
       eventReadOk: todayEvents.ok && tomorrowEvents.ok,
     },
+    ...(probe ? { probe } : {}),
     confirmationMode: bookingConfig.confirmationMode,
     autoConfirmAllowed: bookingConfig.autoConfirmAllowed,
     holdsMinutes: bookingConfig.holdMinutes,

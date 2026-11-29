@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 
 import type { D1Database, D1PreparedStatement, D1Result } from '../src/lib/admin/d1.ts';
 import { calculateAvailability, type BookingResourceWindow, type ExistingJob } from '../src/lib/booking/availability.ts';
-import { loadStaffResources } from '../src/lib/booking/resources.ts';
+import { loadStaffResources, withPlanningCapacity, type StaffBookingResource } from '../src/lib/booking/resources.ts';
 import { zonedTimeToUtc } from '../src/lib/booking/time.ts';
 
 class SqlStatement implements D1PreparedStatement {
@@ -184,9 +184,75 @@ test('the database roster drives qualifications, bookability and time off', asyn
   assert.equal(noAnchor.available, false);
 });
 
-test('an entirely inactive or unbookable roster yields zero capacity, never a fallback cleaner', async () => {
+test('an entirely inactive or unbookable roster yields zero real capacity, never a fallback cleaner', async () => {
   const db = migratedDb();
   db.raw.prepare("UPDATE team_members SET status = 'inactive'").run();
   const roster = await loadStaffResources(db, DATE);
   assert.deepEqual(roster, []);
+});
+
+function staffResource(
+  id: string,
+  anchor: boolean,
+  planning = false,
+): StaffBookingResource {
+  return {
+    teamMemberId: id,
+    bookingResourceId: id,
+    displayName: id,
+    adminUserId: null,
+    branchId: null,
+    isSolo: anchor,
+    isLead: anchor,
+    anchor,
+    ...(planning ? { planning: true } : {}),
+    workdays: [0, 1, 2, 3, 4, 5, 6],
+    workdayStart: '07:00',
+    workdayEnd: '19:00',
+  };
+}
+
+test('the public planning capacity supplies two anchor crews when the roster is empty', () => {
+  const planned = withPlanningCapacity([]);
+  assert.equal(planned.length, 2);
+  assert.equal(planned.filter((member) => member.anchor).length, 2);
+  assert.equal(planned.every((member) => member.planning === true), true);
+});
+
+test('one real anchor receives one planning crew, never two stacked crews', () => {
+  const planned = withPlanningCapacity([staffResource('hayli', true)]);
+  assert.equal(planned.length, 2);
+  assert.equal(planned.filter((member) => member.anchor).length, 2);
+  assert.equal(planned.filter((member) => member.planning === true).length, 1);
+});
+
+test('two real anchors are not supplemented with planning crews', () => {
+  const planned = withPlanningCapacity([
+    staffResource('hayli', true),
+    staffResource('second', true),
+  ]);
+  assert.equal(planned.length, 2);
+  assert.equal(planned.some((member) => member.planning === true), false);
+});
+
+test('helpers cannot create a crew on their own, so planning anchors are added', () => {
+  const planned = withPlanningCapacity([
+    staffResource('helper-1', false),
+    staffResource('helper-2', false),
+  ]);
+  assert.equal(planned.filter((member) => member.anchor).length, 2);
+  assert.equal(planned.filter((member) => member.planning === true).length, 2);
+});
+
+test('a planning-only availability slot is marked for the staffing-pending path', async () => {
+  const planned = withPlanningCapacity([]);
+  const result = await availability(
+    planned.map((member) => ({
+      ...resource(member.bookingResourceId, member.anchor),
+      ...(member.planning ? { planning: true } : {}),
+    })),
+  );
+  assert.equal(result.available, true);
+  assert.ok(result.slots.length > 0);
+  assert.equal(result.slots[0]?.planning, true);
 });

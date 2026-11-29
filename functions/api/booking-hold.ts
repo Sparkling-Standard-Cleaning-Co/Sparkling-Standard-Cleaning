@@ -2,6 +2,12 @@
 // slot. A hold is never a confirmed booking.
 import { bookingConfig, isPublicBookingStartMinutes } from '../../src/config/booking.ts';
 import { availabilityForDate, type BookingEnv } from '../../src/lib/booking/service.ts';
+import {
+  availabilityFailureCategory,
+  recordAvailabilityFailure,
+  recordAvailabilitySuccess,
+} from '../../src/lib/booking/availability-monitor.ts';
+import type { CommunicationEnv } from '../../src/lib/admin/communications.ts';
 import { localMinutesOfDay } from '../../src/lib/booking/time.ts';
 import { bookingStore, createBookingHold, type BookingStorageEnv } from '../../src/lib/booking/holds.ts';
 import { resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
@@ -13,7 +19,7 @@ import {
   consumePublicRateLimit,
 } from '../../src/lib/public-rate-limit.ts';
 
-interface Env extends BookingEnv, BookingStorageEnv {}
+interface Env extends BookingEnv, BookingStorageEnv, CommunicationEnv {}
 
 const hits = new Map<string, { count: number; reset: number }>();
 
@@ -101,16 +107,39 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
   // the other cleaner can still be offered instead of failing the customer.
   let lastError = 'slot_unavailable';
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    const availability = await availabilityForDate(env, {
-      date,
-      durationMinutes,
-      ...(laborHours ? { laborHours } : {}),
-      destination: { lat, lng },
-      branchId: resolved.branch.id,
-    });
+    let availability: Awaited<ReturnType<typeof availabilityForDate>>;
+    try {
+      availability = await availabilityForDate(env, {
+        date,
+        durationMinutes,
+        ...(laborHours ? { laborHours } : {}),
+        destination: { lat, lng },
+        branchId: resolved.branch.id,
+        planningCapacity: true,
+      });
+    } catch (error) {
+      console.error('[booking-hold] availability_internal_error', {
+        name: error instanceof Error ? error.name : 'unknown',
+      });
+      await recordAvailabilityFailure(env.DB ?? null, env, {
+        branchId: resolved.branch.id,
+        category: 'internal_error',
+      }).catch(() => undefined);
+      return json({ ok: false, error: 'availability_unavailable' }, 503);
+    }
     if (!availability.ok) {
+      const category = availabilityFailureCategory(availability.reason);
+      if (category) {
+        await recordAvailabilityFailure(env.DB ?? null, env, {
+          branchId: resolved.branch.id,
+          category,
+        }).catch(() => undefined);
+      }
       return json({ ok: false, error: availability.reason }, 409);
     }
+    await recordAvailabilitySuccess(env.DB ?? null, env, {
+      branchId: resolved.branch.id,
+    }).catch(() => undefined);
     if (
       !isPublicBookingStartMinutes(
         localMinutesOfDay(new Date(requestedStart), availability.timeZone),
@@ -125,7 +154,9 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       return json({ ok: false, error: 'slot_unavailable' }, 409);
     }
     const requiredCrewSize = Math.max(1, Math.round(exact.crewSize ?? exact.resourceIds.length));
-    const staffingPending = exact.resourceIds.length < requiredCrewSize;
+    const planningPending = exact.planning === true;
+    const staffingPending =
+      exact.resourceIds.length < requiredCrewSize || planningPending;
     if (staffingPending && !bookingConfig.allowStaffingPendingReservation) {
       return json({ ok: false, error: 'crew_unavailable' }, 409);
     }
@@ -144,6 +175,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       crewSize: exact.resourceIds.length,
       requiredCrewSize,
       staffingPending,
+      planningPending,
     });
     if (created.ok) {
       return json({
@@ -158,10 +190,11 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         requiredCrewSize,
         ...(staffingPending
           ? {
-              staffingNote:
-                'This time is held for you. The cleaning needs a crew of ' +
-                requiredCrewSize +
-                ' cleaners; our team will confirm the crew before your service. Your appointment time is preserved.',
+              staffingNote: planningPending
+                ? 'This time is held for you. Our team will assign the cleaning crew before your service. Your appointment time is preserved.'
+                : 'This time is held for you. The cleaning needs a crew of ' +
+                  requiredCrewSize +
+                  ' cleaners; our team will confirm the crew before your service. Your appointment time is preserved.',
             }
           : {}),
         notice:

@@ -114,6 +114,59 @@ test('a legacy hold with no resource assignment conservatively blocks every clea
   if (!second.ok) assert.equal(second.error, 'overlap');
 });
 
+test('a planning-capacity hold remains staffing-pending until real cleaners are assigned', async () => {
+  const bucket = new FakeLedger();
+  const created = await createBookingHold(bucket, {
+    ...slot,
+    resourceIds: ['planning-crew-1'],
+    crewSize: 1,
+    requiredCrewSize: 1,
+    staffingPending: true,
+    planningPending: true,
+  });
+  assert.equal(created.ok, true);
+  if (!created.ok) return;
+  assert.equal(created.hold.staffingPending, true);
+  assert.equal(created.hold.planningPending, true);
+  assert.equal(created.hold.requiredCrewSize, 1);
+  assert.deepEqual(created.hold.resourceIds, ['planning-crew-1']);
+});
+
+test('two planning crews can hold the same time while a repeated crew is blocked', async () => {
+  const bucket = new FakeLedger();
+  const first = await createBookingHold(bucket, {
+    ...slot,
+    resourceIds: ['planning-crew-1'],
+    crewSize: 1,
+    requiredCrewSize: 1,
+    staffingPending: true,
+    planningPending: true,
+  });
+  assert.equal(first.ok, true);
+  const second = await createBookingHold(bucket, {
+    ...slot,
+    reference: 'SS-20261027-PLAN2',
+    resourceIds: ['planning-crew-2'],
+    crewSize: 1,
+    requiredCrewSize: 1,
+    staffingPending: true,
+    planningPending: true,
+  });
+  assert.equal(second.ok, true);
+  const duplicate = await createBookingHold(bucket, {
+    ...slot,
+    reference: 'SS-20261027-PLAN3',
+    resourceIds: ['planning-crew-1'],
+    crewSize: 1,
+    requiredCrewSize: 1,
+    staffingPending: true,
+    planningPending: true,
+  });
+  assert.equal(duplicate.ok, false);
+  if (!duplicate.ok) assert.equal(duplicate.error, 'overlap');
+  assert.equal((await listActiveHolds(bucket, slot.date)).length, 2);
+});
+
 test('a repeated paid confirmation returns the existing calendar event', async () => {
   const bucket = new FakeLedger();
   const created = await createBookingHold(bucket, slot);

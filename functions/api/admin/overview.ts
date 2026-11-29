@@ -14,6 +14,7 @@ import {
   readAlertStates,
   type OperationalAlertAction,
 } from '../../../src/lib/admin/operational-alerts.ts';
+import { readAvailabilityAlerts } from '../../../src/lib/booking/availability-monitor.ts';
 
 interface Env extends AdminDbEnv {}
 
@@ -290,6 +291,22 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       'staffing.pending',
     ];
     const alertStates = await readAlertStates(db, alertKeys);
+    const availabilityAlerts = await readAvailabilityAlerts(
+      db,
+      actor.role === 'owner' ? null : actor.branchId,
+    );
+    for (const alert of availabilityAlerts) {
+      alertStates.set(alert.alert_key, {
+        alert_key: alert.alert_key,
+        status: alert.status,
+        acknowledged_at: alert.acknowledged_at,
+        resolved_at: alert.resolved_at,
+        resolution_note: alert.resolution_note,
+        dismissed_at: alert.dismissed_at,
+        updated_at: alert.updated_at,
+        last_seen_at: alert.last_seen_at,
+      });
+    }
     const nowMs = Date.now();
     const [
       checkoutRows,
@@ -468,6 +485,32 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         ...(state?.dismissed_at ? { dismissedAt: state.dismissed_at } : {}),
       });
     };
+
+    for (const alert of availabilityAlerts) {
+      const detail = alert.detail;
+      const active = detail.active === true || detail.active === 1;
+      addAlert({
+        key: alert.alert_key,
+        kind: 'booking_availability',
+        severity: 'high',
+        title: alert.title || 'Residential booking availability failure',
+        message: `${Math.max(0, Number(detail.count) || 0)} customer availability failure(s) recorded${active ? '; the latest check failed' : '; a later check recovered'}.`,
+        explanation:
+          alert.explanation ||
+          'Customers may be unable to retrieve or reserve appointment times while this remains active.',
+        rootCause: alert.root_cause || String(detail.category ?? 'unknown'),
+        recommendation:
+          alert.recommendation ||
+          'Check the booking calendar, hold store and deploy health, then verify the public estimator before closing the incident.',
+        count: active ? Math.max(1, Number(detail.count) || 1) : 0,
+        firstSeen: alert.first_seen_at || null,
+        lastSeen: alert.last_seen_at || null,
+        view: 'calendar',
+        ...(detail.branch ? { branchId: String(detail.branch) } : {}),
+        records: [],
+        canRecheck: true,
+      });
+    }
 
     const pendingFirst = stringOrNull((pendingRequestRows.results ?? []).at(-1)?.created_at);
     const pendingLast = stringOrNull((pendingRequestRows.results ?? [])[0]?.created_at);

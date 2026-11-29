@@ -68,6 +68,7 @@ const { id = 'estimate-calendar' } = Astro.props;
         <span class="booking-calendar__legend-key"><span class="booking-calendar__window is-full"></span> Unavailable</span>
       </div>
       <button class="btn btn--ghost btn--small" type="button" data-calendar-retry hidden>Retry availability</button>
+      <p class="booking-calendar__status small" data-calendar-month-status role="status" aria-live="polite" hidden></p>
       <p class="booking-calendar__loading" data-calendar-month-loading hidden role="status" aria-live="polite">
         <span class="booking-calendar__spinner" aria-hidden="true"></span>
         Checking calendar availability…

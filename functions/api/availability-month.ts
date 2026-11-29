@@ -1,4 +1,10 @@
 ﻿import { availabilityForRange, scheduleAvailabilityForRange, type BookingEnv } from '../../src/lib/booking/service.ts';
+import {
+  availabilityFailureCategory,
+  recordAvailabilityFailure,
+  recordAvailabilitySuccess,
+} from '../../src/lib/booking/availability-monitor.ts';
+import type { CommunicationEnv } from '../../src/lib/admin/communications.ts';
 import { resolveServiceBranchForPoint, resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
 
@@ -21,7 +27,10 @@ function validDate(value: string | null): string | null {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   return Number.isFinite(Date.parse(`${value}T12:00:00Z`)) ? value : null;
 }
-export async function onRequestGet(context: { request: Request; env: BookingEnv }): Promise<Response> {
+export async function onRequestGet(context: {
+  request: Request;
+  env: BookingEnv & CommunicationEnv;
+}): Promise<Response> {
   const { request, env } = context;
   if (throttled(request)) return json({ ok: false, error: 'rate_limited' }, 429);
   const url = new URL(request.url);
@@ -53,21 +62,61 @@ export async function onRequestGet(context: { request: Request; env: BookingEnv 
   if (!resolved.branch.bookable) {
     return json({ ok: true, enabled: false, reason: 'branch_not_bookable', days: [] });
   }
-  const result = hasPoint
-    ? await availabilityForRange(env, {
-        from,
-        to,
-        durationMinutes: durationRaw,
-        destination: { lat, lng },
+  let result: Awaited<ReturnType<typeof availabilityForRange>>;
+  try {
+    result = hasPoint
+      ? await availabilityForRange(env, {
+          from,
+          to,
+          durationMinutes: durationRaw,
+          destination: { lat, lng },
+          branchId: resolved.branch.id,
+        })
+      : await scheduleAvailabilityForRange(env, {
+          from,
+          to,
+          durationMinutes: durationRaw,
+          branchId: resolved.branch.id,
+        });
+  } catch (error) {
+    console.error('[availability-month] internal_error', {
+      name: error instanceof Error ? error.name : 'unknown',
+    });
+    await recordAvailabilityFailure(env.DB ?? null, env, {
+      branchId: resolved.branch.id,
+      category: 'internal_error',
+    }).catch(() => undefined);
+    return json(
+      { ok: true, enabled: false, reason: 'availability_unavailable', days: [] },
+      503,
+    );
+  }
+  if (!result.ok) {
+    const category = availabilityFailureCategory(result.reason);
+    if (category) {
+      await recordAvailabilityFailure(env.DB ?? null, env, {
         branchId: resolved.branch.id,
-      })
-    : await scheduleAvailabilityForRange(env, {
-        from,
-        to,
-        durationMinutes: durationRaw,
+        category,
+      }).catch(() => undefined);
+    }
+    return json({ ok: true, enabled: false, reason: result.reason, days: [] });
+  }
+  const systemicDays = result.days
+    .map((day) => ({ day, category: day.reason ? availabilityFailureCategory(day.reason) : null }))
+    .filter((entry) => !entry.day.known && entry.category);
+  if (result.days.length > 0 && systemicDays.length === result.days.length) {
+    const category = systemicDays[0]?.category;
+    if (category) {
+      await recordAvailabilityFailure(env.DB ?? null, env, {
         branchId: resolved.branch.id,
-      });
-  if (!result.ok) return json({ ok: true, enabled: false, reason: result.reason, days: [] });
+        category,
+      }).catch(() => undefined);
+    }
+  } else {
+    await recordAvailabilitySuccess(env.DB ?? null, env, {
+      branchId: resolved.branch.id,
+    }).catch(() => undefined);
+  }
   return json({
     ok: true,
     enabled: true,

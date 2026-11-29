@@ -179,6 +179,7 @@ export async function autoConfirmPaidBooking(
     ...(hold.branchId === 'branch_pensacola' || hold.branchId === 'branch_tampa'
       ? { branchId: hold.branchId }
       : {}),
+    planningCapacity: true,
     ignoreHoldId: hold.id,
   });
   if (!availability.ok) return { ok: false, reason: availability.reason };

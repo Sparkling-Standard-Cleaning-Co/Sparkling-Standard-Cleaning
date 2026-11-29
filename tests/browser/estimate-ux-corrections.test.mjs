@@ -139,6 +139,10 @@ async function setupPage(options = {}) {
   await page.route('**/api/availability**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path.endsWith('/availability-month')) {
+      if (options.monthAvailability) {
+        await options.monthAvailability(route);
+        return;
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -444,6 +448,41 @@ test('availability shows loading feedback, clears it, and offers a working retry
     );
     await page.click('[data-period="afternoon"]');
     await page.waitForSelector('[data-calendar-picker]', { state: 'visible' });
+  } finally {
+    await context.close();
+  }
+});
+
+test('a month availability outage preserves the address and offers a preferred-time recovery', async () => {
+  const { context, page } = await setupPage({
+    monthAvailability: async (route) => {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: false,
+          error: 'availability_unavailable',
+          reason: 'calendar_unavailable',
+        }),
+      });
+    },
+  });
+  try {
+    await confirmAddress(page);
+    await page.waitForSelector('[data-calendar-month-status]:not([hidden])');
+    assert.match(
+      (await page.textContent('[data-calendar-month-status]')) ?? '',
+      /You can still choose a date and preferred time/i,
+    );
+    assert.equal(await page.inputValue('#est-address'), '100 S Baylen St');
+    await page.fill('#est-date', BOOKING_DATE);
+    await page.waitForSelector('[data-period="afternoon"]:not([disabled])', { state: 'visible' });
+    await page.click('[data-period="afternoon"]');
+    await page.waitForSelector('[data-calendar-picker]', { state: 'visible' });
+    assert.match(
+      (await page.textContent('[data-calendar-status]')) ?? '',
+      /Preferred (time selected|start saved)/i,
+    );
   } finally {
     await context.close();
   }

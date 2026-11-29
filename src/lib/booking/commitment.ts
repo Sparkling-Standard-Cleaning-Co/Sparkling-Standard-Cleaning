@@ -364,7 +364,6 @@ export async function commitConfirmedBooking(
   // an operational gap, not a reason to reject the paid reservation.
   const crewSize = Math.max(1, hold?.crewSize ?? hold?.resourceIds?.length ?? 1);
   const requiredCrewSize = Math.max(crewSize, hold?.requiredCrewSize ?? crewSize);
-  const staffingPending = Boolean(hold?.staffingPending) && requiredCrewSize > crewSize;
   const existingEventId = await deps.findEvent(calendarEnv, reference);
   const existingEvent = existingEventId ? await deps.getEvent(calendarEnv, existingEventId).catch(() => null) : null;
   const usableEvent = existingEvent && existingEvent.status !== 'cancelled' ? existingEvent : null;
@@ -374,6 +373,7 @@ export async function commitConfirmedBooking(
     destination,
     branchId: branchId === 'branch_tampa' ? 'branch_tampa' : 'branch_pensacola',
     crewSize,
+    planningCapacity: true,
     ...(hold?.id ? { ignoreHoldId: hold.id } : {}),
     ...(usableEvent ? { excludeEventIds: [usableEvent.id] } : {}),
   });
@@ -382,9 +382,15 @@ export async function commitConfirmedBooking(
     (slot) => slot.start === start && slot.end === end,
   );
   if (!exact) return { ok: false, reason: 'slot_unavailable' };
+  const planningPending = exact.planning === true;
+  const staffingPending =
+    planningPending ||
+    (Boolean(hold?.staffingPending) && requiredCrewSize > crewSize);
   const resourceIds = exact.resourceIds;
   const staffingReason = staffingPending
-    ? `Requires ${requiredCrewSize} cleaners to finish inside the operating window; ${resourceIds.length} assigned.`
+    ? planningPending
+      ? `Reserved on planning capacity; assign ${requiredCrewSize} real cleaner(s) before service.`
+      : `Requires ${requiredCrewSize} cleaners to finish inside the operating window; ${resourceIds.length} assigned.`
     : '';
 
   let eventId = usableEvent?.id;
@@ -513,7 +519,8 @@ export async function commitConfirmedBooking(
       resourceIds,
       crewSize: resourceIds.length,
       requiredCrewSize,
-      ...(staffingPending ? { staffingPending: true } : {}),
+      staffingPending,
+      planningPending,
     };
     await writeLedgerJson(bucket, holdKey(hold.id), updated);
     const pending = await getPendingBookingRequest(bucket, requestIdForHold(hold.id));

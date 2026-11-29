@@ -24,7 +24,7 @@ import {
   type BookingResourceWindow,
   type ExistingJob,
 } from './availability.ts';
-import { loadStaffResources, toBookingResourceWindows } from './resources.ts';
+import { loadStaffResources, toBookingResourceWindows, withPlanningCapacity } from './resources.ts';
 import type { AdminDbEnv, D1Database } from '../admin/d1.ts';
 import { formatLocalTime } from './time.ts';
 import { bookingStore, listActiveHolds, type BookingStorageEnv } from './holds.ts';
@@ -73,6 +73,12 @@ export interface AvailabilityInput {
   crewSize?: number;
   /** Total person-hours from the verified quote; enables crew planning. */
   laborHours?: number;
+  /**
+   * Apply the owner-authorized minimum planning capacity. Enabled only for
+   * public customer availability and the hold/commitment revalidation path;
+   * owner manual booking and recurring administration keep real-roster rules.
+   */
+  planningCapacity?: boolean;
   /** Force an owner-selected resource assignment. */
   requiredResourceIds?: ReadonlyArray<string>;
   now?: Date;
@@ -122,10 +128,12 @@ export async function availabilityForDate(
     start: new Date(hold.start),
     end: new Date(hold.end),
     location: hold.destination,
-    // A staffing-pending hold reserves the time for the whole operation until
-    // management secures the missing seat. It must block more capacity, never
-    // less, so another customer cannot double-book the window.
-    ...(!hold.staffingPending && hold.resourceIds && hold.resourceIds.length > 0
+    // A planning hold reserves its own planning crew and leaves the second
+    // crew available. A real staffing-pending hold blocks every resource
+    // because the missing seat could be any cleaner.
+    ...((hold.planningPending || !hold.staffingPending) &&
+    hold.resourceIds &&
+    hold.resourceIds.length > 0
       ? { resourceIds: hold.resourceIds }
       : {}),
   }));
@@ -169,7 +177,10 @@ export async function availabilityForDate(
     Math.max(1, Math.round(input.crewSize ?? bookingConfig.defaultCrewSize)),
   );
   const staff = await loadStaffResources(env.DB, input.date);
-  const resources: BookingResourceWindow[] = toBookingResourceWindows(staff, origin);
+  const resources: BookingResourceWindow[] = toBookingResourceWindows(
+    input.planningCapacity ? withPlanningCapacity(staff) : staff,
+    origin,
+  );
   const availability = await calculateAvailability(
     {
       date: input.date,
@@ -311,7 +322,9 @@ export async function availabilityForRange(
       start: new Date(hold.start),
       end: new Date(hold.end),
       location: hold.destination,
-      ...(!hold.staffingPending && hold.resourceIds && hold.resourceIds.length > 0
+      ...((hold.planningPending || !hold.staffingPending) &&
+      hold.resourceIds &&
+      hold.resourceIds.length > 0
         ? { resourceIds: hold.resourceIds }
         : {}),
     }));
@@ -324,7 +337,10 @@ export async function availabilityForRange(
       jobs.push({ start: job.start, end: job.end, location, ...(job.resourceIds?.length ? { resourceIds: job.resourceIds } : {}) });
     }
     const staff = await loadStaffResources(env.DB, date);
-    const resources: BookingResourceWindow[] = toBookingResourceWindows(staff, origin);
+    const resources: BookingResourceWindow[] = toBookingResourceWindows(
+      withPlanningCapacity(staff),
+      origin,
+    );
     const availability = await calculateAvailability(
       {
         date,
@@ -421,7 +437,10 @@ export async function scheduleAvailabilityForRange(
       jobs.push({ start: job.start, end: job.end, location: null, ...(job.blocksDay ? { blocksDay: true } : {}), ...(job.resourceIds?.length ? { resourceIds: job.resourceIds } : {}) });
     }
     const staff = await loadStaffResources(env.DB, date);
-    const resources: BookingResourceWindow[] = toBookingResourceWindows(staff, { lat: 0, lng: 0 });
+    const resources: BookingResourceWindow[] = toBookingResourceWindows(
+      withPlanningCapacity(staff),
+      { lat: 0, lng: 0 },
+    );
     const availability = calculateScheduleAvailability({
       date,
       timeZone,
