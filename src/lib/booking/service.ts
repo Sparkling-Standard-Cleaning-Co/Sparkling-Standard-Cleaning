@@ -281,8 +281,8 @@ export async function availabilityForRange(
   if (!calendarEnv || !googleConfigured(calendarEnv)) return empty('calendar_not_configured');
   const origin = parseLatLng(env.TRAVEL_ORIGIN);
   if (!origin) return empty('travel_origin_not_configured');
-  const status = await calendarStatus(calendarEnv);
-  if (!status.connected) return empty(status.reason ?? 'calendar_unavailable');
+  // The range read is itself the connection proof; a separate calendar-status
+  // request doubled the Google latency without adding a distinct failure mode.
   const calendar = await calendarJobsForRange(calendarEnv, input.from, input.to, timeZone);
   if (!calendar.ok) return empty(calendar.reason ?? 'calendar_unavailable');
   const bucket = bookingStore(env);
@@ -438,8 +438,6 @@ export async function scheduleAvailabilityForRange(
   const calendarEnv = await calendarEnvForBranchRecord(env, branchId);
   const timeZone = branchConfig(branchId)?.timezone ?? calendarTimeZoneForBranch(branchId);
   if (!calendarEnv || !googleConfigured(calendarEnv)) return empty('calendar_not_configured');
-  const status = await calendarStatus(calendarEnv);
-  if (!status.connected) return empty(status.reason ?? 'calendar_unavailable');
   const calendar = await calendarJobsForRange(calendarEnv, input.from, input.to, timeZone);
   if (!calendar.ok) return empty(calendar.reason ?? 'calendar_unavailable');
   const bucket = bookingStore(env);
