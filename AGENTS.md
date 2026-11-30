@@ -96,6 +96,20 @@ Passing tests is a requirement, not proof of quality. UI changes need visual bro
   and a live browser selection of Dec 1 at 7:00 AM without submitting a booking. CI `46331373439`
   and `46331370239` green. No checkout/payment/pricing/gift/agreement/schema changes. Evidence:
   `docs/verification/2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`.
+- **P0 monthly availability correction (2026-11-30):** application code **`39d064a`** is live on
+  `main` and `production-safe` in Cloudflare Pages production deployment
+  **`437463ad-5aef-443f-b40e-578f95263d4b`**. It fixes the customer-facing monthly-calendar
+  failure by loading roster/time-off/holds once per range, caching time formatters, adding a
+  single-flight 15-second month cache, retrying one transient 5xx/network month failure in the
+  browser with inputs preserved, and adding a 31-day monthly probe to the protected health check.
+  Final CI **`46536221962`** / **`46536228338`** green; unit **1,238** (1,237 pass, 1 pre-existing
+  skip), browser **295/295**. Live Chromium and Firefox sequential/concurrent sessions each showed
+  30 enabled December days and selected Dec 2 at 7:00 AM; month/day availability agreed; no hold
+  was created by the owner's Edge session. The GitHub deploy stage hit a Pages platform error, so
+  the same verified build was uploaded with Wrangler after CI; `production-safe` preview upload
+  also hit a Cloudflare internal error and remains a platform follow-up. No migration, customer
+  booking, charge, refund, email or calendar write. Evidence:
+  `docs/verification/2026-11-30-MONTH-AVAILABILITY-INCIDENT.md`.
 - **Release (2026-11-30 booking reliability hardening and final audit):** application code
   **`6831c39`** is live on `main` and `production-safe` in Cloudflare Pages production deployment
   **`848a6062-b204-4f8a-8139-d029dae51b50`** (branch `main`; `production-safe` preview

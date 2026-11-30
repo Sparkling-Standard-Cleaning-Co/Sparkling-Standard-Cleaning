@@ -1,5 +1,21 @@
 # Verification status
 
+## Monthly booking availability incident correction - 2026-11-30
+
+Application code **`39d064a`** is live on `main` and `production-safe` (identical) in Cloudflare
+Pages production deployment **`437463ad-5aef-443f-b40e-578f95263d4b`**. The owner's Firefox/Edge
+December failure was a server/edge failure on `/api/availability-month`, not a hold or browser
+defect. Fixed with range roster/time-off/hold loading, cached time formatters, a 15-second
+single-flight month cache, one automatic transient-failure retry with inputs preserved, and a
+31-day monthly health probe. Final CI `46536221962` / `46536228338` green; unit **1,238** (1,237
+pass, 1 pre-existing skip), browser **295/295**. Live Chromium and Firefox sequential/concurrent
+sessions each showed 30 enabled December days and selected Dec 2 at 7:00 AM; month/day
+availability agreed. The GitHub deploy stage hit a Pages platform error and the verified build was
+uploaded with Wrangler; the `production-safe` preview upload also hit a Cloudflare internal error
+and remains a platform follow-up. No migration, customer booking, charge, refund, email or
+calendar write. Evidence:
+[`2026-11-30-MONTH-AVAILABILITY-INCIDENT.md`](2026-11-30-MONTH-AVAILABILITY-INCIDENT.md).
+
 ## Booking reliability hardening and final audit - 2026-11-30
 
 Application code **`6831c39`** is live on `main` and `production-safe` (identical) in Cloudflare

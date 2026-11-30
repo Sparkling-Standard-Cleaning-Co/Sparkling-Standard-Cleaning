@@ -7,6 +7,18 @@ owner-reported setting into a code-verified fact. Historical records stay histor
 Last reviewed: **2026-11-30** (residential booking availability P0, two-crew planning capacity and
 reliability follow-up).
 
+**2026-11-30 monthly availability P0 correction - deployed:** application code **`39d064a`** is
+live on `main` and `production-safe` in Cloudflare Pages production deployment
+**`437463ad-5aef-443f-b40e-578f95263d4b`**. The December failure was a server/edge failure on the
+month endpoint under repeated/concurrent use, not a hold or browser defect. Range loading,
+formatting, single-flight caching, one automatic transient retry and a 31-day health probe were
+added. Final CI `46536221962` / `46536228338` green; unit **1,238** (1,237 pass, 1 skip), browser
+**295/295**. Live Chromium and Firefox sequential/concurrent sessions each showed 30 enabled
+December days and selected Dec 2 at 7:00 AM. The GitHub deploy stage hit a Pages platform error;
+the same verified build was uploaded with Wrangler. `production-safe` preview upload also hit a
+Cloudflare internal error and remains a platform follow-up. Evidence:
+`docs/verification/2026-11-30-MONTH-AVAILABILITY-INCIDENT.md`.
+
 **2026-11-30 reliability release - deployed:** application code **`6831c39`** is live on `main`
 and `production-safe` in Cloudflare Pages production deployment
 **`848a6062-b204-4f8a-8139-d029dae51b50`** (branch `main`). It adds the customer-originated
