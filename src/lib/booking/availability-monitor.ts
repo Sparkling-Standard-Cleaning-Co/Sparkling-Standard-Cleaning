@@ -25,7 +25,9 @@ export type AvailabilityFailureCategory =
   | 'travel_origin_not_configured'
   | 'booking_store_not_configured'
   | 'crew_unavailable'
+  | 'travel_unavailable'
   | 'internal_error'
+  | 'monitor_endpoint_failure'
   | 'availability_unavailable';
 
 const SYSTEMIC_REASONS = new Set<string>([
@@ -35,7 +37,9 @@ const SYSTEMIC_REASONS = new Set<string>([
   'travel_origin_not_configured',
   'booking_store_not_configured',
   'crew_unavailable',
+  'travel_unavailable',
   'internal_error',
+  'monitor_endpoint_failure',
   'availability_unavailable',
 ]);
 
@@ -119,14 +123,18 @@ function alertCopy(branchId: string, category: AvailabilityFailureCategory): {
       'The booking hold store is unavailable, so customers cannot reserve an available time safely.',
     crew_unavailable:
       'No bookable cleaning crew could be established for the requested schedule.',
+    travel_unavailable:
+      'Travel time to or from a scheduled job could not be verified, so the scheduler cannot safely offer every affected start time.',
     internal_error:
       'The residential availability service raised an internal error while serving a customer request.',
+    monitor_endpoint_failure:
+      'The scheduled booking-health endpoint itself failed authentication, timed out or returned an unexpected response, so the probe could not verify customer availability.',
     availability_unavailable:
       'The residential availability service could not confirm live times for a customer.',
   };
   return {
     title: `Residential booking availability failing - ${branchLabel(branchId)}`,
-    explanation: `${explanations[category]} Sustained failures are recorded here; isolated retries are not treated as an incident.`,
+    explanation: `${explanations[category]} Scheduled health probes and sustained customer failures are recorded here; isolated customer retries are not treated as an incident.`,
     rootCause: category,
     recommendation:
       category === 'auth_failed'
@@ -170,6 +178,10 @@ export async function recordAvailabilityFailure(
     branchId: string;
     category: AvailabilityFailureCategory;
     workflow?: string;
+    /** A scheduled probe is already a sustained health signal, not one customer retry. */
+    immediate?: boolean;
+    /** Override the default 30-minute email dedupe window. */
+    notificationDedupeMinutes?: number;
     now?: Date;
     notify?: NotifyFn;
   },
@@ -279,11 +291,15 @@ export async function recordAvailabilityFailure(
   const settings = await readCommunicationSettings(db).catch(() => null);
   const threshold = Math.max(2, Number(settings?.settings.alerts.failureThreshold) || 3);
   const lastNotified = Date.parse(detail.last_notified_at ?? '');
+  const dedupeMinutes = Math.max(
+    0,
+    Number(input.notificationDedupeMinutes) || NOTIFICATION_DEDUPE_MINUTES,
+  );
   const notifiedRecently =
     Number.isFinite(lastNotified) &&
-    nowDate.getTime() - lastNotified < NOTIFICATION_DEDUPE_MINUTES * 60_000;
+    nowDate.getTime() - lastNotified < dedupeMinutes * 60_000;
   let alerted = false;
-  if (count >= threshold && !notifiedRecently) {
+  if ((count >= threshold || input.immediate === true) && !notifiedRecently) {
     const notify = input.notify ?? defaultNotify;
     try {
       const result = await notify(db, env, {
@@ -407,6 +423,83 @@ export async function recordAvailabilitySuccess(
     }
   }
   return true;
+}
+
+export interface AvailabilityProbeInput {
+  ok: boolean;
+  reason?: string | null;
+  slotCount: number;
+  publicSlotCount: number;
+}
+
+export type AvailabilityProbeOutcome = 'healthy' | 'capacity_full' | 'degraded';
+
+/**
+ * A scheduled probe must distinguish a broken booking service from a day that
+ * is genuinely full. `capacity_full` is a successful service response and must
+ * never be reported as an outage.
+ */
+export function classifyAvailabilityProbe(probe: AvailabilityProbeInput): {
+  outcome: AvailabilityProbeOutcome;
+  category: AvailabilityFailureCategory | null;
+  reason: string;
+} {
+  const reason = String(probe.reason ?? '').trim();
+  if (!probe.ok) {
+    return {
+      outcome: 'degraded',
+      category: availabilityFailureCategory(reason) ?? 'availability_unavailable',
+      reason: reason || 'availability_unavailable',
+    };
+  }
+  if (probe.slotCount > 0 && probe.publicSlotCount > 0) {
+    return { outcome: 'healthy', category: null, reason: '' };
+  }
+  const category = availabilityFailureCategory(reason);
+  if (category) return { outcome: 'degraded', category, reason };
+  return { outcome: 'capacity_full', category: null, reason: reason || 'fully_booked' };
+}
+
+/**
+ * Records one scheduled operational probe. A failed probe alerts immediately
+ * because it already represents a sustained systemic signal; a successful
+ * probe resolves an active availability incident and sends one recovery notice.
+ */
+export async function recordAvailabilityProbe(
+  db: D1Database | null,
+  env: CommunicationEnv,
+  input: {
+    branchId: string;
+    probe: AvailabilityProbeInput;
+    now?: Date;
+    notify?: NotifyFn;
+  },
+): Promise<{
+  outcome: AvailabilityProbeOutcome;
+  category: AvailabilityFailureCategory | null;
+  reason: string;
+  alerted: boolean;
+  recovered: boolean;
+}> {
+  const classified = classifyAvailabilityProbe(input.probe);
+  if (classified.outcome === 'degraded' && classified.category) {
+    const failure = await recordAvailabilityFailure(db, env, {
+      branchId: input.branchId,
+      category: classified.category,
+      workflow: 'scheduled_availability_probe',
+      immediate: true,
+      notificationDedupeMinutes: 6 * 60,
+      ...(input.now ? { now: input.now } : {}),
+      ...(input.notify ? { notify: input.notify } : {}),
+    });
+    return { ...classified, alerted: failure.alerted, recovered: false };
+  }
+  const recovered = await recordAvailabilitySuccess(db, env, {
+    branchId: input.branchId,
+    ...(input.now ? { now: input.now } : {}),
+    ...(input.notify ? { notify: input.notify } : {}),
+  });
+  return { ...classified, alerted: false, recovered };
 }
 
 export async function readAvailabilityAlerts(

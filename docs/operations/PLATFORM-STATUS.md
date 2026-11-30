@@ -4,7 +4,15 @@ The **single authoritative place for current external-platform status**. Update 
 owner confirmation or direct external verification, and date every change. Never convert an
 owner-reported setting into a code-verified fact. Historical records stay historical.
 
-Last reviewed: **2026-11-30** (residential booking availability P0 and two-crew planning capacity).
+Last reviewed: **2026-11-30** (residential booking availability P0, two-crew planning capacity and
+reliability follow-up).
+
+**2026-11-30 follow-up - local only, not deployed:** a customer-originated recurring-plan
+planning-capacity correction, a token-protected scheduled booking-health probe/workflow, and a
+controlled test-notification action were implemented and focused-tested locally. Production remains
+at application code `af9e6fb`; the scheduled probe, recurring correction and owner alert test are
+not live. Evidence: `docs/verification/2026-11-30-BOOKING-RELIABILITY-HARDENING.md`. The final
+product audit is `docs/audit/2026-11-30-FINAL-PRODUCT-AUDIT.md`.
 
 **2026-11-30 corrections - these supersede any conflicting row below:**
 

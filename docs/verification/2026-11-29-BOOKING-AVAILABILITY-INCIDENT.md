@@ -24,6 +24,25 @@ structural cause is confirmed: a single-resource dependency could remove all cus
 and the frontend did not clearly separate a retrieval failure from genuine unavailability.
 The fix addresses that structural cause and records the category/timestamps if it recurs.
 
+## Historical trigger classification (2026-11-30)
+
+The incident is classified as a **confirmed structural capacity defect exposed by an unproven
+transient trigger**, not as a proven Google Calendar outage or a proven customer-abandonment
+event.
+
+- **Confirmed:** customer capacity depended solely on active/bookable roster anchors. Production
+  had exactly one real anchor. A zero-anchor roster or a transient roster/read failure therefore
+  removed every customer slot and produced the `crew_unavailable` path.
+- **Not proven:** the precise trigger. There was no availability-failure log before the monitoring
+  release, no persisted provider error, and no booking request or checkout session after
+  2026-11-26. A later live request returned slots, so a permanent calendar disconnect is excluded.
+- **Not proven either way:** whether a prospect attempted a reservation and abandoned it. The
+  absence of a recorded failed attempt is not evidence that no prospect encountered the outage.
+  The report should say "no attempt was recorded", never "nobody tried."
+- **Corrective interpretation:** the repair addresses the structural defect and now records the
+  exact category, branch and timestamps if the condition recurs. Future incidents can be
+  classified from evidence rather than inference.
+
 ## Evidence
 
 - Production diagnostic run `46317334992` (read-only): only one active/bookable team resource
@@ -45,9 +64,12 @@ The fix addresses that structural cause and records the category/timestamps if i
    `withPlanningCapacity()` adds non-personnel `planning-crew-*` anchors only when the real
    active/bookable anchor count is below two. It never adds planning crews on top of two real
    anchors, and it never writes an employee record.
-2. **Public paths only:** public availability, booking holds, and paid-confirmation
-   revalidation use planning capacity. Owner manual booking and recurring administration keep
-   real-roster rules, so planning placeholders cannot be mistaken for assigned staff.
+2. **Scoped planning capacity:** the incident release applied planning capacity to public
+   availability, booking holds and paid-confirmation revalidation. Owner-created manual bookings
+   and owner-created recurring plans keep real-roster rules, so an administrator is not shown a
+   synthetic crew as if it were an assigned employee. The 2026-11-30 local follow-up additionally
+   carries that policy into customer-originated recurring occurrence generation and marks those
+   occurrences staffing-pending; that follow-up is not in production yet.
 3. **Staffing-pending lifecycle:** a planning slot is flagged; the hold records
    `planningPending` and `staffingPending`; paid confirmation creates a staffing-pending
    appointment and a calendar event without inventing an employee. The appointment remains
@@ -117,8 +139,13 @@ Live production verification after `c874fde`:
   are staffing-pending and surface in the existing administrative workflow.
 - **Alert delivery:** the monitor uses the existing Resend-backed
   `critical_operational_failure` routing and the admin overview. The live alert email was not
-  sent during verification to avoid an unsolicited notification; the owner should confirm the
-  routing once, using an authorized test if desired.
+  sent during verification to avoid an unsolicited notification. A follow-up token-protected
+  scheduled probe and one controlled test action were implemented locally on 2026-11-30; the
+  test remains pending deployment and owner acknowledgement. Evidence:
+  `docs/verification/2026-11-30-BOOKING-RELIABILITY-HARDENING.md`.
+- **Recurring propagation:** a customer-originated recurring plan initially created with planning
+  capacity is corrected locally to carry that policy into future occurrence generation and remain
+  staffing-pending; production does not have that follow-up until it is deployed.
 - **External calendar availability** can still be temporarily interrupted. The new behavior
   records the failure category, shows a recoverable preferred-time path, and alerts after the
   configured threshold instead of silently presenting an empty month.

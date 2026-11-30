@@ -155,6 +155,96 @@ test('recurring sync creates a linked Google event and operational appointment',
   assert.equal(f.db.raw.prepare('PRAGMA foreign_key_check').all().length, 0);
 });
 
+test('customer recurring plans keep planning capacity and a staffing warning until a real crew exists', async () => {
+  const f = await fixture();
+  const plan = await createRecurring(f.db, f.actor, {
+    customerId: f.customerId, propertyId: f.propertyId, frequency: 'monthly', startDate: f.startDate,
+    window: 'morning', startTime: '07:00', durationMinutes: 120, crewSize: 1, ongoingPrice: 150,
+  });
+  f.db.raw
+    .prepare('UPDATE recurring_plans SET booking_reference = ? WHERE id = ?')
+    .run('BK-PLANNING-1', plan.id);
+  const env = { GOOGLE_CLIENT_ID: 'x', GOOGLE_CLIENT_SECRET: 'x', GOOGLE_REFRESH_TOKEN: 'x', GOOGLE_CALENDAR_ID: 'x' } as never;
+  const calendar = makeCalendar(['family-cleaner']);
+  let seenPlanningFlag = false;
+  const planningAvailability = (async (_env: unknown, input: { date: string; durationMinutes: number; planningCapacity?: boolean }) => {
+    seenPlanningFlag ||= input.planningCapacity === true;
+    const start = zonedTimeToUtc(input.date, '07:00', 'America/Chicago');
+    return {
+      ok: true,
+      enabled: true,
+      date: input.date,
+      durationMinutes: input.durationMinutes,
+      crewSize: 1,
+      timeZone: 'America/Chicago',
+      availability: {
+        available: true,
+        enabled: true,
+        slots: [{
+          start: start.toISOString(),
+          end: new Date(start.getTime() + input.durationMinutes * 60_000).toISOString(),
+          startLabel: '7:00 AM',
+          endLabel: '9:00 AM',
+          resourceIds: ['planning-crew-1'],
+          planning: true,
+        }],
+      },
+    };
+  }) as never;
+
+  const planningSync = await syncRecurringPlan(env, f.db, f.actor, plan.id, {
+    deps: { ...calendar.deps, availability: planningAvailability },
+  });
+  assert.equal(planningSync.ok, true);
+  assert.equal(seenPlanningFlag, true);
+  const planningAppointment = f.db.raw
+    .prepare('SELECT id, staffing_pending, staffing_reason FROM appointments WHERE recurring_plan_id = ? LIMIT 1')
+    .get(plan.id) as { id: string; staffing_pending: number; staffing_reason: string };
+  assert.equal(planningAppointment.staffing_pending, 1);
+  assert.match(planningAppointment.staffing_reason, /planning capacity/i);
+  assert.equal(
+    (f.db.raw.prepare('SELECT COUNT(*) AS n FROM appointment_resources WHERE appointment_id = ?')
+      .get(planningAppointment.id) as { n: number }).n,
+    0,
+  );
+
+  const realAvailability = (async (_env: unknown, input: { date: string; durationMinutes: number; planningCapacity?: boolean }) => {
+    assert.equal(input.planningCapacity, true, 'customer-originated plan retains the public planning policy');
+    const start = zonedTimeToUtc(input.date, '07:00', 'America/Chicago');
+    return {
+      ok: true,
+      enabled: true,
+      date: input.date,
+      durationMinutes: input.durationMinutes,
+      crewSize: 1,
+      timeZone: 'America/Chicago',
+      availability: {
+        available: true,
+        enabled: true,
+        slots: [{
+          start: start.toISOString(),
+          end: new Date(start.getTime() + input.durationMinutes * 60_000).toISOString(),
+          startLabel: '7:00 AM',
+          endLabel: '9:00 AM',
+          resourceIds: ['family-cleaner'],
+        }],
+      },
+    };
+  }) as never;
+  const realSync = await syncRecurringPlan(env, f.db, f.actor, plan.id, {
+    deps: { ...calendar.deps, availability: realAvailability },
+  });
+  assert.equal(realSync.ok, true);
+  const assignedAppointment = f.db.raw
+    .prepare('SELECT staffing_pending, staffing_reason FROM appointments WHERE id = ?')
+    .get(planningAppointment.id) as { staffing_pending: number; staffing_reason: string };
+  assert.equal(assignedAppointment.staffing_pending, 0);
+  assert.equal(assignedAppointment.staffing_reason, '');
+  const assigned = f.db.raw
+    .prepare('SELECT team_member_id FROM appointment_resources WHERE appointment_id = ?')
+    .all(planningAppointment.id) as Array<{ team_member_id: string }>;
+  assert.deepEqual(assigned.map((row) => row.team_member_id), ['team_family']);
+});
 test('recurring sync does not recreate an owner-cancelled occurrence', async () => {
   const f = await fixture();
   const plan = await createRecurring(f.db, f.actor, {

@@ -1,0 +1,106 @@
+name: Booking availability health
+
+# Proactive, low-cost availability monitor. It calls one token-protected
+# internal endpoint; the endpoint performs one fixed-point availability lookup,
+# records the existing operational alert, and resolves it after recovery.
+# It does not create a booking, hold, calendar event, charge or customer email.
+
+on:
+  schedule:
+    - cron: '17 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      test_notification:
+        description: Send one controlled owner/admin alert-routing test
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: booking-availability-health
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      OPS_ALERT_URL: ${{ vars.OPS_ALERT_URL }}
+      OPS_ALERT_TOKEN: ${{ secrets.OPS_ALERT_TOKEN }}
+      RUN_KEY: github-booking-health-${{ github.run_id }}
+    steps:
+      - name: Require monitoring configuration
+        run: |
+          set -euo pipefail
+          test -n "${OPS_ALERT_URL:-}" || (echo "OPS_ALERT_URL is not configured" && exit 1)
+          test -n "${OPS_ALERT_TOKEN:-}" || (echo "OPS_ALERT_TOKEN is not configured" && exit 1)
+      - name: Probe booking availability
+        id: probe
+        run: |
+          set -euo pipefail
+          base="${OPS_ALERT_URL%/}"
+          body=$(jq -n --arg runKey "${RUN_KEY}-probe" --arg action "probe" \
+            '{action: $action, runKey: $runKey}')
+          response_file="$RUNNER_TEMP/booking-health.json"
+          http_status=$(curl --silent --show-error \
+            --retry 2 --retry-delay 5 --max-time 90 \
+            -X POST "$base/api/internal/booking-health" \
+            -H "Authorization: Bearer $OPS_ALERT_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "$body" \
+            -o "$response_file" -w '%{http_code}' || true)
+          if [ "$http_status" != "200" ]; then
+            echo "Booking health endpoint returned HTTP ${http_status:-000}; no authenticated probe result."
+            exit 1
+          fi
+          response=$(cat "$response_file")
+          if ! echo "$response" | jq -e . >/dev/null 2>&1; then
+            echo "Booking health endpoint returned an unexpected non-JSON response."
+            exit 1
+          fi
+          echo "$response" | jq '{ok, skipped, probe}'
+          ok=$(echo "$response" | jq -r '.ok // false')
+          test "$ok" = "true" || (echo "Booking health endpoint rejected the probe" && exit 1)
+          outcome=$(echo "$response" | jq -r '.probe.outcome // empty')
+          if [ "$outcome" = "degraded" ]; then
+            echo "PROBE_ALERT_RECORDED=1" >> "$GITHUB_ENV"
+            echo "Booking availability is degraded; an operational alert was requested."
+            exit 1
+          fi
+      - name: Record monitoring endpoint failure
+        if: ${{ failure() && steps.probe.outcome == 'failure' && env.PROBE_ALERT_RECORDED != '1' }}
+        run: |
+          set -euo pipefail
+          base="${OPS_ALERT_URL%/}"
+          body=$(jq -n --arg runKey "${RUN_KEY}-monitor-failure" --arg action "monitor_failure" \
+            '{action: $action, runKey: $runKey}')
+          response=$(curl --fail-with-body --silent --show-error \
+            --retry 0 --max-time 45 \
+            -X POST "$base/api/internal/booking-health" \
+            -H "Authorization: Bearer $OPS_ALERT_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "$body") || true
+          if [ -n "$response" ]; then
+            echo "$response" | jq '{ok, recorded}'
+          else
+            echo "The monitor-failure report could not reach the booking-health endpoint; the workflow run itself remains the failure signal."
+          fi
+      - name: Send controlled alert-routing test
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_notification == true }}
+        run: |
+          set -euo pipefail
+          base="${OPS_ALERT_URL%/}"
+          body=$(jq -n --arg runKey "${RUN_KEY}-test" --arg action "test_notification" \
+            '{action: $action, runKey: $runKey}')
+          response=$(curl --fail-with-body --silent --show-error \
+            --retry 0 --max-time 90 \
+            -X POST "$base/api/internal/booking-health" \
+            -H "Authorization: Bearer $OPS_ALERT_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary "$body")
+          echo "$response" | jq '{ok, notification, note}'
+          sent=$(echo "$response" | jq -r '.notification.sent // 0')
+          test "$sent" -ge 1 || (echo "The provider did not accept the test notification" && exit 1)

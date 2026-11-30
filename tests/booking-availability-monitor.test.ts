@@ -6,8 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 
 import type { D1Database, D1PreparedStatement, D1Result } from '../src/lib/admin/d1.ts';
 import {
+  classifyAvailabilityProbe,
   readAvailabilityAlerts,
   recordAvailabilityFailure,
+  recordAvailabilityProbe,
   recordAvailabilitySuccess,
 } from '../src/lib/booking/availability-monitor.ts';
 
@@ -163,4 +165,71 @@ test('a new failure after recovery reopens the alert', async () => {
   const alerts = await readAvailabilityAlerts(db, 'branch_pensacola');
   assert.equal(alerts[0]?.status, 'new');
   assert.equal(alerts[0]?.detail.active, true);
+});
+
+test('scheduled probe classification separates healthy, full and degraded service', () => {
+  assert.equal(classifyAvailabilityProbe({ ok: true, slotCount: 4, publicSlotCount: 2 }).outcome, 'healthy');
+  assert.equal(
+    classifyAvailabilityProbe({ ok: true, reason: 'fully_booked', slotCount: 0, publicSlotCount: 0 }).outcome,
+    'capacity_full',
+  );
+  assert.equal(
+    classifyAvailabilityProbe({ ok: true, reason: 'day_closed', slotCount: 0, publicSlotCount: 0 }).outcome,
+    'capacity_full',
+  );
+  assert.deepEqual(
+    classifyAvailabilityProbe({ ok: false, reason: 'calendar_unavailable', slotCount: 0, publicSlotCount: 0 }),
+    { outcome: 'degraded', category: 'calendar_unavailable', reason: 'calendar_unavailable' },
+  );
+  assert.equal(
+    classifyAvailabilityProbe({ ok: true, reason: 'travel_unavailable', slotCount: 0, publicSlotCount: 0 }).outcome,
+    'degraded',
+  );
+});
+
+test('a failed scheduled probe alerts immediately and a successful probe recovers', async () => {
+  const db = migratedDb();
+  const fake = notifications();
+  const start = new Date('2026-11-30T12:00:00.000Z');
+  const failed = await recordAvailabilityProbe(db, {}, {
+    branchId: 'branch_pensacola',
+    probe: { ok: false, reason: 'availability_unavailable', slotCount: 0, publicSlotCount: 0 },
+    now: start,
+    notify: fake.notify,
+  });
+  assert.equal(failed.outcome, 'degraded');
+  assert.equal(failed.alerted, true);
+  assert.equal(fake.calls.length, 1);
+  assert.match(String(fake.calls[0]?.text ?? ''), /Workflow: scheduled_availability_probe/);
+  assert.match(String(fake.calls[0]?.text ?? ''), /Failure category: availability_unavailable/);
+  assert.doesNotMatch(String(fake.calls[0]?.text ?? ''), /@example\.test/);
+
+  const full = await recordAvailabilityProbe(db, {}, {
+    branchId: 'branch_pensacola',
+    probe: { ok: true, reason: 'fully_booked', slotCount: 0, publicSlotCount: 0 },
+    now: new Date(start.getTime() + 60_000),
+    notify: fake.notify,
+  });
+  assert.equal(full.outcome, 'capacity_full');
+  assert.equal(full.recovered, true);
+  assert.equal(fake.calls.length, 2);
+  assert.match(String(fake.calls[1]?.subject ?? ''), /RECOVERED/);
+  const alerts = await readAvailabilityAlerts(db, 'branch_pensacola');
+  assert.equal(alerts[0]?.status, 'resolved');
+  assert.equal(alerts[0]?.detail.active, false);
+});
+
+test('a healthy scheduled probe does not notify when no incident exists', async () => {
+  const db = migratedDb();
+  const fake = notifications();
+  const result = await recordAvailabilityProbe(db, {}, {
+    branchId: 'branch_pensacola',
+    probe: { ok: true, slotCount: 3, publicSlotCount: 1 },
+    now: new Date('2026-11-30T13:00:00.000Z'),
+    notify: fake.notify,
+  });
+  assert.equal(result.outcome, 'healthy');
+  assert.equal(result.recovered, false);
+  assert.equal(fake.calls.length, 0);
+  assert.equal((await readAvailabilityAlerts(db, 'branch_pensacola')).length, 0);
 });

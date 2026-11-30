@@ -42,6 +42,7 @@ interface PlanRow extends Record<string, unknown> {
   duration_minutes: number | null;
   first_duration_minutes: number | null;
   crew_size: number | null;
+  booking_reference?: string | null;
   commercial_schedule_id?: string | null;
   scope_notes?: string | null;
   access_instructions?: string | null;
@@ -64,6 +65,13 @@ function localToday(): string {
     timeZone: bookingConfig.timeZone,
     year: 'numeric', month: '2-digit', day: '2-digit',
   }).format(new Date());
+}
+
+function planningCapacityForPlan(plan: Pick<PlanRow, 'booking_reference'>): boolean {
+  // A plan created from a real customer booking follows the same public
+  // planning-capacity policy as the first visit. Owner-created plans keep
+  // real-roster scheduling so an administrator sees genuine conflicts.
+  return Boolean(plan.booking_reference?.trim());
 }
 
 function timeZoneForPlan(plan: { branch_id?: string | null }): string {
@@ -325,6 +333,7 @@ export async function prepareRecurringScheduleChange(
       durationMinutes: duration,
       destination,
       crewSize: schedule.crewSize,
+      planningCapacity: planningCapacityForPlan(plan),
       ...(plan.branch_id ? { branchId: plan.branch_id as 'branch_pensacola' | 'branch_tampa' } : {}),
       excludeEventIds,
     });
@@ -568,6 +577,7 @@ export async function syncRecurringPlan(
       durationMinutes: duration,
       destination,
       crewSize: schedule.crewSize,
+      planningCapacity: planningCapacityForPlan(plan),
       ...(plan.branch_id ? { branchId: plan.branch_id as 'branch_pensacola' | 'branch_tampa' } : {}),
       excludeEventIds: ownEventIds,
     });
@@ -582,6 +592,10 @@ export async function syncRecurringPlan(
     }
     const resourceIds = exact.resourceIds;
     const endIso = exact.end;
+    const planningPending = exact.planning === true;
+    const staffingReason = planningPending
+      ? `Reserved on planning capacity; assign ${schedule.crewSize} real cleaner(s) before service.`
+      : '';
 
     let eventId = existing?.calendar_event_id ?? (await deps.findEvent(env, occurrenceReference));
     let createdEvent = false;
@@ -668,7 +682,8 @@ export async function syncRecurringPlan(
           .prepare(
             `UPDATE appointments
              SET status = 'confirmed', start_at = ?, end_at = ?, timezone = ?, duration_minutes = ?,
-                 crew_size = ?, notes = ?, cancelled_at = NULL, updated_at = ?
+                 crew_size = ?, staffing_pending = ?, staffing_reason = ?, notes = ?,
+                 cancelled_at = NULL, updated_at = ?
              WHERE id = ?`,
           )
           .bind(
@@ -677,6 +692,8 @@ export async function syncRecurringPlan(
             planTimeZone,
             duration,
             schedule.crewSize,
+            planningPending ? 1 : 0,
+            staffingReason,
             appointmentNotes(plan),
             new Date().toISOString(),
             appointmentId,
@@ -687,8 +704,9 @@ export async function syncRecurringPlan(
           .prepare(
             `INSERT INTO appointments
              (id, branch_id, customer_id, property_id, recurring_plan_id, status, start_at, end_at,
-              timezone, duration_minutes, crew_size, source, reference, notes)
-             VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, 'recurring', ?, ?)`,
+              timezone, duration_minutes, crew_size, staffing_pending, staffing_reason,
+              source, reference, notes)
+             VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, 'recurring', ?, ?)`,
           )
           .bind(
             appointmentId,
@@ -701,6 +719,8 @@ export async function syncRecurringPlan(
             planTimeZone,
             duration,
             schedule.crewSize,
+            planningPending ? 1 : 0,
+            staffingReason,
             occurrenceReference,
             appointmentNotes(plan),
           )
@@ -1127,6 +1147,7 @@ export async function updateRecurringOccurrence(
     durationMinutes: duration,
     destination,
     crewSize: Number(plan.crew_size) || 1,
+    planningCapacity: planningCapacityForPlan(plan),
     ...(plan.branch_id ? { branchId: plan.branch_id as 'branch_pensacola' | 'branch_tampa' } : {}),
     ...(assignedResources.length > 0 ? { requiredResourceIds: assignedResources } : {}),
     ...(occurrence.calendar_event_id ? { excludeEventIds: [occurrence.calendar_event_id] } : {}),
@@ -1164,9 +1185,22 @@ export async function updateRecurringOccurrence(
       ? [
           db
             .prepare(
-              "UPDATE appointments SET start_at = ?, end_at = ?, duration_minutes = ?, updated_at = ? WHERE id = ?",
+              `UPDATE appointments
+               SET start_at = ?, end_at = ?, duration_minutes = ?, staffing_pending = ?,
+                   staffing_reason = ?, updated_at = ?
+               WHERE id = ?`,
             )
-            .bind(exact.start, exact.end, duration, new Date().toISOString(), occurrence.appointment_id),
+            .bind(
+              exact.start,
+              exact.end,
+              duration,
+              exact.planning === true ? 1 : 0,
+              exact.planning === true
+                ? `Reserved on planning capacity; assign ${Number(plan.crew_size) || 1} real cleaner(s) before service.`
+                : '',
+              new Date().toISOString(),
+              occurrence.appointment_id,
+            ),
         ]
       : []),
   ];

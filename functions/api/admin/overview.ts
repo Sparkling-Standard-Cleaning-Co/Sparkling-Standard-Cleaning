@@ -494,7 +494,12 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         kind: 'booking_availability',
         severity: 'high',
         title: alert.title || 'Residential booking availability failure',
-        message: `${Math.max(0, Number(detail.count) || 0)} customer availability failure(s) recorded${active ? '; the latest check failed' : '; a later check recovered'}.`,
+        message:
+          detail.workflow === 'scheduled_availability_probe'
+            ? active
+              ? 'The scheduled booking-health probe detected a degraded booking service.'
+              : 'A later scheduled booking-health probe recovered.'
+            : `${Math.max(0, Number(detail.count) || 0)} customer availability failure(s) recorded${active ? '; the latest check failed' : '; a later check recovered'}.`,
         explanation:
           alert.explanation ||
           'Customers may be unable to retrieve or reserve appointment times while this remains active.',
