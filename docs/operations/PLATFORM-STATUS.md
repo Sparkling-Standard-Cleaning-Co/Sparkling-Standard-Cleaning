@@ -7,17 +7,23 @@ owner-reported setting into a code-verified fact. Historical records stay histor
 Last reviewed: **2026-11-30** (residential booking availability P0, two-crew planning capacity and
 reliability follow-up).
 
-**2026-11-30 follow-up - local only, not deployed:** a customer-originated recurring-plan
-planning-capacity correction, a token-protected scheduled booking-health probe/workflow, and a
-controlled test-notification action were implemented and focused-tested locally. Production remains
-at application code `af9e6fb`; the scheduled probe, recurring correction and owner alert test are
-not live. Evidence: `docs/verification/2026-11-30-BOOKING-RELIABILITY-HARDENING.md`. The final
-product audit is `docs/audit/2026-11-30-FINAL-PRODUCT-AUDIT.md`.
+**2026-11-30 reliability release - deployed:** application code **`6831c39`** is live on `main`
+and `production-safe` in Cloudflare Pages production deployment
+**`848a6062-b204-4f8a-8139-d029dae51b50`** (branch `main`). It adds the customer-originated
+recurring-plan planning-capacity correction, a token-protected two-hour booking-health workflow,
+conservative capacity-vs-failure classification, endpoint-failure recording, and one controlled
+test-notification action. CI `46353533641` and `46353543485` green; unit **1,236** (1,235 pass,
+1 pre-existing skip), browser **294/294**. Live: health workflow active, authenticated probe
+`healthy`, test notification provider-accepted for admin and owner (2/2, 0 failed). Owner inbox
+acknowledgement is still required. Evidence:
+`docs/verification/2026-11-30-BOOKING-RELIABILITY-HARDENING.md`. The final product audit is
+`docs/audit/2026-11-30-FINAL-PRODUCT-AUDIT.md`.
 
 **2026-11-30 corrections - these supersede any conflicting row below:**
 
-- Production application code is **`c874fde`** (test-only follow-ups `81dced2`, `b8f194e`) on
-  `main` and `production-safe`. The P0 residential availability incident was caused by customer
+- The P0 incident application code was **`c874fde`** (test-only follow-ups `81dced2`, `b8f194e`)
+  on `main` and `production-safe`; the current production release is the `6831c39` reliability
+  follow-up above. The P0 residential availability incident was caused by customer
   capacity depending solely on the active/bookable roster anchor; production had one real anchor.
   The fix adds the owner-authorized minimum of two planning crews without creating employee
   records, marks planning bookings staffing-pending, adds recoverable availability responses,
@@ -28,7 +34,8 @@ product audit is `docs/audit/2026-11-30-FINAL-PRODUCT-AUDIT.md`.
   agreement/schema change. Evidence:
   `docs/verification/2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`.
 - Real staffing remains one bookable anchor; planning reservations require real crew assignment
-  before service. Alert email routing should be owner-confirmed once.
+  before service. Alert email routing was provider-accepted on 2026-11-30; owner inbox
+  acknowledgement remains outstanding.
 
 **2026-11-27 corrections - these supersede any conflicting row below:**
 

@@ -1,5 +1,24 @@
 # Verification status
 
+## Booking reliability hardening and final audit - 2026-11-30
+
+Application code **`6831c39`** is live on `main` and `production-safe` (identical) in Cloudflare
+Pages production deployment **`848a6062-b204-4f8a-8139-d029dae51b50`** (branch `main`;
+`production-safe` preview `847fac9b-6eef-42ae-b861-84923d835397`). It adds customer-originated
+recurring-plan propagation of the public two-crew planning policy with staffing-pending future
+occurrences, a token-protected two-hour booking-health workflow with capacity-vs-failure
+classification, endpoint authentication/timeout/unexpected-response failure recording, and one
+controlled test-notification action. Verified: unit **1,236** (1,235 pass, 1 pre-existing skip),
+browser **294/294**, `astro check` 0 errors, 41 pages, 2,713 links; CI `46353533641` and
+`46353543485` green. Live authenticated probe `healthy` (31 slots on the readiness probe; workflow
+probe 41 total/16 public); the single authorized test notification was provider-accepted for admin
+and owner (2 sent, 0 failed, 0 suppressed) and owner inbox acknowledgement remains pending.
+Production has 2 recurring plans, 0 customer-originated plans, 0 staffing-pending appointments and
+0 active booking-availability alerts; no customer booking, charge, refund, email or calendar write
+was created. No migration. Evidence:
+[`2026-11-30-BOOKING-RELIABILITY-HARDENING.md`](2026-11-30-BOOKING-RELIABILITY-HARDENING.md) and
+[`../audit/2026-11-30-FINAL-PRODUCT-AUDIT.md`](../audit/2026-11-30-FINAL-PRODUCT-AUDIT.md).
+
 ## Residential booking availability P0 - 2026-11-29/30
 
 Application code **`c874fde`** (test-only follow-ups `81dced2`, `b8f194e`) is live on `main` and

@@ -96,28 +96,69 @@ Command and result:
 No live email, charge, refund, booking, hold, calendar write, migration or customer mutation was
 performed. The local tests used an in-memory database and an unconfigured email provider.
 
-## Deployment status and owner action
+## Deployment status and production verification
 
-The patch is **local and not deployed**. Production remains at application code `af9e6fb` until the
-owner authorizes a push. Therefore:
+The patch is deployed. Application code **`6831c39`** is live on `main` and `production-safe`
+(identical). Cloudflare Pages production deployment:
 
-- production still lacks the scheduled probe;
-- production still uses the old recurring-plan scheduling behavior;
-- the controlled alert test has **not** been sent.
+- deployment **`848a6062-b204-4f8a-8139-d029dae51b50`**
+- branch `main`, source commit `6831c39`
+- deployment URL `https://848a6062.sparkling-standard-cleaning.pages.dev`
+- `production-safe` also built preview deployment `847fac9b-6eef-42ae-b861-84923d835397`
 
-After deployment authorization:
+CI:
 
-1. Ensure `.github/workflows/booking-health.yml` is present on the repository default branch
-   (`main`); GitHub does not schedule a workflow that exists only on a non-default branch.
-2. Confirm `OPS_ALERT_URL` and `OPS_ALERT_TOKEN` remain configured for repository workflows.
-3. Run `.github/workflows/booking-health.yml` manually with `test_notification: true`.
-4. Confirm the workflow reports at least one provider-accepted recipient.
-5. Ask the owner to acknowledge inbox receipt; provider acceptance alone is not delivery proof.
-6. Run one normal probe and confirm a `healthy` or `capacity_full` result with no false outage
-   alert.
-7. In a controlled test, verify that a customer-originated recurring plan generates future
-   staffing-pending occurrences rather than silently failing.
+- `production-safe` validate run **`46353533641`**: success
+- `main` validate run **`46353543485`**: success
+- unit **1,236** (1,235 pass, 1 pre-existing skip); browser **294/294**
+- `astro check` 0 errors; build 41 pages; static validation 2,713 links; smoke, testimonial
+  and no-fabrication checks passed.
 
+Live production evidence:
+
+- unauthenticated `POST /api/internal/booking-health` returns **401 unauthorized**, confirming the
+  new protected endpoint is deployed;
+- `/api/booking-status?probe=1` reports calendar connected, `realAnchorCrews: 1`,
+  `planningCrews: 2`, **31 slots** on the probe date, `planningCapacityUsed: true`, and
+  `eventReadOk: true`;
+- workflow `Booking availability health` is active on `main`;
+- initial authenticated probe run **`46354595399`** succeeded with `outcome: healthy`,
+  41 total slots and 16 public slots;
+- the one authorized test run **`46354642499`** reported **sent: 2, failed: 0, suppressed: 0**
+  for departments `admin` and `owner`;
+- the persisted probe guard records `last_status: healthy` at `2026-11-30T04:39:14.907Z`;
+- the test guard records `sent: 2` at `2026-11-30T04:39:36.294Z`;
+- `notification_delivery_events` records both admin and owner deliveries as `sent` through
+  Resend with no error;
+- production D1 currently has 2 recurring plans, **0 customer-originated plans**, 4 upcoming
+  occurrences, 0 staffing-pending appointments, 0 unassigned future appointments, one real
+  anchor and 0 active booking-availability alerts. No live recurring record was created merely
+  to test the correction.
+
+Owner action:
+
+1. Confirm the test message arrived in the owner and admin inboxes and acknowledge receipt;
+   provider acceptance is not proof of inbox delivery.
+2. Add real bookable staff and clear planning/staffing-pending reservations before service.
+3. Use the new two-hour workflow as a monitoring signal, not as a substitute for real staffing.
+
+## Scope and safety confirmation
+
+- No database migration was added or applied.
+- No live customer booking, hold, charge, refund, review request, customer email or calendar
+  write was created by verification.
+- The single authorized test message went only to the admin and owner department inboxes.
+- No authentication token, private origin, customer address or calendar detail is exposed by the
+  new endpoint or workflow logs.
+- Recurring planning behavior is verified by the focused automated test against a production-
+  shaped database; production had no customer-originated plan to exercise without creating a
+  business record.
+- Staffing-pending actionability is preserved in the existing admin assignment flow and is
+  covered by `tests/booking-staffing.test.ts`; production currently has no pending staffing
+  record to click.
+- Failure and recovery recording is covered by the focused monitor tests. No failure was
+  induced against production because that would send an additional owner alert beyond the single
+  authorized test.
 ## Residual risks
 
 - Real staffing remains one bookable anchor. Planning capacity is a customer-booking safety net,
@@ -126,4 +167,6 @@ After deployment authorization:
 - Alert delivery still depends on Resend and Cloudflare configuration.
 - A planning appointment requires a real cleaner assignment before service; the staffing-pending
   queue remains operationally important.
-- No live production verification of the new code exists yet.
+- If the health endpoint itself is completely unreachable, the fallback incident endpoint is also
+  unreachable; the failed GitHub workflow is then the independent signal, and the next two-hour
+  probe retries.

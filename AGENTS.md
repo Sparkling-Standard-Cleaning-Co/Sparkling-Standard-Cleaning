@@ -96,6 +96,22 @@ Passing tests is a requirement, not proof of quality. UI changes need visual bro
   and a live browser selection of Dec 1 at 7:00 AM without submitting a booking. CI `46331373439`
   and `46331370239` green. No checkout/payment/pricing/gift/agreement/schema changes. Evidence:
   `docs/verification/2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`.
+- **Release (2026-11-30 booking reliability hardening and final audit):** application code
+  **`6831c39`** is live on `main` and `production-safe` in Cloudflare Pages production deployment
+  **`848a6062-b204-4f8a-8139-d029dae51b50`** (branch `main`; `production-safe` preview
+  `847fac9b-6eef-42ae-b861-84923d835397`). Adds customer-originated recurring-plan propagation of
+  the public two-crew planning policy with staffing-pending future occurrences, a token-protected
+  two-hour booking-health workflow with immediate degraded/full-capacity separation and recovery,
+  endpoint authentication/timeout/unexpected-response failure recording, and one controlled
+  test-notification action. CI `46353533641` and `46353543485` green; unit **1,236** (1,235 pass,
+  1 pre-existing skip), browser **294/294**, 41 pages, 2,713 links. Live authenticated probe
+  `healthy` (31 slots on the readiness probe; workflow probe 41 total/16 public); the single
+  authorized test notification was provider-accepted for admin and owner (2 sent, 0 failed,
+  0 suppressed) and owner inbox acknowledgement remains pending. Production has 2 recurring plans,
+  0 customer-originated plans, 0 staffing-pending appointments and 0 active booking-availability
+  alerts; no customer booking, charge, refund, email or calendar write was created. No migration.
+  Evidence: `docs/verification/2026-11-30-BOOKING-RELIABILITY-HARDENING.md` and
+  `docs/audit/2026-11-30-FINAL-PRODUCT-AUDIT.md`.
 - **Prior release (2026-11-27 careers branch presentation and payment-cost review):** application
   code `4206a28` on `main` and `production-safe` (identical), live on 2026-11-27. Public `/careers/`
   is Pensacola-only while Tampa is `setup`; activating Tampa through Branches & Launch switches the

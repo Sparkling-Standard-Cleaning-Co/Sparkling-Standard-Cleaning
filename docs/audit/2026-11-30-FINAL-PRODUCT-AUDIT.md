@@ -16,11 +16,11 @@ must be closed before it is treated as a mature multi-crew operation:
    capacity keeps the public booking path open, but every planning reservation is still a real
    staffing obligation. This is the largest operational revenue risk.
 2. **The proactive availability probe and the customer-originated recurring-plan correction are
-   implemented locally but not yet in production.** Production still has no scheduled
-   availability health check and still generates customer recurring occurrences against the real
-   roster only.
-3. **The owner alert-routing test has not been performed.** Provider acceptance and owner inbox
-   receipt remain unconfirmed.
+   deployed.** Production has an active two-hour health workflow and the recurring correction is
+   part of 6831c39. Production currently has no customer-originated recurring plan to exercise
+   live, so the behavior is proven by the focused test against a production-shaped database.
+3. **The controlled alert test was provider-accepted for admin and owner.** Owner inbox
+   acknowledgement remains outstanding; provider acceptance is not delivery proof.
 4. **Live financial proof is incomplete.** Checkout readiness is live-mode true, but no live or
    test-mode card charge, refund or gift purchase has been completed. Payment-cost recovery is
    intentionally inactive.
@@ -29,25 +29,25 @@ must be closed before it is treated as a mature multi-crew operation:
 6. **Maintainability is uneven.** The operating depth is impressive, but `src/scripts/admin.ts` is
    a very large client module and the platform relies on a small number of maintainers.
 
-**Audit recommendation:** freeze non-critical feature expansion, deploy the availability/recurring
-reliability patch, complete the one controlled alert test, add real staff, and close the live
-financial and search/profile gates. Continue marketing and customer delivery in parallel. Do not
-activate Tampa or change pricing/payment behavior until the owner decision gates are cleared.
+**Audit recommendation:** freeze non-critical feature expansion, add real staff, obtain owner
+acknowledgement of the alert test, and close the live financial and search/profile gates.
+Continue marketing and customer delivery in parallel. Do not activate Tampa or change
+pricing/payment behavior until the owner decision gates are cleared.
 
 ## 2. Scope and method
 
 This audit used:
 
-- repository and documentation evidence at application code `af9e6fb` plus the local, uncommitted
-  reliability patch described in section 11;
+- repository and documentation evidence at deployed application code `6831c39`;
 - prior production verification records, including
   `docs/verification/2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`,
   `docs/verification/2026-11-26-FINAL-DEVELOPMENT-ACCEPTANCE.md` and the 2026-11-24 audits;
 - focused inspection of booking, recurring scheduling, availability monitoring, communications,
   admin overview, backup and deployment paths;
-- focused automated tests for the changed reliability code;
-- no new broad test campaign, no production mutation, no live charge, no customer email, no
-  booking, no calendar write and no database migration.
+- the full GitHub CI unit/browser/validation pipeline and focused reliability tests;
+- read-only production D1 counts, the live readiness probe and the authenticated monitoring run;
+- no production customer mutation, no live charge, no customer email, no booking and no calendar
+  write. The one authorized alert test was sent only to admin and owner.
 
 The audit does not certify pixel-perfect visual quality on every device, legal sufficiency,
 accounting accuracy or security against a determined external attacker. Those require separate
@@ -57,18 +57,18 @@ owner/professional acceptance where the platform already documents that boundary
 
 | Item | Current evidence |
 | --- | --- |
-| Repository branch | `production-safe` |
-| Application code | `af9e6fb` in the verified production baseline; new reliability patch is local and uncommitted |
-| Production branch sync | `main`, `production-safe` and their remotes were synchronized at `af9e6fb` before this patch |
-| Public site | `https://sparkling-standard.com` (Cloudflare Pages, GitHub-connected) |
-| Build baseline | 41 pages; `astro check` 0 errors; 2,713 validated links on the P0 closeout build |
-| Unit baseline | 1,218 tests (1,217 pass, 1 pre-existing skip) at the 2026-11-27 release; P0 focused suites passed separately |
-| Browser baseline | 293/293 at the 2026-11-27 release; targeted booking/admin browser suites passed for the P0 closeout |
-| Production database | 70 migrations, 124 live tables, 0 foreign-key violations (last verified release) |
-| Booking capacity | One real anchor crew, two planning crews, 31 available December days in the live P0 verification |
+| Repository branch | `production-safe` (identical to `main` at the release commit) |
+| Application code | **`6831c39`** on `main` and `production-safe`; Cloudflare Pages production deployment **`848a6062-b204-4f8a-8139-d029dae51b50`** |
+| Production branch sync | `main`, `production-safe` and their remotes verified at `6831c39`; `production-safe` preview deployment `847fac9b-6eef-42ae-b861-84923d835397` |
+| Public site | `https://sparkling-standard.com` (Cloudflare Pages, GitHub-connected, production branch `main`) |
+| Build baseline | 41 pages; `astro check` 0 errors; 2,713 validated links |
+| Unit baseline | **1,236 tests (1,235 pass, 1 pre-existing skip)** in CI `46353533641` / `46353543485` |
+| Browser baseline | **294/294** in the same CI runs |
+| Production database | 70 migrations, 124 live tables, 0 foreign-key violations (last full integrity release) |
+| Booking capacity | One real anchor crew, two planning crews; live readiness probe 31 slots and workflow probe 41 total/16 public |
 | Backup | Last verified complete encrypted archive in the 2026-11-26 acceptance run; restore-verified; R2 and OneDrive copies checked |
 | Financial activity | No live charge, refund, gift purchase or production payroll disbursement has been performed |
-| New local patch | Booking-health endpoint/workflow, availability probe classification, recurring planning propagation, admin alert wording, focused tests |
+| Reliability release | Booking-health endpoint/workflow, capacity-vs-failure classification, endpoint-failure recording, recurring planning propagation, one provider-accepted admin/owner test notification |
 
 ## 4. Subsystem assessment
 
@@ -82,18 +82,18 @@ operational or design debt.
 | SEO and local search | 4.0 | One owning page per query cluster, schema, sitemap/robots, Pensacola location repair, 12 live social profiles. | Bing Places pending; some local-listing work remains owner-side. |
 | Estimator and pricing | 4.5 | Four engines, shared server verification, owner-editable pricing, promotions, gift/promotion separation, tax/travel/rounding rules, deterministic configuration fingerprints. | Complex rule surface needs continued test discipline; no live pricing change in this audit. |
 | Lead capture and notification | 4.2 | Web3Forms + Resend + D1-backed readiness, server verification, photo attachments, attribution, owner notification formatting. | No new live delivery test in this audit; Turnstile remains optional/not configured. |
-| Booking and availability | 3.5 | Real calendar reads, holds, two-crew planning capacity, recoverable outage UI, staffing-pending lifecycle, readiness probe. | One real anchor; scheduled monitoring and recurring-plan propagation are local until deployed. |
+| Booking and availability | 3.8 | Real calendar reads, holds, two-crew planning capacity, recoverable outage UI, staffing-pending lifecycle, readiness probe, active two-hour health workflow with endpoint-failure reporting. | One real anchor remains the binding delivery constraint. |
 | Secure checkout and payments | 3.8 | Server-verified quotes, Stripe live readiness, failed-checkout recovery, webhook/idempotency controls, invoice payment links and receipts. | No live/test-mode card or refund proof; payment-cost recovery is inactive by owner decision. |
 | Gift certificates | 3.7 | Owner-approved denominations/custom amounts, Stripe issuance, activation, redemption and private ledger are implemented. | No completed live/test purchase, refund or redemption proof in production; legal review remains owner/professional. |
 | CRM and customer file | 4.2 | Unified customer/property/job/finance/document/communication views; active/archive states; review relationship. | Large monolithic client code; no full production record mutation audit in this session. |
 | Jobs, calendar and dispatch | 3.8 | Job Files, crew assignment, calendar actions, staffing-pending warnings, dispatch feasibility engine. | Dispatch is analysis-only/paused; one real bookable crew; no automatic coverage guarantee. |
 | Finance and invoicing | 4.3 | Commercial/residential invoices, PDFs, due terms, Stripe links, receipts, reconciliation and ownership checks. | No live financial transaction proof; tax/legal policy remains owner-controlled. |
-| Recurring plans | 3.5 | Horizon generation, occurrence-level changes, pause/cancel, calendar reconciliation, rollback protection. | Customer-originated planning propagation is fixed locally only; production still uses real-roster rules. |
+| Recurring plans | 3.8 | Horizon generation, occurrence-level changes, pause/cancel, calendar reconciliation, rollback protection, customer-originated planning propagation with staffing-pending occurrences. | Production has no customer-originated plan yet to exercise live; behavior is covered by focused tests. |
 | Commercial accounts | 4.2 | Multi-location proposals, agreements, signed snapshots, recurring schedules, invoices and change orders. | Facility online payment remains disabled; live commercial activation was not exercised. |
 | Employees and payroll | 4.3 | Profiles, onboarding, shifts, timekeeping, weighted overtime, travel/breaks, approvals, CSV, portal. | No payroll disbursement by design; operational staffing depth remains thin. |
 | Documents and signing | 4.4 | Approved packet lifecycle, visual editor, signing ceremony, executed PDFs, reminders, revision impact/re-sign queue. | Final legal approval remains owner/counsel; no new signing execution in this audit. |
 | Customer portal | 4.0 | Passwordless sessions, billing, documents, requests and customer-visible history. | No new portal journey was exercised in this audit. |
-| Communications center | 4.0 | Department routing, templates, versions, failed-email retry/discard, backup escalation, owner/admin critical routing. | Controlled alert receipt is still unverified; provider acceptance is not inbox proof. |
+| Communications center | 4.1 | Department routing, templates, versions, failed-email retry/discard, backup escalation, owner/admin critical routing, provider-accepted monitor test. | Owner inbox acknowledgement of the test is still outstanding. |
 | Google reviews | 3.4 | Customer-level suppression, eligible completed-job gating, branch URL/frequency controls, optional delivery worker. | Automation is off; no review invitation has been sent in production. |
 | Careers | 4.2 | Pensacola-only presentation, secure application intake, private resumes, admin review and Tampa server rejection. | Tampa hiring remains unavailable until branch activation. |
 | Backups and recovery | 4.3 | Scheduled database/full backups, encryption, R2 + OneDrive copies, independent download checks, isolated restore verification. | Owner must rotate the backup Worker GitHub token to a fine-grained Actions-only token. |
@@ -112,10 +112,10 @@ These are the issues most likely to lose revenue without a loud application erro
 | Risk | Severity | Current state | Required action |
 | --- | --- | --- | --- |
 | Real staffing is one anchor; planning reservations require later assignment | **P1** | Planning capacity keeps booking open, but every planning booking is staffing-pending. No automatic employee appears. | Add real bookable cleaners; use the staffing-pending queue and daily review. Do not treat planning capacity as delivered service. |
-| Customer recurring plan can use planning capacity initially but future generation used real-roster rules | **P1** | Confirmed in code. Local patch passes `planningCapacity` only for plans with a customer `booking_reference` and marks future planning appointments staffing-pending. Production does not yet have this patch. | Deploy the patch; verify one production recurring plan with planning capacity in a controlled test; monitor `sync_status` and conflicts. |
-| No scheduled availability health check in production | **P1** | Customer failures can alert after the configured threshold, but a quiet overnight zero-slot condition may not be detected until a customer tries. Local endpoint/workflow now probes every two hours. | Deploy the workflow, confirm `OPS_ALERT_URL`/`OPS_ALERT_TOKEN`, and send the one controlled test notification. |
+| Customer recurring plan can use planning capacity initially but future generation used real-roster rules | **Resolved in `6831c39`** | Customer-originated plans now pass planning capacity into future generation and mark planning occurrences staffing-pending. Production has no customer-originated plan yet to exercise live. | Create/observe a real customer-originated recurring plan in controlled operation; monitor `sync_status` and conflicts. |
+| No scheduled availability health check in production | **Resolved in `6831c39`** | The active two-hour workflow performed an authenticated healthy probe; endpoint auth/timeout/unexpected-response failures are recorded and surfaced by a failed run plus fallback incident when reachable. | Keep the workflow active and review failed runs. |
 | One real anchor also weakens dispatch and continuity | **P1** | Hayli is the only active/bookable lead/solo resource. Illness, leave or calendar loss removes true delivery capacity even if planning slots remain. | Recruit/activate at least one additional qualified anchor; configure dispatch eligibility and origin. |
-| Owner alert routing has not been tested | **P1** | Resend routing code is configured and critical events force admin+owner, but no controlled alert email was sent in the P0 closeout. | Run exactly one authorized test through the new internal action; ask owner to acknowledge inbox receipt. |
+| Owner alert routing is provider-accepted but inbox delivery unconfirmed | **P1** | The controlled test reported admin + owner sent, 0 failed; owner acknowledgement is still missing. | Ask the owner to confirm receipt in both inboxes and acknowledge in the closeout ledger. |
 | Payment cost recovery remains inactive | **P2** | Documented alternative is advertised-price incorporation, but no change is live. | Owner decision; do not change customer prices without approval. |
 | No live/test-mode checkout, refund or gift proof | **P2** | Code and readiness are strong; real money path remains unexercised. | Owner-authorized Stripe test/live controlled transaction and refund, with ledger/receipt verification. |
 | Review automation is off | **P2** | Safety gating is intentional; no review request backlog exists. | Owner decision per branch after delivery quality is stable. |
@@ -130,14 +130,14 @@ These are the issues most likely to lose revenue without a loud application erro
 
 ### P1 - close before treating the platform as mature
 
-1. **Recurring planning propagation** - fixed locally; not deployed. Production code still calls
-   `availabilityForDate` without `planningCapacity` for recurring generation. A customer can
-   reserve the first visit with a planning crew and later see future occurrences fail or remain
-   unscheduled until real staff exist.
-2. **Scheduled availability monitoring** - implemented locally; not deployed. Production has the
-   customer-failure monitor and admin alert but no periodic independent probe.
-3. **Controlled alert verification** - implemented locally; not executed. No claim of owner inbox
-   receipt should be made yet.
+1. **Recurring planning propagation** - resolved and deployed in `6831c39`; focused tests cover
+   planning-capacity propagation, staffing-pending marking and clearing after real assignment.
+   Production has no customer-originated plan yet to exercise live.
+2. **Scheduled availability monitoring** - resolved and deployed in `6831c39`; the workflow is
+   active and the first authenticated run was healthy. Endpoint auth/timeout/unexpected-response
+   failures are treated as failed runs and a fallback incident is recorded when reachable.
+3. **Controlled alert verification** - provider-accepted for admin and owner (2 sent, 0 failed);
+   owner inbox acknowledgement remains the only outstanding proof.
 4. **Real staffing depth** - one active/bookable anchor. Planning capacity is a booking safety
    net, not a delivery workforce.
 5. **Dispatch automation** - analysis-only and paused. No automatic assignment or guaranteed
@@ -170,7 +170,7 @@ These are the issues most likely to lose revenue without a loud application erro
 
 | Decision or dependency | State | Required owner action |
 | --- | --- | --- |
-| Deploy the local reliability patch and run one alert test | Local only | Authorize a production push, then confirm the test email arrived. |
+| Reliability patch and one alert test | Deployed; provider accepted 2/2 | Owner must confirm the test message arrived in admin and owner inboxes and acknowledge receipt. |
 | Real bookable staff | One anchor | Hire/activate at least one additional qualified cleaner; keep planning reservations assigned. |
 | Payment-cost recovery | Inactive | Decide whether to incorporate processing cost into advertised pricing or leave pricing unchanged. |
 | Live financial verification | Unproven | Authorize a controlled test/live payment and refund, and a gift purchase if gift sales are to be exercised. |
@@ -216,12 +216,12 @@ These are the issues most likely to lose revenue without a loud application erro
 
 ### Immediate (0-7 days)
 
-1. Authorize deployment of the local reliability patch.
-2. Run the one controlled owner/admin alert test and obtain owner acknowledgement.
-3. Add/activate at least one additional real bookable cleaner and configure dispatch eligibility.
-4. Review all staffing-pending bookings daily until real capacity exceeds planning demand.
-5. Verify one customer-originated recurring plan in a controlled test after deployment; confirm
-   future occurrences are generated with planning capacity and remain staffing-pending.
+1. Obtain owner acknowledgement of the provider-accepted admin/owner test notification.
+2. Add/activate at least one additional real bookable cleaner and configure dispatch eligibility.
+3. Review all staffing-pending bookings daily until real capacity exceeds planning demand.
+4. Verify one customer-originated recurring plan in controlled operation; confirm future
+   occurrences are generated with planning capacity and remain staffing-pending.
+5. Keep the two-hour health workflow active and review any failed run.
 
 ### Near term (1-4 weeks)
 
@@ -256,9 +256,9 @@ These are the issues most likely to lose revenue without a loud application erro
 **Recommendation: controlled freeze on non-critical feature expansion; allow reliability and
 owner-approved operational fixes.**
 
-The platform is live and commercially usable, but the combination of one real anchor, a local-only
-monitoring patch, a local-only recurring-plan correction and unverified alert routing is enough to
-justify pausing new feature work. The freeze should not block:
+The platform is live and commercially usable, but one real anchor, an unacknowledged alert test and
+the remaining owner/financial gates are enough to justify pausing new feature work. The freeze
+should not block:
 
 - deployment and verification of the reliability patch;
 - adding real staff and assigning planning reservations;
@@ -275,9 +275,9 @@ Exit criteria for lifting the freeze:
 4. No unresolved P1 findings in this register.
 5. A controlled financial verification plan approved or explicitly deferred.
 
-## 11. Local reliability patch and verification evidence
+## 11. Deployed reliability release and verification evidence
 
-The local patch adds:
+The release adds:
 
 - `functions/api/internal/booking-health.ts` - token-authenticated scheduled probe; one fixed
   public Pensacola point, two days ahead, planning-capacity true; classifies healthy, capacity-full
@@ -289,27 +289,41 @@ The local patch adds:
   endpoint is reachable; optional single test-notification request; no booking, hold, calendar
   write, charge or customer email.
 - `src/lib/booking/availability-monitor.ts` - probe classification, immediate scheduled-probe
-  alerting, six-hour probe notification dedupe, recovery reuse and added `travel_unavailable`
-  category.
+  alerting, six-hour probe notification dedupe, recovery reuse and added `travel_unavailable` /
+  `monitor_endpoint_failure` categories.
 - `src/lib/admin/recurring-schedule.ts` - customer-originated recurring plans carry planning
   capacity into future generation; planning appointments are written staffing-pending; owner-created
   plans retain real-roster behavior.
 - `functions/api/admin/overview.ts` - alert wording distinguishes a scheduled probe from customer
   failures.
 
-Local verification performed:
+Deployment and CI:
 
-- Focused unit tests: **23 passed, 0 failed** across availability monitoring, endpoint auth/probe/
-  monitor-failure reporting, test-notification behavior and recurring lifecycle.
-- `npm run check`: **0 errors** (11 pre-existing hints in `admin.ts`).
-- `npm run build`: **41 pages**, integrity gate and estimator configuration validation passed.
-- `npm run validate`: **2,713 internal links across 41 pages**, SEO, homepage copy,
-  marketing/QR, GTM artifacts and checklist-leak checks passed.
-- No live email, charge, refund, booking, hold, calendar write, migration or customer mutation was
-  performed.
-- The controlled production alert test remains **pending deployment authorization**; provider
-  acceptance and owner inbox receipt must not be claimed before it is run.
+- application code **`6831c39`** on `main` and `production-safe`;
+- Cloudflare Pages production deployment **`848a6062-b204-4f8a-8139-d029dae51b50`**, branch
+  `main`;
+- CI **`46353533641`** / **`46353543485`** success; unit **1,236** (1,235 pass, 1 pre-existing skip),
+  browser **294/294**, 41 pages, 2,713 links.
 
-This audit does not replace a full regression suite or production deployment verification. The
-pre-deployment baseline remains the verified `af9e6fb` release; the local patch is additional work
-awaiting owner authorization.
+Live verification:
+
+- unauthenticated booking-health request returned **401**;
+- `/api/booking-status?probe=1` returned calendar connected, one real anchor, two planning crews,
+  **31 slots**, `planningCapacityUsed: true`;
+- authenticated workflow run **`46354595399`** returned `healthy` with 41 total/16 public slots;
+- test-notification run **`46354642499`** returned **sent: 2, failed: 0, suppressed: 0** for admin
+  and owner; both delivery records are `sent` through Resend;
+- persisted probe guard is `healthy`; persisted test guard is `sent: 2`;
+- production D1: 0 active booking-availability alerts, 0 staffing-pending appointments, 0
+  unassigned future appointments, 2 recurring plans and 0 customer-originated plans.
+
+Limitations:
+
+- Owner inbox acknowledgement of the test notification remains outstanding.
+- Production had no customer-originated recurring plan to exercise without creating a business
+  record; the behavior is covered by focused tests against a production-shaped database.
+- Failure/recovery and endpoint-failure paths are covered by focused tests; no additional failure
+  was induced in production because that would send an extra owner alert beyond the single
+  authorized test.
+- This audit does not replace a separate legal, accounting, accessibility-certification or
+  adversarial security review.
