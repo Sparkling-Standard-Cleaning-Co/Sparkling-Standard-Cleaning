@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { currentWeekDate, zonedIso } from '../helpers/admin-week.mjs';
+
+const COMPLETED_DAY = currentWeekDate(2);
 
 const PORT = 4600;
 const BASE = `http://localhost:${PORT}`;
@@ -41,8 +44,8 @@ test('a completed historical calendar job opens its detail and creates/opens one
     booking_request_id: null,
     status: 'completed',
     source: 'admin_completed',
-    start_at: '2026-11-23T18:00:00.000Z',
-    end_at: '2026-11-23T20:00:00.000Z',
+    start_at: zonedIso(COMPLETED_DAY, '12:00'),
+    end_at: zonedIso(COMPLETED_DAY, '14:00'),
     duration_minutes: 120,
     reference: 'HC-20261123-0F3495',
     customer_id: 'cust_francesca',

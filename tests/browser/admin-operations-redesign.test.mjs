@@ -5,6 +5,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { currentWeekDate, zonedIso } from '../helpers/admin-week.mjs';
+
+const WEEK_TUESDAY = currentWeekDate(2);
+const WEEK_WEDNESDAY = currentWeekDate(3);
 
 const PORT = 4593;
 const BASE = `http://localhost:${PORT}`;
@@ -117,7 +121,7 @@ test('alerts, calendar, bulk requests and customer views are actionable', async 
           {
             id: 'req_pending',
             quote_reference: 'SS-20261123-TEST',
-            start_at: '2026-11-25T14:00:00.000Z',
+            start_at: zonedIso(WEEK_WEDNESDAY, '08:00'),
             created_at: '2026-11-23T06:21:19.000Z',
             status: 'pending',
             payment_status: 'unpaid',
@@ -134,8 +138,8 @@ test('alerts, calendar, bulk requests and customer views are actionable', async 
             id: 'appt_confirmed',
             booking_request_id: 'req_confirmed',
             status: 'confirmed',
-            start_at: '2026-11-24T14:30:00.000Z',
-            end_at: '2026-11-24T18:30:00.000Z',
+            start_at: zonedIso(WEEK_TUESDAY, '08:30'),
+            end_at: zonedIso(WEEK_TUESDAY, '12:30'),
             reference: 'SS-20261124-CONF',
             customer_id: 'cust_1',
             first_name: 'Christina',
@@ -150,8 +154,8 @@ test('alerts, calendar, bulk requests and customer views are actionable', async 
             id: 'appt_cancelled',
             booking_request_id: 'req_cancelled',
             status: 'cancelled',
-            start_at: '2026-11-24T15:00:00.000Z',
-            end_at: '2026-11-24T17:00:00.000Z',
+            start_at: zonedIso(WEEK_TUESDAY, '09:00'),
+            end_at: zonedIso(WEEK_TUESDAY, '11:00'),
             reference: 'RECURRING-rec_123',
             customer_id: 'cust_2',
             first_name: 'Canceled',

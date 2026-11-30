@@ -6,6 +6,12 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { currentWeekDate, weekDateLabel, zonedIso } from '../helpers/admin-week.mjs';
+
+const WEEK_TUESDAY = currentWeekDate(2);
+const WEEK_WEDNESDAY = currentWeekDate(3);
+const WEEK_THURSDAY = currentWeekDate(4);
+const WEEK_TUESDAY_LABEL = weekDateLabel(WEEK_TUESDAY);
 
 const PORT = 4594;
 const BASE = `http://localhost:${PORT}`;
@@ -41,8 +47,8 @@ const appointments = [
     id: 'appt_morning_1',
     booking_request_id: 'req_alpha',
     status: 'confirmed',
-    start_at: '2026-11-24T14:00:00.000Z',
-    end_at: '2026-11-24T17:00:00.000Z',
+    start_at: zonedIso(WEEK_TUESDAY, '08:00'),
+    end_at: zonedIso(WEEK_TUESDAY, '11:00'),
     duration_minutes: 180,
     reference: 'SS-ALPHA',
     customer_id: 'cust_alpha',
@@ -59,8 +65,8 @@ const appointments = [
     id: 'appt_morning_2',
     booking_request_id: null,
     status: 'confirmed',
-    start_at: '2026-11-24T16:00:00.000Z',
-    end_at: '2026-11-24T18:00:00.000Z',
+    start_at: zonedIso(WEEK_TUESDAY, '10:00'),
+    end_at: zonedIso(WEEK_TUESDAY, '12:00'),
     duration_minutes: 120,
     reference: 'RECURRING-rec_123',
     customer_id: 'cust_beta',
@@ -71,8 +77,8 @@ const appointments = [
     assigned_names: 'Hayli, Blake',
     branch_id: 'branch_pensacola',
     recurring_plan_id: 'rec_123',
-    recurring_occurrence_id: 'occ_rec_123_2026-11-24',
-    recurring_occurrence_date: '2026-11-24',
+    recurring_occurrence_id: `occ_rec_123_${WEEK_TUESDAY}`,
+    recurring_occurrence_date: WEEK_TUESDAY,
     crew_size: 2,
     request_payload: JSON.stringify({ service_type: 'recurring-residential' }),
   },
@@ -80,8 +86,8 @@ const appointments = [
     id: 'appt_afternoon_tampa',
     booking_request_id: 'req_gamma',
     status: 'confirmed',
-    start_at: '2026-11-24T19:00:00.000Z',
-    end_at: '2026-11-24T21:00:00.000Z',
+    start_at: zonedIso(WEEK_TUESDAY, '14:00', 'America/New_York'),
+    end_at: zonedIso(WEEK_TUESDAY, '16:00', 'America/New_York'),
     duration_minutes: 120,
     reference: 'SS-GAMMA',
     customer_id: 'cust_gamma',
@@ -165,7 +171,7 @@ test('the calendar keeps Morning and Afternoon sections, cycles appointments and
   try {
     assert.equal(await page.locator('.admin-week-day').count(), 7);
     assert.equal(await page.locator('.admin-week-section').count(), 14, 'every day always shows both sections');
-    const tuesday = page.locator('.admin-week-day').filter({ hasText: 'Nov 24' });
+    const tuesday = page.locator('.admin-week-day').filter({ hasText: WEEK_TUESDAY_LABEL });
     const morning = tuesday.locator('.admin-week-section').filter({ hasText: 'Morning' });
     const afternoon = tuesday.locator('.admin-week-section').filter({ hasText: 'Afternoon' });
     assert.match((await morning.textContent()) ?? '', /2/, 'morning count is shown');
@@ -198,7 +204,7 @@ test('the calendar keeps Morning and Afternoon sections, cycles appointments and
 test('a recurring occurrence can be rescheduled for this appointment only', async () => {
   const { context, page, posts } = await openAdmin();
   try {
-    const tuesday = page.locator('.admin-week-day').filter({ hasText: 'Nov 24' });
+    const tuesday = page.locator('.admin-week-day').filter({ hasText: WEEK_TUESDAY_LABEL });
     const morning = tuesday.locator('.admin-week-section').filter({ hasText: 'Morning' });
     await morning.locator('[data-week-expand]').click();
     await morning
@@ -209,7 +215,7 @@ test('a recurring occurrence can be rescheduled for this appointment only', asyn
     await dialog.waitFor({ state: 'visible' });
     assert.match((await dialog.textContent()) ?? '', /This appointment only/);
     assert.match((await dialog.textContent()) ?? '', /future cleanings/);
-    await dialog.locator('input[name="date"]').fill('2026-11-25');
+    await dialog.locator('input[name="date"]').fill(WEEK_WEDNESDAY);
     await dialog.locator('input[name="time"]').fill('09:30');
     await dialog.getByRole('button', { name: 'Review and move appointment' }).click();
     await page.locator('[data-admin-dialog][open]').waitFor({ state: 'visible' });
@@ -218,9 +224,9 @@ test('a recurring occurrence can be rescheduled for this appointment only', asyn
     const post = posts.find((entry) => entry.action === 'update_occurrence');
     assert.ok(post, 'occurrence reschedule reached the server');
     assert.equal(post.planId, 'rec_123');
-    assert.equal(post.occurrenceId, 'occ_rec_123_2026-11-24');
+    assert.equal(post.occurrenceId, `occ_rec_123_${WEEK_TUESDAY}`);
     assert.equal(post.occurrenceAction, 'reschedule');
-    assert.equal(post.date, '2026-11-25');
+    assert.equal(post.date, WEEK_WEDNESDAY);
     assert.equal(post.startTime, '09:30');
   } finally {
     await context.close();
@@ -230,7 +236,7 @@ test('a recurring occurrence can be rescheduled for this appointment only', asyn
 test('a recurring future-series change reports the affected schedule', async () => {
   const { context, page, posts } = await openAdmin();
   try {
-    const tuesday = page.locator('.admin-week-day').filter({ hasText: 'Nov 24' });
+    const tuesday = page.locator('.admin-week-day').filter({ hasText: WEEK_TUESDAY_LABEL });
     const morning = tuesday.locator('.admin-week-section').filter({ hasText: 'Morning' });
     await morning.locator('[data-week-expand]').click();
     await morning
@@ -240,7 +246,7 @@ test('a recurring future-series change reports the affected schedule', async () 
     const dialog = page.locator('[data-admin-calendar-dialog] .admin-calendar-dialog-card');
     await dialog.waitFor({ state: 'visible' });
     await dialog.locator('input[name="calendar-recurring-scope"][value="future"]').check();
-    await dialog.locator('input[name="date"]').fill('2026-11-26');
+    await dialog.locator('input[name="date"]').fill(WEEK_THURSDAY);
     await dialog.locator('input[name="time"]').fill('10:15');
     await dialog.getByRole('button', { name: 'Review and move appointment' }).click();
     const confirmation = page.locator('[data-admin-dialog][open]');
@@ -253,7 +259,7 @@ test('a recurring future-series change reports the affected schedule', async () 
     const post = posts.find((entry) => entry.action === 'update_recurring');
     assert.ok(post);
     assert.equal(post.planId, 'rec_123');
-    assert.equal(post.startDate, '2026-11-26');
+    assert.equal(post.startDate, WEEK_THURSDAY);
     assert.equal(post.startTime, '10:15');
   } finally {
     await context.close();
@@ -313,7 +319,7 @@ test('the interactive calendar remains usable without page-level overflow at pho
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     assert.ok(overflow <= 1, `calendar has no page-level horizontal overflow at 390px (got ${overflow})`);
-    await page.locator('.admin-week-mobile-days button').filter({ hasText: 'Nov 24' }).click();
+    await page.locator('.admin-week-mobile-days button').filter({ hasText: WEEK_TUESDAY_LABEL }).click();
     const reschedule = page.locator('[data-admin-appointment-action="reschedule"]').first();
     assert.ok(await reschedule.isVisible(), 'keyboard/touch reschedule control is available');
   } finally {
