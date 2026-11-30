@@ -627,7 +627,7 @@ export function initBookingCalendar(
     return 'Live availability could not be loaded right now. You can still choose a date and preferred time below; our team will confirm your appointment personally. No payment can start until a time is held.';
   }
 
-  async function loadMonthAvailability(force = false): Promise<void> {
+  async function loadMonthAvailability(force = false, attempt = 0): Promise<void> {
     const range = monthRange();
     const point = coordinates();
     if (!range) {
@@ -678,6 +678,11 @@ export function initBookingCalendar(
         days?: MonthDay[];
       };
       if (!response.ok || data.ok !== true || data.enabled !== true || !Array.isArray(data.days)) {
+        if (attempt === 0 && (response.status >= 500 || response.status === 0)) {
+          await new Promise((resolve) => window.setTimeout(resolve, 650));
+          if (seq !== monthSeq) return;
+          return loadMonthAvailability(true, 1);
+        }
         monthErrorReason = typeof data.reason === 'string' ? data.reason : 'availability_unavailable';
         monthState = 'error';
         monthDays.clear();
@@ -694,6 +699,11 @@ export function initBookingCalendar(
     } catch {
       window.clearTimeout(timeoutId);
       if (seq !== monthSeq) return;
+      if (attempt === 0) {
+        await new Promise((resolve) => window.setTimeout(resolve, 650));
+        if (seq !== monthSeq) return;
+        return loadMonthAvailability(true, 1);
+      }
       monthErrorReason = 'availability_unavailable';
       monthState = 'error';
       monthDays.clear();
