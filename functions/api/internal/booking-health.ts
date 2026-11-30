@@ -14,10 +14,12 @@ import {
   type CommunicationEnv,
 } from '../../../src/lib/admin/communications.ts';
 import {
+  classifyAvailabilityProbe,
   recordAvailabilityFailure,
   recordAvailabilityProbe,
+  type AvailabilityProbeInput,
 } from '../../../src/lib/booking/availability-monitor.ts';
-import { availabilityForDate, type BookingEnv } from '../../../src/lib/booking/service.ts';
+import { availabilityForDate, availabilityForRange, type BookingEnv } from '../../../src/lib/booking/service.ts';
 import { localMinutesOfDay } from '../../../src/lib/booking/time.ts';
 
 interface Env extends BookingEnv, CommunicationEnv, AdminDbEnv {
@@ -165,9 +167,97 @@ async function runProbe(db: D1Database, env: Env, runKey: string): Promise<Recor
     };
   }
 
+  const monthFrom = localDate(2);
+  const monthTo = localDate(32);
+  const monthStarted = Date.now();
+  let monthProbe: AvailabilityProbeInput & { days: number; publicDays: number; durationMs: number } = {
+    ok: false,
+    reason: 'availability_unavailable',
+    slotCount: 0,
+    publicSlotCount: 0,
+    days: 0,
+    publicDays: 0,
+    durationMs: 0,
+  };
+  try {
+    const result = await availabilityForRange(env, {
+      from: monthFrom,
+      to: monthTo,
+      durationMinutes: 120,
+      destination: PROBE_DESTINATION,
+      branchId: BRANCH_PENSACOLA,
+      crewSize: 1,
+    });
+    const durationMs = Date.now() - monthStarted;
+    if (!result.ok) {
+      monthProbe = {
+        ok: false,
+        reason: result.reason,
+        slotCount: 0,
+        publicSlotCount: 0,
+        days: 0,
+        publicDays: 0,
+        durationMs,
+      };
+    } else {
+      const publicDays = result.days.filter(
+        (day) => day.morningAvailable || day.afternoonAvailable,
+      ).length;
+      const knownDays = result.days.filter((day) => day.known).length;
+      const slotCount = result.days.reduce((total, day) => total + day.slotCount, 0);
+      const slow = durationMs > 8_000;
+      monthProbe = {
+        ok: !slow && (publicDays > 0 || knownDays > 0),
+        reason: slow
+          ? 'availability_timeout'
+          : publicDays > 0
+            ? null
+            : knownDays > 0
+              ? 'fully_booked'
+              : result.days.find((day) => day.reason)?.reason ?? 'availability_unavailable',
+        slotCount,
+        publicSlotCount: publicDays,
+        days: result.days.length,
+        publicDays,
+        durationMs,
+      };
+    }
+  } catch (error) {
+    console.error('[booking-health] month_probe_failed', {
+      name: error instanceof Error ? error.name : 'unknown',
+    });
+    monthProbe = {
+      ok: false,
+      reason: 'internal_error',
+      slotCount: 0,
+      publicSlotCount: 0,
+      days: 0,
+      publicDays: 0,
+      durationMs: Date.now() - monthStarted,
+    };
+  }
+
+  const dayClass = classifyAvailabilityProbe(probe);
+  const monthClass = classifyAvailabilityProbe(monthProbe);
+  const degraded = dayClass.outcome === 'degraded'
+    ? dayClass
+    : monthClass.outcome === 'degraded'
+      ? monthClass
+      : null;
+  const capacityFull =
+    !degraded && (dayClass.outcome === 'capacity_full' || monthClass.outcome === 'capacity_full');
+  const combined: AvailabilityProbeInput = degraded
+    ? { ok: false, reason: degraded.reason, slotCount: 0, publicSlotCount: 0 }
+    : capacityFull
+      ? { ok: true, reason: 'fully_booked', slotCount: 0, publicSlotCount: 0 }
+      : {
+          ok: true,
+          slotCount: Math.max(probe.slotCount, monthProbe.slotCount),
+          publicSlotCount: 1,
+        };
   const monitored = await recordAvailabilityProbe(db, env, {
     branchId: BRANCH_PENSACOLA,
-    probe,
+    probe: combined,
   });
   await writeGuard(db, PROBE_KEY, {
     last_at: new Date().toISOString(),
@@ -183,6 +273,20 @@ async function runProbe(db: D1Database, env: Env, runKey: string): Promise<Recor
       slotCount: probe.slotCount,
       publicSlotCount: probe.publicSlotCount,
       planningCapacityUsed: probe.planningCapacityUsed,
+      outcome: dayClass.outcome,
+    },
+    monthProbe: {
+      from: monthFrom,
+      to: monthTo,
+      serviceOk: monthProbe.ok,
+      reason: monthProbe.reason,
+      days: monthProbe.days,
+      publicDays: monthProbe.publicDays,
+      slotCount: monthProbe.slotCount,
+      durationMs: monthProbe.durationMs,
+      outcome: monthClass.outcome,
+    },
+    combined: {
       outcome: monitored.outcome,
       category: monitored.category,
       alerted: monitored.alerted,

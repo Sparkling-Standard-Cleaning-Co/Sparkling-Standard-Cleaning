@@ -73,11 +73,15 @@ test('booking health probe records the existing alert and is idempotent per run 
   assert.equal(first.status, 200);
   const body = (await first.json()) as {
     ok: boolean;
-    probe: { outcome: string; category: string | null; alerted: boolean };
+    probe: { outcome: string };
+    monthProbe: { outcome: string };
+    combined: { outcome: string; category: string | null; alerted: boolean };
   };
   assert.equal(body.ok, true);
   assert.equal(body.probe.outcome, 'degraded');
-  assert.equal(body.probe.category, 'calendar_not_configured');
+  assert.equal(body.monthProbe.outcome, 'degraded');
+  assert.equal(body.combined.outcome, 'degraded');
+  assert.equal(body.combined.category, 'calendar_not_configured');
   const alert = db.raw.prepare(
     "SELECT status, detail_json FROM operational_alerts WHERE alert_key = 'booking.availability.branch_pensacola'",
   ).get() as { status: string; detail_json: string };

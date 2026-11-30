@@ -28,6 +28,7 @@ export type AvailabilityFailureCategory =
   | 'travel_unavailable'
   | 'internal_error'
   | 'monitor_endpoint_failure'
+  | 'availability_timeout'
   | 'availability_unavailable';
 
 const SYSTEMIC_REASONS = new Set<string>([
@@ -40,6 +41,7 @@ const SYSTEMIC_REASONS = new Set<string>([
   'travel_unavailable',
   'internal_error',
   'monitor_endpoint_failure',
+  'availability_timeout',
   'availability_unavailable',
 ]);
 
@@ -129,6 +131,8 @@ function alertCopy(branchId: string, category: AvailabilityFailureCategory): {
       'The residential availability service raised an internal error while serving a customer request.',
     monitor_endpoint_failure:
       'The scheduled booking-health endpoint itself failed authentication, timed out or returned an unexpected response, so the probe could not verify customer availability.',
+    availability_timeout:
+      'A customer availability request exceeded the safe processing window, so the calendar may appear unavailable even though the service eventually responds.',
     availability_unavailable:
       'The residential availability service could not confirm live times for a customer.',
   };

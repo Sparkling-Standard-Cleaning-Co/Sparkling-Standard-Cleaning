@@ -132,6 +132,23 @@ export async function ensureOwnerStaffLink(db: D1Database | null | undefined): P
   }
 }
 
+function mapStaffRow(row: TeamRow): StaffBookingResource {
+  const isSolo = Number(row.is_solo) === 1;
+  const isLead = Number(row.is_lead) === 1;
+  return {
+    teamMemberId: row.id,
+    bookingResourceId: row.booking_resource_id,
+    displayName: row.display_name,
+    adminUserId: row.admin_user_id,
+    branchId: row.branch_id,
+    isSolo,
+    isLead,
+    anchor: isSolo || isLead,
+    workdays: parseWorkdays(row.workdays),
+    workdayStart: safeTime(row.workday_start, bookingConfig.workdayStart),
+    workdayEnd: safeTime(row.workday_end, bookingConfig.workdayEnd),
+  };
+}
 export async function loadStaffResources(
   db: D1Database | null | undefined,
   date?: string,
@@ -181,25 +198,91 @@ export async function loadStaffResources(
     }
   }
 
-  return rows
-    .filter((row) => !unavailable.has(row.id))
-    .map((row) => {
-      const isSolo = Number(row.is_solo) === 1;
-      const isLead = Number(row.is_lead) === 1;
-      return {
-        teamMemberId: row.id,
-        bookingResourceId: row.booking_resource_id,
-        displayName: row.display_name,
-        adminUserId: row.admin_user_id,
-        branchId: row.branch_id,
-        isSolo,
-        isLead,
-        anchor: isSolo || isLead,
-        workdays: parseWorkdays(row.workdays),
-        workdayStart: safeTime(row.workday_start, bookingConfig.workdayStart),
-        workdayEnd: safeTime(row.workday_end, bookingConfig.workdayEnd),
-      };
-    });
+  return rows.filter((row) => !unavailable.has(row.id)).map(mapStaffRow);
+}
+
+/**
+ * Loads the roster and per-date time-off exclusions once for a date range.
+ * The monthly availability endpoint previously repeated the roster, time-off
+ * and owner-link work for every day, which made a normal month request
+ * expensive enough to risk the Pages CPU limit. This preserves the same
+ * fail-closed behavior while removing the repeated setup.
+ */
+export async function loadStaffResourcesForRange(
+  db: D1Database | null | undefined,
+  dates: ReadonlyArray<string>,
+): Promise<Map<string, StaffBookingResource[]>> {
+  const result = new Map<string, StaffBookingResource[]>();
+  const validDates = [...new Set(dates.filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date)))].sort();
+  if (validDates.length === 0) return result;
+  if (!db) {
+    for (const date of validDates) result.set(date, fallbackResources());
+    return result;
+  }
+  await ensureOwnerStaffLink(db);
+  let rows: TeamRow[] = [];
+  try {
+    const total = await db
+      .prepare('SELECT COUNT(*) AS count FROM team_members')
+      .first<{ count: number }>();
+    if (Number(total?.count ?? 0) === 0) {
+      for (const date of validDates) result.set(date, fallbackResources());
+      return result;
+    }
+    const roster = await db
+      .prepare(
+        `SELECT id, booking_resource_id, display_name, admin_user_id, branch_id,
+                is_solo, is_lead, workdays, workday_start, workday_end
+         FROM team_members
+         WHERE status = 'active' AND is_bookable = 1 AND booking_resource_id <> ''
+         ORDER BY display_name`,
+      )
+      .all<TeamRow>();
+    rows = roster.results ?? [];
+  } catch {
+    for (const date of validDates) result.set(date, []);
+    return result;
+  }
+  if (rows.length === 0) {
+    for (const date of validDates) result.set(date, []);
+    return result;
+  }
+
+  const first = validDates[0]!;
+  const last = validDates[validDates.length - 1]!;
+  const rangeStart = zonedTimeToUtc(first, '00:00', bookingConfig.timeZone);
+  const rangeEnd = new Date(
+    zonedTimeToUtc(last, '00:00', bookingConfig.timeZone).getTime() + 24 * 60 * 60 * 1000,
+  );
+  let timeOffRows: Array<{ team_member_id: string; start_at: string; end_at: string }> = [];
+  try {
+    const timeOff = await db
+      .prepare('SELECT team_member_id, start_at, end_at FROM team_time_off WHERE start_at < ? AND end_at > ?')
+      .bind(rangeEnd.toISOString(), rangeStart.toISOString())
+      .all<{ team_member_id: string; start_at: string; end_at: string }>();
+    timeOffRows = timeOff.results ?? [];
+  } catch {
+    // Unreadable time-off storage means we cannot prove who is available.
+    for (const date of validDates) result.set(date, []);
+    return result;
+  }
+
+  const base = rows.map(mapStaffRow);
+  for (const date of validDates) {
+    const start = zonedTimeToUtc(date, '00:00', bookingConfig.timeZone);
+    const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
+    const unavailable = new Set(
+      timeOffRows
+        .filter((row) => {
+          const rowStart = Date.parse(row.start_at);
+          const rowEnd = Date.parse(row.end_at);
+          return Number.isFinite(rowStart) && Number.isFinite(rowEnd) && rowStart < end.getTime() && rowEnd > start.getTime();
+        })
+        .map((row) => row.team_member_id),
+    );
+    result.set(date, base.filter((resource) => !unavailable.has(resource.teamMemberId)));
+  }
+  return result;
 }
 
 /**

@@ -61,10 +61,10 @@ jobs:
             echo "Booking health endpoint returned an unexpected non-JSON response."
             exit 1
           fi
-          echo "$response" | jq '{ok, skipped, probe}'
+          echo "$response" | jq '{ok, skipped, probe, monthProbe, combined}'
           ok=$(echo "$response" | jq -r '.ok // false')
           test "$ok" = "true" || (echo "Booking health endpoint rejected the probe" && exit 1)
-          outcome=$(echo "$response" | jq -r '.probe.outcome // empty')
+          outcome=$(echo "$response" | jq -r '.combined.outcome // .probe.outcome // empty')
           if [ "$outcome" = "degraded" ]; then
             echo "PROBE_ALERT_RECORDED=1" >> "$GITHUB_ENV"
             echo "Booking availability is degraded; an operational alert was requested."

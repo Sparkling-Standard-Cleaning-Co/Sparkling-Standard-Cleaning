@@ -618,6 +618,9 @@ export function initBookingCalendar(
     if (reason === 'branch_not_bookable') {
       return 'Online booking is not open for this branch yet. Choose a preferred date and time and our team will follow up.';
     }
+    if (reason === 'rate_limited') {
+      return 'Too many availability checks were made in a short period. Wait a moment and press Retry availability; your answers are preserved.';
+    }
     if (reason === 'booking_not_enabled') {
       return 'Online booking is temporarily unavailable. Choose a preferred date and time and our team will confirm your appointment personally.';
     }

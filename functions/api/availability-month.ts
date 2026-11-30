@@ -1,4 +1,4 @@
-﻿import { availabilityForRange, scheduleAvailabilityForRange, type BookingEnv } from '../../src/lib/booking/service.ts';
+import { availabilityForRange, scheduleAvailabilityForRange, type BookingEnv } from '../../src/lib/booking/service.ts';
 import {
   availabilityFailureCategory,
   recordAvailabilityFailure,
@@ -8,6 +8,10 @@ import type { CommunicationEnv } from '../../src/lib/admin/communications.ts';
 import { resolveServiceBranchForPoint, resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
 
+type MonthResult = Awaited<ReturnType<typeof availabilityForRange>>;
+const MONTH_CACHE_MS = 15_000;
+const monthCache = new Map<string, { at: number; result: MonthResult }>();
+const monthInFlight = new Map<string, Promise<MonthResult>>();
 const hits = new Map<string, { count: number; reset: number }>();
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -32,7 +36,7 @@ export async function onRequestGet(context: {
   env: BookingEnv & CommunicationEnv;
 }): Promise<Response> {
   const { request, env } = context;
-  if (throttled(request)) return json({ ok: false, error: 'rate_limited' }, 429);
+  if (throttled(request)) return json({ ok: false, error: 'rate_limited', reason: 'rate_limited' }, 429);
   const url = new URL(request.url);
   const from = validDate(url.searchParams.get('from'));
   const to = validDate(url.searchParams.get('to'));
@@ -62,22 +66,44 @@ export async function onRequestGet(context: {
   if (!resolved.branch.bookable) {
     return json({ ok: true, enabled: false, reason: 'branch_not_bookable', days: [] });
   }
-  let result: Awaited<ReturnType<typeof availabilityForRange>>;
+  const pointKey = hasPoint ? `${lat.toFixed(5)},${lng.toFixed(5)}` : 'schedule';
+  const cacheKey = `${resolved.branch.id}|${from}|${to}|${durationRaw}|${pointKey}`;
+  let result: MonthResult;
   try {
-    result = hasPoint
-      ? await availabilityForRange(env, {
-          from,
-          to,
-          durationMinutes: durationRaw,
-          destination: { lat, lng },
-          branchId: resolved.branch.id,
-        })
-      : await scheduleAvailabilityForRange(env, {
-          from,
-          to,
-          durationMinutes: durationRaw,
-          branchId: resolved.branch.id,
-        });
+    const cached = monthCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < MONTH_CACHE_MS) {
+      result = cached.result;
+    } else {
+      let pending = monthInFlight.get(cacheKey);
+      if (!pending) {
+        pending = hasPoint
+          ? availabilityForRange(env, {
+              from,
+              to,
+              durationMinutes: durationRaw,
+              destination: { lat, lng },
+              branchId: resolved.branch.id,
+            })
+          : scheduleAvailabilityForRange(env, {
+              from,
+              to,
+              durationMinutes: durationRaw,
+              branchId: resolved.branch.id,
+            });
+        monthInFlight.set(cacheKey, pending);
+        void pending
+          .finally(() => monthInFlight.delete(cacheKey))
+          .catch(() => undefined);
+      }
+      result = await pending;
+      if (result.ok) {
+        monthCache.set(cacheKey, { at: Date.now(), result });
+        if (monthCache.size > 40) {
+          const oldest = monthCache.keys().next().value;
+          if (oldest) monthCache.delete(oldest);
+        }
+      }
+    }
   } catch (error) {
     console.error('[availability-month] internal_error', {
       name: error instanceof Error ? error.name : 'unknown',

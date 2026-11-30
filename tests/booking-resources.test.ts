@@ -6,7 +6,12 @@ import { DatabaseSync } from 'node:sqlite';
 
 import type { D1Database, D1PreparedStatement, D1Result } from '../src/lib/admin/d1.ts';
 import { calculateAvailability, type BookingResourceWindow, type ExistingJob } from '../src/lib/booking/availability.ts';
-import { loadStaffResources, withPlanningCapacity, type StaffBookingResource } from '../src/lib/booking/resources.ts';
+import {
+  loadStaffResources,
+  loadStaffResourcesForRange,
+  withPlanningCapacity,
+  type StaffBookingResource,
+} from '../src/lib/booking/resources.ts';
 import { zonedTimeToUtc } from '../src/lib/booking/time.ts';
 
 class SqlStatement implements D1PreparedStatement {
@@ -255,4 +260,21 @@ test('a planning-only availability slot is marked for the staffing-pending path'
   assert.equal(result.available, true);
   assert.ok(result.slots.length > 0);
   assert.equal(result.slots[0]?.planning, true);
+});
+
+test('range roster loading keeps per-date time off without repeated setup', async () => {
+  const db = migratedDb();
+  db.raw.prepare("UPDATE team_members SET is_bookable = 0 WHERE id = 'team_hayli'").run();
+  db.raw.prepare(
+    `INSERT INTO team_members
+     (id, branch_id, display_name, email, status, is_bookable, booking_resource_id, is_solo, is_lead)
+     VALUES ('team_solo_range', 'branch_pensacola', 'Range Solo', 'range@example.test', 'active', 1, 'range-solo', 1, 0)`,
+  ).run();
+  db.raw.prepare(
+    "INSERT INTO team_time_off (id, team_member_id, start_at, end_at, reason) VALUES ('off-range', 'team_solo_range', ?, ?, 'synthetic')",
+  ).run(at('00:00').toISOString(), new Date(at('00:00').getTime() + 86_400_000).toISOString());
+  const nextDate = addDays(DATE, 1);
+  const roster = await loadStaffResourcesForRange(db, [DATE, nextDate]);
+  assert.deepEqual(roster.get(DATE)?.map((member) => member.bookingResourceId), []);
+  assert.deepEqual(roster.get(nextDate)?.map((member) => member.bookingResourceId), ['range-solo']);
 });

@@ -24,7 +24,12 @@ import {
   type BookingResourceWindow,
   type ExistingJob,
 } from './availability.ts';
-import { loadStaffResources, toBookingResourceWindows, withPlanningCapacity } from './resources.ts';
+import {
+  loadStaffResources,
+  loadStaffResourcesForRange,
+  toBookingResourceWindows,
+  withPlanningCapacity,
+} from './resources.ts';
 import type { AdminDbEnv, D1Database } from '../admin/d1.ts';
 import { formatLocalTime } from './time.ts';
 import { bookingStore, listActiveHolds, type BookingStorageEnv } from './holds.ts';
@@ -241,6 +246,13 @@ function localDateKey(value: Date, timeZone: string): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(value);
 }
 
+const KNOWN_MONTH_REASONS = new Set<string>([
+  'fully_booked',
+  'day_closed',
+  'past_cutoff',
+  'beyond_window',
+  'insufficient_resources',
+]);
 export async function availabilityForRange(
   env: BookingEnv,
   input: {
@@ -316,6 +328,13 @@ export async function availabilityForRange(
   };
 
   const days: MonthAvailability[] = [];
+  const staffByDate = await loadStaffResourcesForRange(env.DB, dates);
+  const slotTimeFormatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
   for (const date of dates) {
     const holds = (await listActiveHolds(bucket, date)).filter((hold) => hold.id !== input.ignoreHoldId);
     const jobs: ExistingJob[] = holds.map((hold) => ({
@@ -336,7 +355,7 @@ export async function availabilityForRange(
       const location = await resolveJobLocation(job.locationText);
       jobs.push({ start: job.start, end: job.end, location, ...(job.resourceIds?.length ? { resourceIds: job.resourceIds } : {}) });
     }
-    const staff = await loadStaffResources(env.DB, date);
+    const staff = staffByDate.get(date) ?? [];
     const resources: BookingResourceWindow[] = toBookingResourceWindows(
       withPlanningCapacity(staff),
       origin,
@@ -374,7 +393,7 @@ export async function availabilityForRange(
     let morningSlots = 0;
     let afternoonSlots = 0;
     for (const slot of availability.slots) {
-      const local = new Intl.DateTimeFormat('en-US', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(slot.start));
+      const local = slotTimeFormatter.format(new Date(slot.start));
       const [hour = 0, minute = 0] = local.split(':').map(Number);
       const minutes = hour * 60 + minute;
       if (minutes >= 7 * 60 && minutes <= 8 * 60 + 30) { morning = true; morningSlots += 1; }
@@ -388,7 +407,7 @@ export async function availabilityForRange(
       morningSlots,
       afternoonSlots,
       available: availability.available && (morning || afternoon),
-      known: availability.enabled && !availability.reason,
+      known: availability.enabled && (!availability.reason || KNOWN_MONTH_REASONS.has(availability.reason)),
       slotCount: availability.slots.length,
       ...(availability.reason ? { reason: availability.reason } : {}),
     });
@@ -430,13 +449,20 @@ export async function scheduleAvailabilityForRange(
   const durations = Math.min(bookingConfig.maximumJobMinutes, Math.max(bookingConfig.minimumJobMinutes, Math.round(input.durationMinutes)));
   const crewSize = Math.min(bookingConfig.maxCrewSize, Math.max(1, Math.round(input.crewSize ?? bookingConfig.defaultCrewSize)));
   const days: MonthAvailability[] = [];
+  const staffByDate = await loadStaffResourcesForRange(env.DB, dates);
+  const slotTimeFormatter = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
   for (const date of dates) {
     const holds = await listActiveHolds(bucket, date);
     const jobs = holds.map((hold) => ({ start: new Date(hold.start), end: new Date(hold.end), location: null, ...(hold.resourceIds?.length ? { resourceIds: hold.resourceIds } : {}) }));
     for (const job of jobsByDay.get(date) ?? []) {
       jobs.push({ start: job.start, end: job.end, location: null, ...(job.blocksDay ? { blocksDay: true } : {}), ...(job.resourceIds?.length ? { resourceIds: job.resourceIds } : {}) });
     }
-    const staff = await loadStaffResources(env.DB, date);
+    const staff = staffByDate.get(date) ?? [];
     const resources: BookingResourceWindow[] = toBookingResourceWindows(
       withPlanningCapacity(staff),
       { lat: 0, lng: 0 },
@@ -460,7 +486,7 @@ export async function scheduleAvailabilityForRange(
     }, formatLocalTime);
     let morning = false, afternoon = false, morningSlots = 0, afternoonSlots = 0;
     for (const slot of availability.slots) {
-      const local = new Intl.DateTimeFormat('en-US', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(slot.start));
+      const local = slotTimeFormatter.format(new Date(slot.start));
       const [hour = 0, minute = 0] = local.split(':').map(Number);
       const minutes = hour * 60 + minute;
       if (minutes >= 7 * 60 && minutes <= 8 * 60 + 30) { morning = true; morningSlots += 1; }
