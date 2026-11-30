@@ -4,8 +4,23 @@ The **single authoritative place for current external-platform status**. Update 
 owner confirmation or direct external verification, and date every change. Never convert an
 owner-reported setting into a code-verified fact. Historical records stay historical.
 
-Last reviewed: **2026-11-27** (careers branch presentation, payment-cost review and targeted local
-SEO audit).
+Last reviewed: **2026-11-30** (residential booking availability P0 and two-crew planning capacity).
+
+**2026-11-30 corrections - these supersede any conflicting row below:**
+
+- Production application code is **`c874fde`** (test-only follow-ups `81dced2`, `b8f194e`) on
+  `main` and `production-safe`. The P0 residential availability incident was caused by customer
+  capacity depending solely on the active/bookable roster anchor; production had one real anchor.
+  The fix adds the owner-authorized minimum of two planning crews without creating employee
+  records, marks planning bookings staffing-pending, adds recoverable availability responses,
+  operational alerts/email monitoring and a real readiness probe.
+- Live verification: one real anchor crew, `planningCrews:2`, 31 available December days, a
+  two-crew planning probe returning 31 slots, and a live browser selection of Dec 1 at 7:00 AM.
+  CI `46331373439` and `46331370239` green. No migration and no checkout/payment/pricing/gift/
+  agreement/schema change. Evidence:
+  `docs/verification/2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`.
+- Real staffing remains one bookable anchor; planning reservations require real crew assignment
+  before service. Alert email routing should be owner-confirmed once.
 
 **2026-11-27 corrections - these supersede any conflicting row below:**
 

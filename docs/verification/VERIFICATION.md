@@ -1,5 +1,19 @@
 # Verification status
 
+## Residential booking availability P0 - 2026-11-29/30
+
+Application code **`c874fde`** (test-only follow-ups `81dced2`, `b8f194e`) is live on `main` and
+`production-safe`. Public capacity had depended solely on the active/bookable roster anchor;
+production had one real anchor. Added the owner-authorized two planning crews (non-personnel,
+never stacked on two real anchors), staffing-pending planning holds/commitments, recoverable
+availability responses with preserved inputs and a preferred-time request path, operational
+alert/email monitoring with dedupe and recovery, and a real availability readiness probe. Live
+verified: `realAnchorCrews:1`, `planningCrews:2`, 31 available December days, two-crew planning
+probe 31 slots, and a live browser selection of Dec 1 at 7:00 AM without submitting a booking. CI
+`46331373439` and `46331370239` green. No migration; no checkout/payment/pricing/gift/agreement/
+schema change. Evidence:
+[`2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`](2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md).
+
 ## Careers branch presentation and payment-cost review - 2026-11-27
 
 Application code **`4206a28`** is live on `main` and `production-safe` (identical). Public

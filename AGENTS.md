@@ -84,7 +84,19 @@ Passing tests is a requirement, not proof of quality. UI changes need visual bro
   three inquiry key events verified; new church/promotion event receipt pending); SMS enabled (`business.flags.smsEnabled: true`, owner-verified); Stripe Pay Now live-mode readiness true with no live charge test performed; twelve active profiles rendering (Google Business Profile, Facebook, Nextdoor, Instagram, TikTok,
   YouTube, Pinterest, Rumble, Gab, Parler, Locals, X);
   owner-approved circular logo and regenerated favicon/PWA/social assets installed (2026-10-19).
-- **Current release (2026-11-27 careers branch presentation and payment-cost review):** application
+- **P0 incident (2026-11-29/30 residential booking availability):** application code `c874fde`
+  (test-only follow-ups `81dced2`, `b8f194e`) on `main` and `production-safe`. Public capacity
+  previously depended solely on the active/bookable roster anchor; production had only one, and a
+  zero-anchor or transient provider/read failure collapsed the month into a retry state. Added the
+  owner-authorized two-crew planning capacity (non-personnel planning anchors, only up to the
+  minimum, never stacked on two real anchors), staffing-pending planning holds/commitments,
+  recoverable availability responses with a preferred-time path, operational-alert + admin/owner
+  email monitoring with dedupe/recovery, and a real availability readiness probe. Live verified:
+  one real anchor, `planningCrews:2`, 31 available December days, planning-capacity probe 31 slots,
+  and a live browser selection of Dec 1 at 7:00 AM without submitting a booking. CI `46331373439`
+  and `46331370239` green. No checkout/payment/pricing/gift/agreement/schema changes. Evidence:
+  `docs/verification/2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`.
+- **Prior release (2026-11-27 careers branch presentation and payment-cost review):** application
   code `4206a28` on `main` and `production-safe` (identical), live on 2026-11-27. Public `/careers/`
   is Pensacola-only while Tampa is `setup`; activating Tampa through Branches & Launch switches the
   same page to the shared two-branch presentation without a rebuild, and deactivation reverts it.
