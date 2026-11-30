@@ -32,7 +32,12 @@ import {
 } from './resources.ts';
 import type { AdminDbEnv, D1Database } from '../admin/d1.ts';
 import { formatLocalTime } from './time.ts';
-import { bookingStore, listActiveHolds, type BookingStorageEnv } from './holds.ts';
+import {
+  bookingStore,
+  listActiveHolds,
+  listActiveHoldsForRange,
+  type BookingStorageEnv,
+} from './holds.ts';
 import { resolveAddress, type GeocodeEnv } from '../location/server-geocode.ts';
 import {
   parseLatLng,
@@ -329,6 +334,7 @@ export async function availabilityForRange(
 
   const days: MonthAvailability[] = [];
   const staffByDate = await loadStaffResourcesForRange(env.DB, dates);
+  const holdsByDate = await listActiveHoldsForRange(bucket, input.from, input.to);
   const slotTimeFormatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hour: '2-digit',
@@ -336,7 +342,7 @@ export async function availabilityForRange(
     hour12: false,
   });
   for (const date of dates) {
-    const holds = (await listActiveHolds(bucket, date)).filter((hold) => hold.id !== input.ignoreHoldId);
+    const holds = (holdsByDate.get(date) ?? []).filter((hold) => hold.id !== input.ignoreHoldId);
     const jobs: ExistingJob[] = holds.map((hold) => ({
       start: new Date(hold.start),
       end: new Date(hold.end),
@@ -450,6 +456,7 @@ export async function scheduleAvailabilityForRange(
   const crewSize = Math.min(bookingConfig.maxCrewSize, Math.max(1, Math.round(input.crewSize ?? bookingConfig.defaultCrewSize)));
   const days: MonthAvailability[] = [];
   const staffByDate = await loadStaffResourcesForRange(env.DB, dates);
+  const holdsByDate = await listActiveHoldsForRange(bucket, input.from, input.to);
   const slotTimeFormatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hour: '2-digit',
@@ -457,7 +464,7 @@ export async function scheduleAvailabilityForRange(
     hour12: false,
   });
   for (const date of dates) {
-    const holds = await listActiveHolds(bucket, date);
+    const holds = holdsByDate.get(date) ?? [];
     const jobs = holds.map((hold) => ({ start: new Date(hold.start), end: new Date(hold.end), location: null, ...(hold.resourceIds?.length ? { resourceIds: hold.resourceIds } : {}) }));
     for (const job of jobsByDay.get(date) ?? []) {
       jobs.push({ start: job.start, end: job.end, location: null, ...(job.blocksDay ? { blocksDay: true } : {}), ...(job.resourceIds?.length ? { resourceIds: job.resourceIds } : {}) });

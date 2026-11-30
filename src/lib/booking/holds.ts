@@ -172,6 +172,44 @@ export async function listActiveHolds(bucket: LedgerBucket, date: string): Promi
   return holds;
 }
 
+/**
+ * Loads every active hold covering a date range with one list per month.
+ * The month endpoint previously issued one R2 list per day; a normal month
+ * therefore paid 31 object-store round trips before doing any scheduling work.
+ */
+export async function listActiveHoldsForRange(
+  bucket: LedgerBucket,
+  from: string,
+  to: string,
+): Promise<Map<string, BookingHold[]>> {
+  const result = new Map<string, BookingHold[]>();
+  if (!bucket.list || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to) || to < from) {
+    return result;
+  }
+  const prefixes = new Set<string>();
+  let cursor = `${from.slice(0, 7)}-01`;
+  const lastMonth = `${to.slice(0, 7)}-01`;
+  while (cursor <= lastMonth) {
+    prefixes.add(`booking/holds/${cursor.slice(0, 7)}-`);
+    const [year = 1970, month = 1] = cursor.split('-').map(Number);
+    cursor = new Date(Date.UTC(year, month, 1, 12)).toISOString().slice(0, 10);
+  }
+  for (const prefix of prefixes) {
+    const listed = await bucket.list({ prefix });
+    for (const item of listed.objects) {
+      const stored = await readLedgerJson<BookingHold>(bucket, item.key).catch(() => null);
+      if (!stored) continue;
+      const hold = stored.value;
+      if (hold.status !== 'held') continue;
+      if (hold.date < from || hold.date > to) continue;
+      if (Date.parse(hold.expiresAt) <= Date.now()) continue;
+      const list = result.get(hold.date) ?? [];
+      list.push(hold);
+      result.set(hold.date, list);
+    }
+  }
+  return result;
+}
 export async function getBookingHold(
   bucket: LedgerBucket,
   id: string,

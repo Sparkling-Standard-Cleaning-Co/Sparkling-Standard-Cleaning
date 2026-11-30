@@ -8,6 +8,7 @@ import {
   holdIsActive,
   holdKey,
   listActiveHolds,
+  listActiveHoldsForRange,
 } from '../src/lib/booking/holds.ts';
 import { writeLedgerJson } from '../src/lib/payments/ledger.ts';
 import { autoConfirmPaidBooking } from '../src/lib/booking/auto-confirm.ts';
@@ -183,4 +184,19 @@ test('a repeated paid confirmation returns the existing calendar event', async (
   );
   assert.equal(confirmed.ok, true);
   if (confirmed.ok) assert.equal(confirmed.eventId, 'evt-confirmed-1');
+});
+test('range hold loading returns active holds for every date in the range', async () => {
+  const bucket = new FakeLedger();
+  assert.equal((await createBookingHold(bucket, slot)).ok, true);
+  assert.equal((await createBookingHold(bucket, {
+    ...slot,
+    date: '2026-11-11',
+    start: '2026-11-11T15:00:00.000Z',
+    end: '2026-11-11T17:00:00.000Z',
+    reference: 'SS-20261027-RANGE1',
+  })).ok, true);
+  const holds = await listActiveHoldsForRange(bucket, '2026-11-10', '2026-11-11');
+  assert.equal(holds.get('2026-11-10')?.length, 1);
+  assert.equal(holds.get('2026-11-11')?.length, 1);
+  assert.equal((await listActiveHoldsForRange(bucket, '2027-01-01', '2027-01-31')).size, 0);
 });
