@@ -340,6 +340,11 @@ test('notification bell, jobs views and recurring presentation are usable', asyn
 
     await page.click('[data-admin-nav="commercial"]');
     await page.locator('[data-admin-view="commercial"]:not([hidden])').waitFor();
+    await page
+      .locator('[data-commercial-workspace]')
+      .getByText('Acme Facilities')
+      .first()
+      .waitFor({ state: 'visible' });
     const commercial = (await page.textContent('[data-commercial-workspace]')) ?? '';
     assert.match(commercial, /Acme Facilities/);
     assert.match(commercial, /Facility accounts/);
