@@ -13,6 +13,9 @@ export interface ZonedDateParts {
 }
 
 const partsFormatter = new Map<string, Intl.DateTimeFormat>();
+const timeFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const dateFormatterCache = new Map<string, Intl.DateTimeFormat>();
+const weekdayFormatterCache = new Map<string, Intl.DateTimeFormat>();
 
 function formatter(timeZone: string): Intl.DateTimeFormat {
   let existing = partsFormatter.get(timeZone);
@@ -85,7 +88,12 @@ export function addDays(date: string, days: number): string {
 /** Local weekday for a local date (0=Sunday). */
 export function localWeekday(date: string, timeZone: string): number {
   const noon = zonedTimeToUtc(date, '12:00', timeZone);
-  const name = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' }).format(noon);
+  let formatter = weekdayFormatterCache.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short' });
+    weekdayFormatterCache.set(timeZone, formatter);
+  }
+  const name = formatter.format(noon);
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   return Math.max(0, days.indexOf(name));
 }
@@ -100,18 +108,28 @@ export function localMinutesOfDay(date: Date, timeZone: string): number {
 }
 
 export function formatLocalTime(date: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    hour: 'numeric',
-    minute: '2-digit',
-  }).format(date);
+  let formatter = timeFormatterCache.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    timeFormatterCache.set(timeZone, formatter);
+  }
+  return formatter.format(date);
 }
 
 export function formatLocalDate(date: Date, timeZone: string): string {
-  return new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric',
-  }).format(date);
+  let formatter = dateFormatterCache.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+    });
+    dateFormatterCache.set(timeZone, formatter);
+  }
+  return formatter.format(date);
 }
