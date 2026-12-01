@@ -63,6 +63,7 @@ export interface DocumentSubjectContext {
   recurringPlanId?: string;
   bookingReference?: string;
   email?: string;
+  phone?: string;
   customerLegalName?: string;
   serviceScope?: string;
   serviceAdditions?: string;
@@ -255,6 +256,29 @@ export function resolveDocumentVariables(
   return { text, missing: [...missing].sort() };
 }
 
+async function bookingContactFields(
+  db: D1Database,
+  bookingRequestId: string | undefined,
+): Promise<{ name: string; email: string; phone: string }> {
+  if (!bookingRequestId) return { name: '', email: '', phone: '' };
+  const row = await db
+    .prepare('SELECT payload_json FROM booking_requests WHERE id = ? LIMIT 1')
+    .bind(bookingRequestId)
+    .first<{ payload_json: string | null }>()
+    .catch(() => null);
+  if (!row?.payload_json) return { name: '', email: '', phone: '' };
+  try {
+    const parsed = JSON.parse(row.payload_json) as Record<string, unknown>;
+    return {
+      name: text(parsed.name, 200),
+      email: text(parsed.email, 200),
+      phone: text(parsed.phone, 40),
+    };
+  } catch {
+    return { name: '', email: '', phone: '' };
+  }
+}
+
 export async function loadDocumentVariables(
   db: D1Database,
   context: DocumentSubjectContext,
@@ -287,13 +311,14 @@ export async function loadDocumentVariables(
     'signature.name': text(context.signatureName, 160),
   };
   if (context.subjectType === 'customer' && context.customerId) {
+    const bookingContact = await bookingContactFields(db, context.bookingRequestId);
     const row = await db
       .prepare(
         `SELECT c.first_name, c.last_name, c.company_name,
                 (SELECT value FROM customer_contacts cc WHERE cc.customer_id = c.id AND cc.kind = 'email'
-                  ORDER BY cc.is_primary DESC, cc.created_at ASC LIMIT 1) AS email,
+                  ORDER BY cc.is_primary DESC, cc.created_at DESC LIMIT 1) AS email,
                 (SELECT value FROM customer_contacts cc WHERE cc.customer_id = c.id AND cc.kind = 'phone'
-                  ORDER BY cc.is_primary DESC, cc.created_at ASC LIMIT 1) AS phone
+                  ORDER BY cc.is_primary DESC, cc.created_at DESC LIMIT 1) AS phone
          FROM customers c WHERE c.id = ? LIMIT 1`,
       )
       .bind(context.customerId)
@@ -302,9 +327,11 @@ export async function loadDocumentVariables(
       values['customer.first_name'] = text(row.first_name, 120);
       values['customer.last_name'] = text(row.last_name, 120);
       values['customer.company_name'] = text(row.company_name, 200);
-      values['customer.email'] = text(row.email, 200);
-      values['customer.phone'] = text(row.phone, 40);
-      values['customer.legal_name'] = text(row.company_name, 200) || [text(row.first_name, 120), text(row.last_name, 120)].filter(Boolean).join(' ');
+      values['customer.email'] = bookingContact.email || text(context.email, 200) || text(row.email, 200);
+      values['customer.phone'] = bookingContact.phone || text(context.phone, 40) || text(row.phone, 40);
+      values['customer.legal_name'] = bookingContact.name || text(context.customerLegalName, 200) ||
+        text(row.company_name, 200) ||
+        [text(row.first_name, 120), text(row.last_name, 120)].filter(Boolean).join(' ');
     }
   }
   if (context.subjectType === 'employee' && context.teamMemberId) {
@@ -1078,12 +1105,14 @@ export async function findReusableSigningRequest(
   );
   const rows = await db
     .prepare(
-      `SELECT id, requirement_snapshot_json, booking_reference
-       FROM signing_requests
-       WHERE status IN ('pending','partially_signed') AND subject_type = ?
-         AND bundle_code = ?
-         AND (customer_id = ? OR (customer_id IS NULL AND booking_reference = ?))
-       ORDER BY created_at DESC LIMIT 25`,
+      `SELECT sr.id, sr.requirement_snapshot_json, sr.booking_reference,
+              sc.legal_name AS contact_name, sc.email AS contact_email, sc.phone AS contact_phone
+       FROM signing_requests sr
+       LEFT JOIN signing_request_contacts sc ON sc.signing_request_id = sr.id
+       WHERE sr.status IN ('pending','partially_signed') AND sr.subject_type = ?
+         AND sr.bundle_code = ?
+         AND (sr.customer_id = ? OR (sr.customer_id IS NULL AND sr.booking_reference = ?))
+       ORDER BY sr.created_at DESC LIMIT 25`,
     )
     .bind(
       context.subjectType,
@@ -1091,7 +1120,15 @@ export async function findReusableSigningRequest(
       context.customerId ?? '',
       context.bookingReference ?? '',
     )
-    .all<{ id: string; requirement_snapshot_json: string; booking_reference: string | null }>();
+    .all<{
+      id: string;
+      requirement_snapshot_json: string;
+      booking_reference: string | null;
+      contact_name: string | null;
+      contact_email: string | null;
+      contact_phone: string | null;
+    }>();
+  const current = await currentSigningContact(db, context).catch(() => null);
   for (const row of rows.results ?? []) {
     if (
       needsBookingScope &&
@@ -1100,9 +1137,31 @@ export async function findReusableSigningRequest(
     ) {
       continue;
     }
-    if (snapshotCoversGate(String(row.requirement_snapshot_json ?? '[]'), gate)) {
-      return { id: String(row.id) };
+    if (!snapshotCoversGate(String(row.requirement_snapshot_json ?? '[]'), gate)) continue;
+    if (current) {
+      const sameContact =
+        text(row.contact_name, 200) === current.name &&
+        text(row.contact_email, 200).toLowerCase() === current.email &&
+        text(row.contact_phone, 40) === current.phone;
+      if (!sameContact) {
+        const signed = await db
+          .prepare(
+            "SELECT COUNT(*) AS count FROM document_signatures WHERE signing_request_id = ? AND status IN ('signed','awaiting_verification','verified')",
+          )
+          .bind(row.id)
+          .first<{ count: number }>()
+          .catch(() => null);
+        if (Number(signed?.count ?? 0) === 0) {
+          await db
+            .prepare("UPDATE signing_requests SET status = 'void', updated_at = ? WHERE id = ? AND status IN ('pending','partially_signed')")
+            .bind(now(), row.id)
+            .run()
+            .catch(() => undefined);
+        }
+        continue;
+      }
     }
+    return { id: String(row.id) };
   }
   return null;
 }
@@ -1119,6 +1178,17 @@ export async function employeeOnboardingStatus(
   );
 }
 
+async function currentSigningContact(
+  db: D1Database,
+  context: DocumentSubjectContext,
+): Promise<{ name: string; email: string; phone: string }> {
+  const values = await loadDocumentVariables(db, context);
+  return {
+    name: text(values['customer.legal_name'], 200),
+    email: text(values['customer.email'], 200).toLowerCase(),
+    phone: text(values['customer.phone'], 40),
+  };
+}
 export interface CreatedSigningRequest {
   required: boolean;
   requestId?: string;
@@ -1149,14 +1219,16 @@ async function signingSubjectIdentity(
       .prepare(
         `SELECT c.primary_branch_id,
                 (SELECT value FROM customer_contacts cc WHERE cc.customer_id = c.id AND cc.kind = 'email'
-                  ORDER BY cc.is_primary DESC LIMIT 1) AS email
+                  ORDER BY cc.is_primary DESC, cc.created_at DESC LIMIT 1) AS email
          FROM customers c WHERE c.id = ? LIMIT 1`,
       )
       .bind(context.customerId)
       .first<{ primary_branch_id: string | null; email: string | null }>();
+    const bookingContact = await bookingContactFields(db, context.bookingRequestId);
+    const signerEmail = (bookingContact.email || context.email || row?.email || '').trim().toLowerCase();
     return {
       branchId: row?.primary_branch_id ?? null,
-      signerEmail: (row?.email ?? context.email ?? '').trim().toLowerCase(),
+      signerEmail,
     };
   }
   return { branchId: null, signerEmail: (context.email ?? '').trim().toLowerCase() };
@@ -1312,6 +1384,29 @@ export async function createSigningRequest(
     } else {
       throw error;
     }
+  }
+  try {
+    await db
+      .prepare(
+        `INSERT INTO signing_request_contacts
+         (signing_request_id, legal_name, email, phone, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(signing_request_id) DO UPDATE SET
+           legal_name = excluded.legal_name,
+           email = excluded.email,
+           phone = excluded.phone,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(
+        id,
+        text(variableValues['customer.legal_name'], 200),
+        text(variableValues['customer.email'], 200).toLowerCase(),
+        text(variableValues['customer.phone'], 40),
+        now(),
+      )
+      .run();
+  } catch {
+    // Legacy schemas that predate the contact snapshot remain readable.
   }
   await audit(db, {
     actorUserId: options.createdByAdminUserId ?? null,
@@ -1634,7 +1729,9 @@ export async function rotateSigningRequestToken(
     .prepare(
       `SELECT sr.*, COALESCE(c.first_name || ' ' || c.last_name, tm.display_name, '') AS subject_name,
               COALESCE(
-                (SELECT value FROM customer_contacts cc WHERE cc.customer_id = sr.customer_id AND cc.kind = 'email' LIMIT 1),
+                NULLIF(trim(sr.signer_email), ''),
+                (SELECT value FROM customer_contacts cc WHERE cc.customer_id = sr.customer_id AND cc.kind = 'email'
+                  ORDER BY cc.is_primary DESC, cc.created_at DESC LIMIT 1),
                 tm.email, ''
               ) AS subject_email
        FROM signing_requests sr

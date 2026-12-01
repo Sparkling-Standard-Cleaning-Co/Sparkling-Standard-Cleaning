@@ -1012,8 +1012,16 @@ export function initBookingCalendar(
           staffingPending?: boolean;
           requiredCrewSize?: number;
           staffingNote?: string;
+          error?: string;
         };
         if (!hold.ok || holdData.ok !== true || !holdData.holdId || !holdData.expiresAt) {
+          if (holdData.error === 'online_booking_unavailable') {
+            return {
+              status: 'alternatives',
+              message: "We're unable to process this request online at this time. Please contact our team directly for assistance.",
+              alternatives: [],
+            };
+          }
           return {
             status: 'alternatives',
             message:

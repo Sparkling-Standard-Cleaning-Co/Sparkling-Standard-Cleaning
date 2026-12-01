@@ -63,6 +63,7 @@ import { parseLatLng, resolveRoute } from '../../src/lib/travel/server-routing.t
 import { recurringSchedulingEnabled } from '../../src/lib/booking/recurring-gate.ts';
 import { legalTerms } from '../../src/config/legal.ts';
 import { customerEmailProblem, normalizeCustomerEmail } from '../../src/lib/forms/contact-email.ts';
+import { findBlockingRestriction, recordRestrictionAttempt } from '../../src/lib/restrictions/service.ts';
 import { calculateServiceTax, type ServiceTaxResult } from '../../src/lib/tax/engine.ts';
 import type { ReceiptData, ReceiptLine } from '../../src/lib/payments/receipt.ts';
 import {
@@ -380,6 +381,7 @@ export async function documentGateForCheckout(
     ...(requestRow?.id ? { bookingRequestId: requestRow.id } : {}),
     ...(fields.name ? { customerLegalName: fields.name } : {}),
     ...(fields.email ? { email: fields.email } : {}),
+    ...(fields.phone ? { phone: fields.phone } : {}),
     accessAuthorization: fields.access_authorization === 'yes',
     customerProducts: fields.customer_products === 'yes',
   };
@@ -1605,7 +1607,26 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
   const emailProblem = customerEmailProblem(fields.email);
   if (emailProblem) return json({ ok: false, error: emailProblem }, 400);
   const email = normalizeCustomerEmail(fields.email);
-
+  const restriction = await findBlockingRestriction(env.DB ?? null, {
+    email,
+    phone: fields.phone,
+    address: {
+      line1: fields.service_address,
+      line2: fields.address_unit ?? fields.addressUnit,
+      city: fields.address_city,
+      postalCode: fields.zip,
+    },
+  }).catch(() => 'unavailable' as const);
+  if (restriction === 'unavailable') {
+    return json({ ok: false, error: 'online_booking_unavailable', reason: 'online_booking_unavailable' }, 503);
+  }
+  if (restriction) {
+    await recordRestrictionAttempt(env.DB ?? null, restriction, {
+      source: 'checkout',
+      reference: candidate.reference,
+    });
+    return json({ ok: false, error: 'online_booking_unavailable', reason: 'online_booking_unavailable' }, 409);
+  }
   const stripeCustomer = await resolveCheckoutStripeCustomer(env.DB ?? null, env, {
     reference: candidate.reference,
     holdId: fields.booking_hold_id ?? '',

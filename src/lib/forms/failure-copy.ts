@@ -23,7 +23,8 @@ export type FailureReason =
   | 'deep_clean_required'
   | 'terms_required'
   | 'terms_outdated'
-  | 'acceptance_storage_failed';
+  | 'acceptance_storage_failed'
+  | 'online_booking_unavailable';
 
 export interface ContactFacts {
   /** Human-formatted phone, e.g. "(850) 426-8479". */
@@ -69,6 +70,8 @@ export function failureCopy(reason: FailureReason, contact: ContactFacts): strin
       return `The terms changed while you were working. Please review the current Terms and Conditions and applicable Policies, then confirm your agreement again.`;
     case 'acceptance_storage_failed':
       return `We could not securely record your agreement just now, so your request was not sent. Please try again in a moment — your answers are still here — or ${alternatives}.`;
+    case 'online_booking_unavailable':
+      return `We're unable to process this request online at this time. Please contact our team directly for assistance.`;
     case 'network_error':
       return `We could not reach the message service. Check your connection and try again, or ${alternatives}.`;
     case 'server_error':

@@ -253,9 +253,10 @@ export function initBookingPicker(
         ok?: boolean;
         holdId?: string;
         expiresAt?: string;
+        error?: string;
       };
       if (!response.ok || data.ok !== true || !data.holdId || !data.expiresAt) {
-        setStatus('That time could not be held. Please choose another time.', 'error');
+        setStatus(data.error === 'online_booking_unavailable' ? "We're unable to process this request online at this time. Please contact our team directly for assistance." : 'That time could not be held. Please choose another time.', 'error');
         await load();
         return;
       }

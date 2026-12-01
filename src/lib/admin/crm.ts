@@ -500,7 +500,7 @@ export async function createCustomer(
     const normalized = kind === 'email' ? raw.toLowerCase() : raw.replace(/\D/g, '');
     if (!normalized) continue;
     const used = await db.prepare('SELECT customer_id FROM customer_contacts WHERE kind = ? AND normalized_value = ? LIMIT 1').bind(kind, normalized).first();
-    if (used) throw new AdminAuthError(409, 'contact_in_use');
+    if (used && !flag(input.allowSharedContact)) throw new AdminAuthError(409, 'contact_in_use');
   }
   const propertyInput = Boolean(text(input.addressLine1, 200)) || hasPropertyInput(input)
     ? normalizePropertyInput({ ...input, isPrimary: true })
@@ -522,7 +522,7 @@ export async function createCustomer(
         .prepare(
           `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
            VALUES (?, ?, ?, ?, ?, 1)
-           ON CONFLICT(kind, normalized_value) DO UPDATE SET value = excluded.value`,
+           ON CONFLICT DO UPDATE SET value = excluded.value`,
         )
         .bind(`ct_${crypto.randomUUID()}`, id, kind, raw, normalized),
     );
@@ -560,7 +560,7 @@ async function upsertContact(db: D1Database, customerId: string, kind: 'email' |
     .prepare(
       `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
        VALUES (?, ?, ?, ?, ?, 1)
-       ON CONFLICT(kind, normalized_value) DO UPDATE SET value = excluded.value`,
+       ON CONFLICT DO UPDATE SET value = excluded.value`,
     )
     .bind(`ct_${crypto.randomUUID()}`, customerId, kind, value, normalized)
     .run();

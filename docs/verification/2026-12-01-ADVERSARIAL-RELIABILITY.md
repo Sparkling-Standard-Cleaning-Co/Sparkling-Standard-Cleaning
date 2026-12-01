@@ -47,8 +47,8 @@ Repo baseline: `a667ed5`; application changes in this assignment: `a4f15a4`.
 | Acknowledgment delivery failure | Application remains saved; delivery recorded and retryable | Failure was not recorded; no retry path; applicant timestamp only set on success | `notification_delivery_events` status for sent/failed/suppressed; owner retry action and UI button | Simulated 422 retains application, records failure, retry succeeds; second retry 409 | `tests/careers.test.ts` |
 | Multiple hiring recipients | Do not serialize 15s email waits | Applicant then each hiring recipient awaited sequentially | Applicant and hiring recipients sent in parallel; settings read failure falls back safely | Application response remains bounded; all delivery outcomes recorded | source review; tests |
 | Direct-email applications/resumes | Acknowledge legitimate applications sent to hiring@ | No inbound mailbox processing exists | Not implemented; requires owner-approved credentials/MX or Gmail API integration | Unresolved owner dependency | investigation |
-| Availability throttling | Distributed rate limit should bound abuse | In-memory 12/min limit allowed 25 concurrent production requests (no 429) because isolates do not share the map | Not changed; requires a D1/shared limiter and latency tradeoff | P2 open | 25-concurrency run |
-| Duplicate application race | One durable application per duplicate window | Check-then-insert is not atomic; no unique constraint prevents two simultaneous inserts | Not changed; a unique index/migration needs separate approval | P2 open (test passed in single-process fixture, not proof under D1 concurrency) | source review |
+| Availability throttling | Distributed rate limit should bound abuse | In-memory 12/min limit allowed 25 concurrent production requests (no 429) because isolates do not share the map | D1-backed shared limits: 120/min day, 60/min month, 300s block; fail-open on DB failure | Implemented; local tests pass | 	ests/public-rate-limit.test.ts |
+| Duplicate application race | One durable application per duplicate window | Check-then-insert is not atomic; no unique constraint prevents two simultaneous inserts | Migration 0071 adds a daily submission fingerprint unique index; insert race returns 409 | Implemented and tested locally; migration applied with verified backup | 	ests/careers.test.ts, migration 0071 |
 
 ## Recruitment acknowledgment status
 
@@ -97,16 +97,18 @@ customer-specific commitments was introduced.
 - No direct-email inbound automation exists; see requirements above.
 - No WebKit mobile touch test; WebKit desktop flow passed.
 - The admin client remains a large module; large-scale administrative performance is not measured.
-- The availability throttle is not distributed and is ineffective across isolates.
-- Duplicate application insertion is not protected by a database uniqueness constraint.
 - The admin browser flake remains a test-suite reliability issue.
 - No P0 security, financial or scheduling invariant failure was found in the executed suites.
+
+## Follow-up correction (2026-12-01)
+
+Shared D1 availability limits and atomic employment-application fingerprinting are now implemented.
+The contact-precedence defect and owner booking restrictions are recorded separately in
+docs/verification/2026-12-01-CUSTOMER-CONTACT-INTEGRITY.md.
 
 ## Owner approvals / credentials required
 
 1. Select and approve an inbound-email route for `hiring@sparkling-standard.com` before direct-email
    acknowledgments can be implemented.
-2. Approve a shared/D1 rate-limit change if the availability throttle is to be enforced across
-   isolates.
-3. Approve a database migration if duplicate application uniqueness is to be enforced atomically.
-4. Approve any separate P2/P3 usability or performance enhancements after reviewing this report.
+2. Direct-email automation remains blocked until an owner-approved inbound route exists.
+3. Approve any separate P2/P3 usability or performance enhancements after reviewing this report.

@@ -135,3 +135,31 @@ test('repeated checkout-style identities reuse the customer and property', async
     null,
   );
 });
+test('shared phone numbers never silently merge different customers', async () => {
+  const db = migratedDb();
+  db.raw.prepare("INSERT INTO customers (id, primary_branch_id, first_name, last_name, status) VALUES ('cust_shared_a','branch_pensacola','Alice','Example','active')").run();
+  db.raw.prepare("INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value) VALUES ('ct_shared_a','cust_shared_a','phone','850-426-8479','8504268479')").run();
+  db.raw.prepare("INSERT INTO customers (id, primary_branch_id, first_name, last_name, status) VALUES ('cust_shared_b','branch_pensacola','Bob','Example','active')").run();
+  db.raw.prepare("INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value) VALUES ('ct_shared_b','cust_shared_b','phone','850-426-8479','8504268479')").run();
+
+  assert.equal(await findCustomerByContact(db, { phone: '8504268479', name: 'Bob Example' }), '');
+  assert.equal(await findCustomerByContact(db, { phone: '8504268479', name: 'Alice Example' }), '');
+});
+
+test('a single phone match with a different name is ambiguous, not an identity', async () => {
+  const db = migratedDb();
+  db.raw.prepare("INSERT INTO customers (id, primary_branch_id, first_name, last_name, status) VALUES ('cust_phone_name','branch_pensacola','Alice','Example','active')").run();
+  db.raw.prepare("INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value) VALUES ('ct_phone_name','cust_phone_name','phone','850-426-8479','8504268479')").run();
+
+  assert.equal(await findCustomerByContact(db, { phone: '8504268479', name: 'Bob Different' }), '');
+  assert.equal(await findCustomerByContact(db, { phone: '8504268479', name: 'Alice Example' }), 'cust_phone_name');
+});
+
+test('email punctuation and plus addressing stay distinct and preserve delivery', async () => {
+  const db = migratedDb();
+  db.raw.prepare("INSERT INTO customers (id, primary_branch_id, first_name, last_name, status) VALUES ('cust_email_variant','branch_pensacola','Email','Variant','active')").run();
+  db.raw.prepare("INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value) VALUES ('ct_email_variant','cust_email_variant','email','email.address+tag@usa.com','email.address+tag@usa.com')").run();
+
+  assert.equal(await findCustomerByContact(db, { email: 'Email.Address+tag@USA.com' }), 'cust_email_variant');
+  assert.equal(await findCustomerByContact(db, { email: 'emailaddress@usa.com' }), '');
+});

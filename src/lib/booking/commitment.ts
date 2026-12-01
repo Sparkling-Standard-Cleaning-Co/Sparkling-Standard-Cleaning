@@ -162,11 +162,13 @@ async function ensureCustomerAndProperty(
 
   const fields = payload(requestRow?.payload_json);
   const email = (text(input.customerEmail, 200) || text(fields.email, 200)).toLowerCase();
+  const phone = text(input.customerPhone, 40) || text(fields.phone, 40);
   const name = text(input.customerName, 200) || text(fields.name, 200);
   if (!customerId) {
     customerId = await findCustomerByContact(db, {
       email,
-      phone: text(input.customerPhone, 40) || text(fields.phone, 40),
+      phone,
+      name,
     });
   }
   if (!customerId && email) {
@@ -179,15 +181,30 @@ async function ensureCustomerAndProperty(
       )
       .bind(customerId, branchId, parts[0] ?? '', parts.slice(1).join(' '))
       .run();
+  }
+  if (!customerId) throw new Error('customer_unresolved');
+  if (email) {
     await db
       .prepare(
         `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
-         VALUES (?, ?, 'email', ?, ?, 1)`,
+         VALUES (?, ?, 'email', ?, ?,
+           CASE WHEN EXISTS (SELECT 1 FROM customer_contacts WHERE customer_id = ? AND kind = 'email' AND is_primary = 1) THEN 0 ELSE 1 END)
+         ON CONFLICT DO NOTHING`,
       )
-      .bind(`ct_${crypto.randomUUID()}`, customerId, email, email)
+      .bind(`ct_${crypto.randomUUID()}`, customerId, email, email, customerId)
       .run();
   }
-  if (!customerId) throw new Error('customer_unresolved');
+  if (phone) {
+    await db
+      .prepare(
+        `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
+         VALUES (?, ?, 'phone', ?, ?,
+           CASE WHEN EXISTS (SELECT 1 FROM customer_contacts WHERE customer_id = ? AND kind = 'phone' AND is_primary = 1) THEN 0 ELSE 1 END)
+         ON CONFLICT DO NOTHING`,
+      )
+      .bind(`ct_${crypto.randomUUID()}`, customerId, phone, phone.replace(/\D/g, '').slice(-10), customerId)
+      .run();
+  }
 
   const line1 = text(fields.service_address, 300) || text(holdLocation, 300);
   const zip = text(fields.zip, 12);

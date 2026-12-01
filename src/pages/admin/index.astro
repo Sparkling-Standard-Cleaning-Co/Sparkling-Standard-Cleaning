@@ -116,7 +116,7 @@ import {
             </div>
             <div class="admin-nav__group"><span class="admin-nav__label">Operations</span>
               <button type="button" data-admin-nav="calendar">Calendar &amp; Requests</button>
-              <button type="button" data-admin-nav="customers">Customers</button>
+              <button type="button" data-admin-nav="customers">Customers</button>`n              <button type="button" data-admin-nav="restrictions">Restrictions</button>
               <button type="button" data-admin-nav="commercial">Commercial Accounts</button>
               <button type="button" data-admin-nav="new-booking">New Booking</button>
               <button type="button" data-admin-nav="quick-estimate">Quick Estimate</button>
@@ -338,6 +338,39 @@ import {
             </div>
           </section>
 
+          <section class="admin-view" data-admin-view="restrictions" hidden>
+            <div class="admin-card">
+              <h2 class="admin-section-title">Customer &amp; Booking Restrictions</h2>
+              <p class="admin-muted">Restrictions stop future online submissions for the selected email, telephone, service address or customer. They never cancel existing reservations, agreements, gift certificates or payments. Internal reasons are private.</p>
+              <form class="admin-inline-form" data-restriction-filter>
+                <label>View <select name="status"><option value="active" selected>Active</option><option value="released">Released</option><option value="">All</option></select></label>
+                <button class="btn btn--secondary btn--small" type="submit">Refresh</button>
+              </form>
+              <div data-admin-restrictions style="margin-top:1rem;"></div>
+            </div>
+            <div class="admin-card">
+              <h2 class="admin-section-title">New restriction</h2>
+              <form class="admin-form admin-form--grid" data-form="restriction-create" style="max-width:none">
+                <label>Identifier type <select name="identifierType" required><option value="email">Email address</option><option value="phone">Telephone number</option><option value="address">Service address</option><option value="customer">Existing customer</option></select></label>
+                <label>Restriction <select name="restrictionType" required><option value="online_prohibited">Online booking prohibited</option><option value="manual_approval">Manual approval required</option><option value="temporary">Temporarily restricted</option><option value="permanent">Permanently restricted</option></select></label>
+                <label class="admin-field--wide">Email, phone or customer ID <input name="identifier" autocomplete="off" /></label>
+                <label>Address line 1 <input name="line1" /></label>
+                <label>Unit / suite <input name="line2" /></label>
+                <label>City <input name="city" /></label>
+                <label>State <input name="state" maxlength="2" /></label>
+                <label>ZIP <input name="postalCode" /></label>
+                <label>Expiration (required for temporary) <input name="expiresAt" type="datetime-local" /></label>
+                <label class="admin-field--wide">Internal reason <textarea name="reason" rows="2" required maxlength="3000"></textarea></label>
+                <label class="admin-field--wide"><input type="checkbox" name="confirmed" value="yes" required /> I confirm this restriction is based on a legitimate business, safety, fraud or operational reason and does not use unlawful discriminatory criteria.</label>
+                <button class="btn btn--primary btn--small" type="submit">Create restriction</button>
+              </form>
+            </div>
+            <div class="admin-card">
+              <h2 class="admin-section-title">Blocked submission attempts</h2>
+              <p class="admin-muted">Only hashed identifiers are retained. Review the source, reference and time without exposing private customer details.</p>
+              <div data-admin-restriction-attempts></div>
+            </div>
+          </section>
           <section class="admin-view" data-admin-view="new-booking" hidden>
             <div class="admin-card">
               <h2 class="admin-section-title">Create a one-time booking</h2>

@@ -24,6 +24,7 @@ import {
   findReusableSigningRequest,
   getExecutedCopy,
   getSigningRequestDetails,
+  loadDocumentVariables,
   employeeOnboardingStatus,
   evaluateDocumentGate,
   listDocumentUpdates,
@@ -1206,4 +1207,66 @@ test('a pending signing request can be revoked and still loads when its packet i
     'signed',
     'captured evidence survives revocation',
   );
+});
+test('a new booking contact overrides historical customer contacts in signing packets', async () => {
+  const f = await fixture();
+  f.db.raw
+    .prepare("INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary) VALUES ('ct_authority_old_email', ?, 'email', 'emailaddress@usa.com', 'emailaddress@usa.com', 1)")
+    .run(f.customerId);
+  f.db.raw
+    .prepare("INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary) VALUES ('ct_authority_old_phone', ?, 'phone', '7777777777', '7777777777', 1)")
+    .run(f.customerId);
+  const bookingId = `br_${crypto.randomUUID()}`;
+  f.db.raw
+    .prepare(
+      `INSERT INTO booking_requests
+       (id, hold_id, customer_id, property_id, status, requested_date, start_at, end_at, duration_minutes, payload_json)
+       VALUES (?, ?, ?, ?, 'pending', '2026-12-04', '2026-12-04T13:00:00.000Z', '2026-12-04T16:00:00.000Z', 180, ?)`,
+    )
+    .run(bookingId, `hold_${crypto.randomUUID()}`, f.customerId, f.propertyId, JSON.stringify({
+      name: 'Your Name Here',
+      email: 'email.address@usa.com',
+      phone: '8507777777',
+    }));
+  const template = await createTemplate(f.db, f.owner.id, {
+    title: 'Contact Authority Agreement',
+    category: 'residential',
+    version: '1.0',
+    contentText: 'CUSTOMER CONTACT\n\nName: {{customer.legal_name}}\nEmail: {{customer.email}}\nPhone: {{customer.phone}}',
+  });
+  await approveTemplate(f.db, f.owner.id, template.id);
+  const bundle = await createBundle(f.db, f.owner.id, {
+    code: 'customer.contact_authority',
+    name: 'Contact authority packet',
+    serviceCategory: 'residential',
+    subjectType: 'customer',
+  });
+  await addBundleItem(f.db, f.owner.id, {
+    bundleId: bundle.id,
+    templateId: template.id,
+    sortOrder: 0,
+    required: true,
+    enforcementStage: 'before_payment',
+  });
+  const context = {
+    subjectType: 'customer' as const,
+    customerId: f.customerId,
+    propertyId: f.propertyId,
+    bookingRequestId: bookingId,
+    serviceCode: 'residential-deep',
+    bookingReference: 'SS-20261204-CONTACT',
+  };
+  const created = await createSigningRequest(f.db, context, { bundleId: bundle.id });
+  const stored = f.db.raw
+    .prepare('SELECT signer_email, requirement_snapshot_json FROM signing_requests WHERE id = ?')
+    .get(String(created.requestId)) as { signer_email: string; requirement_snapshot_json: string };
+  assert.equal(stored.signer_email, 'email.address@usa.com');
+  const snapshot = JSON.parse(stored.requirement_snapshot_json) as Array<{ contentText: string }>;
+  assert.match(snapshot[0]?.contentText ?? '', /email\.address@usa\.com/);
+  assert.match(snapshot[0]?.contentText ?? '', /8507777777/);
+  assert.doesNotMatch(snapshot[0]?.contentText ?? '', /emailaddress@usa\.com/);
+  assert.doesNotMatch(snapshot[0]?.contentText ?? '', /7777777777/);
+  const variables = await loadDocumentVariables(f.db, context);
+  assert.equal(variables['customer.email'], 'email.address@usa.com');
+  assert.equal(variables['customer.phone'], '8507777777');
 });

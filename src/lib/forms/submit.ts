@@ -98,6 +98,7 @@ function relayFailureReason(status: number, error: string): FailureReason {
   if (error === 'terms_required') return 'terms_required';
   if (error === 'terms_outdated') return 'terms_outdated';
   if (error === 'acceptance_storage_failed') return 'acceptance_storage_failed';
+  if (error === 'online_booking_unavailable') return 'online_booking_unavailable';
   if (error === 'spam_rejected' || status === 403) return 'spam_rejected';
   if (error === 'invalid_request' || status === 400 || status === 422) return 'invalid_request';
   return 'server_error';

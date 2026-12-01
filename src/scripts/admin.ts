@@ -117,6 +117,7 @@ const viewMeta: Record<string, [string, string]> = {
   calendar: ['Calendar & Requests', 'Pending reservations and upcoming appointments.'],
   leads: ['Leads & Inquiries', 'Website inquiries, delivery status and follow-up.'],
   customers: ['Customers', 'Customer profiles, properties and history.'],
+  restrictions: ['Restrictions', 'Owner-controlled blocks on future online submissions.'],
   commercial: ['Commercial Accounts', 'Facility accounts, custom proposals, signed agreements and contract billing.'],
   employees: ['Employees & Payroll', 'Employee files, onboarding, training, quality and payroll calculation.'],
   'new-booking': ['New Booking', 'Create a one-time estimate and booking from a saved customer and property.'],
@@ -143,6 +144,7 @@ const navPermission: Record<string, string> = {
   calendar: 'booking.read',
   leads: 'lead.read',
   customers: 'customer.read',
+  restrictions: 'customer.read',
   commercial: 'booking.read',
   employees: 'job.write',
   'new-booking': 'booking.write',
@@ -2512,6 +2514,7 @@ function customerForm(customer: Record<string, unknown> = {}): string {
     <label class="admin-field--wide">Notes summary <textarea name="notesSummary" rows="3">${esc(customer.notes_summary)}</textarea></label>
     <label><input type="checkbox" name="doNotContact" value="yes"${Number(customer.do_not_contact) ? ' checked' : ''} /> Do not contact</label>
     <label><input type="checkbox" name="marketingConsent" value="yes"${Number(customer.marketing_consent) ? ' checked' : ''} /> Marketing consent</label>
+    ${customer.id ? '' : `<label class="admin-field--wide"><input type="checkbox" name="allowSharedContact" value="yes" /> Allow a phone or email already used by another customer (shared household or office). This never merges the records.</label>`}
     ${customer.id ? '' : `<fieldset class="admin-field--wide"><legend>First property (optional)</legend>${propertyFields({}, { firstProperty: true })}</fieldset>`}
     <button class="btn btn--primary btn--small" type="submit">${customer.id ? 'Save customer' : 'Create customer'}</button>
   </form>`;
@@ -5405,6 +5408,105 @@ document.querySelector<HTMLFormElement>('[data-careers-search]')?.addEventListen
   void loadCareers().catch((error) => setAppError(friendly(error)));
 });
 
+async function loadRestrictions(): Promise<void> {
+  const status = document.querySelector<HTMLSelectElement>('[data-restriction-filter] select[name="status"]')?.value ?? 'active';
+  const target = document.querySelector<HTMLElement>('[data-admin-restrictions]');
+  const attemptsTarget = document.querySelector<HTMLElement>('[data-admin-restriction-attempts]');
+  if (target) target.innerHTML = '<p class="admin-muted">Loading restrictions.</p>';
+  const data = await api<{ restrictions?: Array<Record<string, unknown>>; attempts?: Array<Record<string, unknown>> }>(
+    `/api/admin/restrictions?status=${encodeURIComponent(status)}`,
+  );
+  const rows = data.restrictions ?? [];
+  const createForm = document.querySelector<HTMLFormElement>('[data-form="restriction-create"]');
+  if (createForm) createForm.hidden = !can('customer.write');
+  if (target) {
+    target.innerHTML = rows.length
+      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Identifier</th><th>Type</th><th>Status</th><th>Expires</th><th>Attempts</th><th>Created</th><th>Actions</th></tr></thead><tbody>${rows.map((row) => {
+        const customer = [row.first_name, row.last_name].filter(Boolean).join(' ') || String(row.company_name ?? '');
+        const active = row.status === 'active';
+        return `<tr><td><strong>${esc(titleCase(String(row.identifier_type ?? '')))}</strong><br /><span class="admin-muted">${esc(String(row.identifier_display ?? row.identifier_normalized ?? ''))}${customer ? ` - ${esc(customer)}` : ''}</span></td><td>${esc(titleCase(String(row.restriction_type ?? '').replaceAll('_', ' ')))}</td><td>${esc(titleCase(String(row.status ?? '')))}</td><td>${esc(row.expires_at ? dateTime(String(row.expires_at)) : 'No expiration')}</td><td>${esc(String(row.attempt_count ?? 0))}</td><td>${esc(dateTime(String(row.created_at ?? '')))}</td><td><div class="admin-actions">${active && can('customer.write') ? `<button class="btn btn--ghost btn--small" type="button" data-restriction-action="release" data-id="${esc(row.id)}">Release</button><button class="btn btn--ghost btn--small" type="button" data-restriction-action="override" data-id="${esc(row.id)}">Override</button>` : ''}${active && Number(row.active_overrides ?? 0) > 0 ? `<span class="admin-muted">${esc(String(row.active_overrides))} active override(s)</span>` : ''}</div></td></tr>`;
+      }).join('')}</tbody></table></div>`
+      : '<p class="admin-muted">No restrictions match this view.</p>';
+  }
+  if (attemptsTarget) {
+    const attempts = data.attempts ?? [];
+    attemptsTarget.innerHTML = attempts.length
+      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Time</th><th>Source</th><th>Reference</th><th>Identifier type</th><th>Restriction</th></tr></thead><tbody>${attempts.map((attempt) => `<tr><td>${esc(dateTime(String(attempt.created_at ?? '')))}</td><td>${esc(String(attempt.source ?? ''))}</td><td>${esc(String(attempt.reference ?? '') || '-')}</td><td>${esc(titleCase(String(attempt.identifier_type ?? '')))}</td><td><span class="admin-muted">${esc(String(attempt.restriction_id ?? ''))}</span></td></tr>`).join('')}</tbody></table></div>`
+      : '<p class="admin-muted">No blocked attempts were recorded.</p>';
+  }
+}
+
+document.querySelector<HTMLFormElement>('[data-restriction-filter]')?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  void loadRestrictions().catch((error) => setAppError(friendly(error)));
+});
+
+document.querySelector<HTMLFormElement>('[data-form="restriction-create"]')?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = event.currentTarget as HTMLFormElement;
+  const data = new FormData(form);
+  const identifierType = String(data.get('identifierType') ?? '');
+  const payload: Record<string, unknown> = {
+    action: 'create',
+    identifierType,
+    restrictionType: String(data.get('restrictionType') ?? ''),
+    identifier: String(data.get('identifier') ?? '').trim(),
+    line1: String(data.get('line1') ?? '').trim(),
+    line2: String(data.get('line2') ?? '').trim(),
+    city: String(data.get('city') ?? '').trim(),
+    state: String(data.get('state') ?? '').trim(),
+    postalCode: String(data.get('postalCode') ?? '').trim(),
+    reason: String(data.get('reason') ?? '').trim(),
+    expiresAt: String(data.get('expiresAt') ?? ''),
+    confirmed: data.get('confirmed') === 'yes',
+  };
+  if (identifierType === 'customer') payload.customerId = payload.identifier;
+  void api('/api/admin/restrictions', { method: 'POST', body: JSON.stringify(payload) })
+    .then(() => {
+      form.reset();
+      setSuccess('Restriction created. Future online submissions will be stopped server-side; existing obligations are unchanged.');
+      return loadRestrictions();
+    })
+    .catch((error) => setAppError(friendly(error)));
+});
+
+document.querySelector<HTMLElement>('[data-admin-restrictions]')?.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-restriction-action]');
+  if (!button) return;
+  const id = button.dataset.id ?? '';
+  const action = button.dataset.restrictionAction ?? '';
+  if (!id) return;
+  if (action === 'release') {
+    void adminConfirm({
+      title: 'Release this restriction?',
+      body: '<p>Future online submissions associated with this identifier will be allowed again. Existing records are unchanged.</p>',
+      confirmLabel: 'Release restriction',
+      danger: false,
+    }).then((confirmed) => {
+      if (!confirmed) return;
+      return api('/api/admin/restrictions', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'release', id, reason: 'Released by owner', confirmed: true }),
+      }).then(() => loadRestrictions());
+    }).catch((error) => setAppError(friendly(error)));
+  }
+  if (action === 'override') {
+    void adminPrompt({
+      title: 'Temporary administrative override',
+      body: '<p>Allow future online submissions for this identifier until the date below. The override is audited and expires automatically.</p>',
+      label: 'Allow until (YYYY-MM-DD)',
+      placeholder: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10),
+      confirmLabel: 'Create override',
+      danger: false,
+    }).then((expiresAt) => {
+      if (!expiresAt) return;
+      return api('/api/admin/restrictions', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'override', id, expiresAt, reason: 'Owner-approved administrative override', confirmed: true }),
+      }).then(() => loadRestrictions());
+    }).catch((error) => setAppError(friendly(error)));
+  }
+});
 async function loadAddressReviews(): Promise<void> {
   const target = document.querySelector<HTMLElement>('[data-address-reviews-list]');
   if (!target) return;
@@ -8494,6 +8596,7 @@ async function loadView(view: string): Promise<void> {
     if (view === 'calendar') await loadCalendar();
     if (view === 'leads') await loadLeads();
     if (view === 'customers') await loadCustomers();
+    if (view === 'restrictions') await loadRestrictions();
     if (view === 'commercial') await loadCommercial();
     if (view === 'employees') await loadEmployees();
     if (view === 'new-booking') await loadManualBooking();
@@ -9175,7 +9278,7 @@ document.addEventListener('submit', (event) => {
       customerId, firstName: value('firstName'), lastName: value('lastName'),
       companyName: value('companyName'), email: value('email'), phone: value('phone'),
       status: value('status'), notesSummary: value('notesSummary'), doNotContact: checked('doNotContact'),
-      marketingConsent: checked('marketingConsent'), addressLine1: value('line1'),
+      marketingConsent: checked('marketingConsent'), allowSharedContact: checked('allowSharedContact'), addressLine1: value('line1'),
       ...propertyPayload,
     };
     void api<Record<string, unknown>>('/api/admin/customers', { method: 'POST', body: JSON.stringify(body) })

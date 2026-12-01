@@ -12,6 +12,7 @@ import { localMinutesOfDay } from '../../src/lib/booking/time.ts';
 import { bookingStore, createBookingHold, type BookingStorageEnv } from '../../src/lib/booking/holds.ts';
 import { resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
+import { findBlockingRestriction, recordRestrictionAttempt } from '../../src/lib/restrictions/service.ts';
 import {
   PUBLIC_RATE_LIMITS,
   checkPublicRateLimit,
@@ -102,8 +103,22 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     return json({ ok: false, error: 'branch_not_bookable' }, 409);
   }
 
-  // Two customers can select the same time in the same instant. The first hold
-  // takes one cleaner; a conflicting second request re-reads availability so
+  const restriction = await findBlockingRestriction(env.DB ?? null, {
+    address: { line1: locationText, postalCode: zip },
+    branchId: resolved.branch.id,
+  }).catch(() => 'unavailable' as const);
+  if (restriction === 'unavailable') {
+    return json({ ok: false, error: 'online_booking_unavailable' }, 503);
+  }
+  if (restriction) {
+    await recordRestrictionAttempt(env.DB ?? null, restriction, {
+      source: 'booking_hold',
+      reference,
+    });
+    return json({ ok: false, error: 'online_booking_unavailable' }, 409);
+  }
+
+  // Two customers can select the same time in the same instant. The first hold  // takes one cleaner; a conflicting second request re-reads availability so
   // the other cleaner can still be offered instead of failing the customer.
   let lastError = 'slot_unavailable';
   for (let attempt = 0; attempt < 2; attempt += 1) {

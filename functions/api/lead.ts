@@ -50,6 +50,7 @@ import {
   type CommunicationEnv,
 } from '../../src/lib/admin/communications.ts';
 import { EMAIL_ROUTING } from '../../src/config/email-routing.ts';
+import { findBlockingRestriction, recordRestrictionAttempt } from '../../src/lib/restrictions/service.ts';
 import { schedulingConfig } from '../../src/config/scheduling.ts';
 import { legalTerms } from '../../src/config/legal.ts';
 import {
@@ -435,6 +436,29 @@ export async function onRequestPost(context: {
     );
   }
   clean.branch_id = branch.id;
+  if (transactionalRequest) {
+    const restriction = await findBlockingRestriction(env.DB ?? null, {
+      email: clean.email,
+      phone: clean.phone,
+      address: {
+        line1: clean.service_address,
+        line2: clean.address_unit ?? clean.addressUnit,
+        city: clean.address_city,
+        postalCode: clean.zip,
+      },
+      branchId: branch.id,
+    }).catch(() => 'unavailable' as const);
+    if (restriction === 'unavailable') {
+      return json({ ok: false, error: 'online_booking_unavailable', reason: 'online_booking_unavailable' }, 503);
+    }
+    if (restriction) {
+      await recordRestrictionAttempt(env.DB ?? null, restriction, {
+        source: 'lead',
+        reference: clean.quote_reference ?? '',
+      });
+      return json({ ok: false, error: 'online_booking_unavailable', reason: 'online_booking_unavailable' }, 409);
+    }
+  }
   if (transactionalRequest && !branch.bookable) {
     return json(
       {

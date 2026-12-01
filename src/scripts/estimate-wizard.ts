@@ -2619,6 +2619,18 @@ function initEstimateWizard(form: HTMLFormElement): void {
   }
 
   function handlePaymentFailure(failure: StartPaymentResult): void {
+    if (failure.error === 'online_booking_unavailable') {
+      paymentBlocked = true;
+      acceptedPaymentAmount = null;
+      paymentRetryAvailable = false;
+      setPayNowBusy(false);
+      syncPaymentAvailability(false);
+      if (status) {
+        status.dataset.state = 'error';
+        status.textContent = "We're unable to process this request online at this time. Please contact our team directly for assistance.";
+      }
+      return;
+    }
     if (
       failure.error === 'quote_changed' &&
       typeof failure.amount === 'number' &&

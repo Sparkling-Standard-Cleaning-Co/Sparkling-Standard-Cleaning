@@ -216,6 +216,33 @@ test('a complete non-priced request persists through D1 and reaches the owner em
   assert.equal(property.postal_code, '32502');
 });
 
+test('a restricted email cannot create a public booking request and records no raw identifier', async () => {
+  const db = migratedDb();
+  db.raw
+    .prepare(
+      `INSERT INTO booking_restrictions
+       (id, identifier_type, identifier_normalized, identifier_display, restriction_type, reason_internal, status)
+       VALUES ('res_delivery_test', 'email', 'delivery-test@example.test', 'delivery-test@example.test', 'online_prohibited', 'Synthetic restriction', 'active')`,
+    )
+    .run();
+  const response = await leadPost({
+    request: contactRequest('10.90.0.9'),
+    env: { DB: db } as never,
+  });
+  assert.equal(response.status, 409);
+  const body = (await response.json()) as { error?: string; reason?: string };
+  assert.equal(body.error, 'online_booking_unavailable');
+  assert.equal(body.reason, 'online_booking_unavailable');
+  assert.doesNotMatch(JSON.stringify(body), /delivery-test@example\.test|delivery-test/i);
+  const leads = db.raw.prepare("SELECT COUNT(*) AS count FROM leads WHERE quote_reference = 'SS-READINESS-E2E'").get() as { count: number };
+  assert.equal(leads.count, 0);
+  const attempt = db.raw
+    .prepare('SELECT identifier_hash, source FROM booking_restriction_attempts WHERE restriction_id = ?')
+    .get('res_delivery_test') as { identifier_hash: string; source: string };
+  assert.equal(attempt.source, 'lead');
+  assert.equal(attempt.identifier_hash.length, 64);
+  assert.doesNotMatch(JSON.stringify(attempt), /delivery-test@example\.test/);
+});
 test('a provider failure is honest and leaves the D1 lead available for retry', async () => {
   const db = migratedDb();
   const response = await withFetch(

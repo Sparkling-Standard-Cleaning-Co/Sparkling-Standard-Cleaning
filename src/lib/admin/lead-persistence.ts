@@ -79,7 +79,7 @@ export async function persistLeadSubmission(
     };
   }
 
-  let customerId = await findCustomerByContact(db, { email, phone });
+  let customerId = await findCustomerByContact(db, { email, phone, name });
 
   const nameParts = splitName(name);
   if (!customerId) {
@@ -98,20 +98,22 @@ export async function persistLeadSubmission(
     await db
       .prepare(
         `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
-         VALUES (?, ?, 'email', ?, ?, 1)
-         ON CONFLICT(kind, normalized_value) DO NOTHING`,
+         VALUES (?, ?, 'email', ?, ?,
+           CASE WHEN EXISTS (SELECT 1 FROM customer_contacts WHERE customer_id = ? AND kind = 'email' AND is_primary = 1) THEN 0 ELSE 1 END)
+         ON CONFLICT DO NOTHING`,
       )
-      .bind(`ct_${crypto.randomUUID()}`, customerId, email, email)
+      .bind(`ct_${crypto.randomUUID()}`, customerId, email, email, customerId)
       .run();
   }
   if (phone) {
     await db
       .prepare(
         `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
-         VALUES (?, ?, 'phone', ?, ?, 1)
-         ON CONFLICT(kind, normalized_value) DO NOTHING`,
+         VALUES (?, ?, 'phone', ?, ?,
+           CASE WHEN EXISTS (SELECT 1 FROM customer_contacts WHERE customer_id = ? AND kind = 'phone' AND is_primary = 1) THEN 0 ELSE 1 END)
+         ON CONFLICT DO NOTHING`,
       )
-      .bind(`ct_${crypto.randomUUID()}`, customerId, fields.phone ?? '', phone)
+      .bind(`ct_${crypto.randomUUID()}`, customerId, fields.phone ?? '', phone, customerId)
       .run();
   }
 
