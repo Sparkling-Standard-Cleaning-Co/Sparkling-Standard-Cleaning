@@ -7,6 +7,22 @@ owner-reported setting into a code-verified fact. Historical records stay histor
 Last reviewed: **2026-11-30** (residential booking availability P0, two-crew planning capacity and
 reliability follow-up).
 
+**2026-12-01 customer contact integrity and booking restrictions - deployed:** application code
+**`c0c095b`** is live on `main` and `production-safe` in Cloudflare Pages production deployment
+**`84e23af9-4810-45e2-979a-aef9e7399ccc`**. The reported checkout-to-signing phone/email
+discrepancy was caused by signing packets reading an older customer contact instead of the current
+booking payload; no telephone/email normalization removed the digits or period. New packets,
+signing display, signer identity and executed-copy identity now use the transaction contact, with
+contact snapshots that void unsigned packets when the contact changes. Customer matching no longer
+merges shared telephones with different names; shared contacts are allowed without merging.
+Owner **Restrictions** now blocks future online submissions by email, phone, precise address/unit
+or customer, with temporary/permanent/manual-approval/online-prohibited types, expiration, release,
+temporary override, branch scope, confirmation and audit. Migration **72** is applied after a
+verified D1 export; production has 24 contacts preserved, 0 restrictions, 0 fresh foreign-key
+violations. Unit **1,259** (1,258 pass, 1 pre-existing skip), browser **295/295**, `astro check`
+0 errors, 41 pages and validation passed. Existing synthetic signed copies are preserved; no live
+customer message, charge, booking, signature or record mutation was created by verification.
+Evidence: `docs/verification/2026-12-01-CUSTOMER-CONTACT-INTEGRITY.md`.
 **2026-12-01 recruitment acknowledgment and adversarial review - deployed:** application code
 **`a4f15a4`** is live in Cloudflare Pages production deployment
 **`1e1fbf13-3c38-43f0-a8cf-e618a65bded9`**. Website applications (including resumes) now send the

@@ -96,7 +96,25 @@ Passing tests is a requirement, not proof of quality. UI changes need visual bro
   and a live browser selection of Dec 1 at 7:00 AM without submitting a booking. CI `46331373439`
   and `46331370239` green. No checkout/payment/pricing/gift/agreement/schema changes. Evidence:
   `docs/verification/2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`.
-- **Release (2026-12-01 adversarial reliability and recruitment acknowledgment):** application code
+- **Release (2026-12-01 customer contact integrity, duplicate prevention and booking restrictions):**
+  application code **`c0c095b`** is live on `main` and `production-safe` in Cloudflare Pages
+  production deployment **`84e23af9-4810-45e2-979a-aef9e7399ccc`**. The owner-reported
+  checkout-to-signing phone/email discrepancy was caused by signing packets using an older
+  customer contact instead of the current booking payload; no normalization stripped the leading
+  `850` or the email period. Signing packets, display, signer identity and executed-copy identity
+  now use the transaction contact, with snapshots that void unsigned packets when the contact
+  changes. Shared telephones with different names no longer merge customers; shared family/office
+  contacts are allowed without merging. Owner **Restrictions** now blocks future online
+  submissions by email, phone, precise address/unit or customer, with temporary/permanent/
+  manual-approval/online-prohibited types, expiration, release, temporary override, branch scope,
+  confirmation and audit. Migration **72** applied after a verified D1 export (71 migrations, 127
+  tables, 0 foreign-key violations; export SHA-256
+  `dbbbbc15128da5799566379f933c793cb6e8f7b5e4328dc04cdb5f50ee4e4367`); production has 24 contacts
+  preserved, 0 restrictions and 0 fresh foreign-key violations. Unit **1,259** (1,258 pass,
+  1 pre-existing skip), browser **295/295**, `astro check` 0 errors, 41 pages, validation passed.
+  Existing synthetic signed copies are preserved; no live customer message, charge, booking,
+  signature or record mutation was created by verification. Evidence:
+  `docs/verification/2026-12-01-CUSTOMER-CONTACT-INTEGRITY.md`.- **Release (2026-12-01 adversarial reliability and recruitment acknowledgment):** application code
   **`a4f15a4`** is live on `main` and `production-safe` in Cloudflare Pages production deployment
   **`1e1fbf13-3c38-43f0-a8cf-e618a65bded9`**. Website employment applications and resume
   applications now receive the exact owner-approved branded acknowledgment after durable storage,
@@ -955,6 +973,7 @@ Never publish unapproved promotional promises or activate binding pricing withou
 | Branded legal templates, register and renderer | `docs/legal/`, `scripts/render-legal-docs.mjs`, `docs/brand/LOGO-AUTHORITY.md` | `docs/legal/LEGAL-DOCUMENT-REGISTER.md` |
 | Encrypted off-site backup and restore | `scripts/backup/`, `.github/workflows/backup.yml` | `docs/operations/OFFSITE-BACKUPS.md` |
 | Customer CRM and complete property profiles | src/lib/admin/crm.ts, src/lib/admin/property-profile.ts, functions/api/admin/customers.ts, src/scripts/admin.ts, migration 0028 | docs/verification/VERIFICATION.md |
+| Customer contact authority and booking restrictions | src/lib/customers/identity.ts, src/lib/documents/service.ts, src/lib/restrictions/service.ts, functions/api/admin/restrictions.ts, migration 0072 | docs/verification/2026-12-01-CUSTOMER-CONTACT-INTEGRITY.md |
 | Unified customer file and job lifecycle | `customers`, `properties`, `appointments`, `invoices`, `signing_requests`, `payments`, `communications`, `job_media` | `docs/operations/CUSTOMER-FILE-JOB-LIFECYCLE.md` |
 | Customer photo intake (private R2, metadata stripping, owner links, retention) | `functions/api/photo-upload.ts`, `photo-view.ts`, `photo-cleanup.ts`, `src/lib/photos.ts`, `src/lib/photo-files.ts`, `src/scripts/photo-uploads.ts`, `src/components/PhotoUploadSection.astro` | `docs/operations/PHOTO-UPLOADS.md` |`n| Photo privacy rules (marketing/field photography) | `docs/privacy/PHOTO-PRIVACY-SOP.md` |
 | UTM links and QR assets | `src/config/marketing-links.ts` | `docs/marketing/UTM-MASTER-LINKS.md`, `docs/marketing/WHERE-TO-PASTE-UTM-LINKS.md` |
