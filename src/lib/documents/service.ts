@@ -720,6 +720,43 @@ export async function resolveRequestPricingSnapshot(
   });
 }
 
+async function executedSubjectName(
+  db: D1Database,
+  request: Record<string, unknown>,
+): Promise<string> {
+  const requestId = String(request.id ?? '');
+  if (requestId) {
+    const snapshot = await db
+      .prepare('SELECT legal_name FROM signing_request_contacts WHERE signing_request_id = ? LIMIT 1')
+      .bind(requestId)
+      .first<{ legal_name: string | null }>()
+      .catch(() => null);
+    const stored = String(snapshot?.legal_name ?? '').trim();
+    if (stored) return stored;
+  }
+  if (request.subject_type === 'employee' && request.team_member_id) {
+    const employee = await db
+      .prepare('SELECT display_name FROM team_members WHERE id = ? LIMIT 1')
+      .bind(String(request.team_member_id))
+      .first<{ display_name: string }>()
+      .catch(() => null);
+    return String(employee?.display_name ?? '');
+  }
+  if (request.customer_id) {
+    const customer = await db
+      .prepare('SELECT first_name, last_name, company_name FROM customers WHERE id = ? LIMIT 1')
+      .bind(String(request.customer_id))
+      .first<Record<string, unknown>>()
+      .catch(() => null);
+    if (customer) {
+      return String(customer.company_name ?? '').trim() ||
+        [String(customer.first_name ?? '').trim(), String(customer.last_name ?? '').trim()]
+          .filter(Boolean)
+          .join(' ');
+    }
+  }
+  return '';
+}
 async function buildExecutedCopy(
   db: D1Database,
   request: Record<string, unknown>,
@@ -740,28 +777,7 @@ async function buildExecutedCopy(
     const current = latest.get(id);
     if (!current || attempt > (Number(current.attempt) || 1)) latest.set(id, row);
   }
-  let subjectName = '';
-  if (request.subject_type === 'employee' && request.team_member_id) {
-    const employee = await db
-      .prepare('SELECT display_name FROM team_members WHERE id = ? LIMIT 1')
-      .bind(String(request.team_member_id))
-      .first<{ display_name: string }>()
-      .catch(() => null);
-    subjectName = String(employee?.display_name ?? '');
-  } else if (request.customer_id) {
-    const customer = await db
-      .prepare('SELECT first_name, last_name, company_name FROM customers WHERE id = ? LIMIT 1')
-      .bind(String(request.customer_id))
-      .first<Record<string, unknown>>()
-      .catch(() => null);
-    if (customer) {
-      subjectName =
-        String(customer.company_name ?? '').trim() ||
-        [String(customer.first_name ?? '').trim(), String(customer.last_name ?? '').trim()]
-          .filter(Boolean)
-          .join(' ');
-    }
-  }
+  let subjectName = await executedSubjectName(db, request);
   if (!subjectName) {
     subjectName = String([...latest.values()][0]?.signer_name ?? 'Customer');
   }
@@ -911,21 +927,7 @@ export async function getExecutedAgreementPdf(
     });
   if (!signatures.length) return null;
 
-  let customerName = '';
-  if (request.customer_id) {
-    const customer = await db
-      .prepare('SELECT first_name, last_name, company_name FROM customers WHERE id = ? LIMIT 1')
-      .bind(String(request.customer_id))
-      .first<Record<string, unknown>>()
-      .catch(() => null);
-    if (customer) {
-      customerName =
-        String(customer.company_name ?? '').trim() ||
-        [String(customer.first_name ?? '').trim(), String(customer.last_name ?? '').trim()]
-          .filter(Boolean)
-          .join(' ');
-    }
-  }
+  const customerName = await executedSubjectName(db, request);
   let propertyAddress = '';
   if (request.property_id) {
     const property = await db

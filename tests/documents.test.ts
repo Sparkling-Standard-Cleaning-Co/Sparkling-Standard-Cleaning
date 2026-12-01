@@ -1269,4 +1269,20 @@ test('a new booking contact overrides historical customer contacts in signing pa
   const variables = await loadDocumentVariables(f.db, context);
   assert.equal(variables['customer.email'], 'email.address@usa.com');
   assert.equal(variables['customer.phone'], '8507777777');
+  const gate = {
+    satisfied: false,
+    bundleCode: 'customer.contact_authority',
+    stage: 'before_payment' as const,
+    requirements: created.requirements ?? [],
+    missing: [],
+  };
+  assert.equal((await findReusableSigningRequest(f.db, context, gate))?.id, created.requestId);
+  f.db.raw
+    .prepare("UPDATE booking_requests SET payload_json = json_set(payload_json, '$.phone', '8507777788') WHERE id = ?")
+    .run(bookingId);
+  assert.equal(await findReusableSigningRequest(f.db, context, gate), null);
+  const voided = f.db.raw
+    .prepare('SELECT status FROM signing_requests WHERE id = ?')
+    .get(String(created.requestId)) as { status: string };
+  assert.equal(voided.status, 'void');
 });
