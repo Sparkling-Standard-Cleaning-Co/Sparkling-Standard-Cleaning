@@ -1,4 +1,4 @@
-﻿// Recruitment administration. Applicant records, resumes and hiring notes are
+// Recruitment administration. Applicant records, resumes and hiring notes are
 // private to authorized owner/manager staff and scoped to the manager's branch.
 import { adminDb, type AdminDbEnv } from '../../../src/lib/admin/d1.ts';
 import { AdminAuthError, audit, requireActor, requireCsrf } from '../../../src/lib/admin/operations.ts';
@@ -9,6 +9,7 @@ import {
 } from '../../../src/lib/admin/communications.ts';
 import { EMAIL_ROUTING } from '../../../src/config/email-routing.ts';
 import { CAREER_PIPELINE_STATUSES } from '../../../src/lib/careers.ts';
+import { sendCareerApplicationAcknowledgment } from '../../../src/lib/careers-email.ts';
 
 interface R2Object { body: ReadableStream; httpMetadata?: { contentType?: string } }
 interface R2Bucket { get(key: string): Promise<R2Object | null> }
@@ -306,6 +307,36 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       return json({ ok: true });
     }
 
+    if (action === 'resend_acknowledgment') {
+      const id = text(body.applicationId, 120);
+      const application = await applicationFor(db, actor, id);
+      if (application.applicant_notified_at) {
+        return json({ ok: false, error: 'acknowledgment_already_sent' }, 409);
+      }
+      const email = String(application.email ?? '').trim().toLowerCase();
+      if (!email) return json({ ok: false, error: 'applicant_email_missing' }, 409);
+      const result = await sendCareerApplicationAcknowledgment(db, context.env, {
+        id,
+        email,
+        ...(String(application.first_name ?? '').trim()
+          ? { firstName: String(application.first_name).trim() }
+          : {}),
+      });
+      if (result.sent) {
+        await db.prepare('UPDATE career_applications SET applicant_notified_at = ?, updated_at = ? WHERE id = ?')
+          .bind(now, now, id).run();
+      }
+      await audit(db, {
+        actorUserId: actor.id,
+        action: result.sent ? 'careers.acknowledgment_sent' : 'careers.acknowledgment_failed',
+        entityType: 'career_application',
+        entityId: id,
+        detail: result.sent ? 'provider_accepted' : result.error ?? 'provider_rejected',
+      });
+      return result.sent
+        ? json({ ok: true, status: 'sent' })
+        : json({ ok: false, error: 'acknowledgment_failed' }, 502);
+    }
     if (action === 'email_applicant') {
       const id = text(body.applicationId, 120);
       const application = await applicationFor(db, actor, id);

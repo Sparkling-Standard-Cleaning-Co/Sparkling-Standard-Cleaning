@@ -1,4 +1,4 @@
-﻿import test from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
@@ -6,6 +6,7 @@ import path from 'node:path';
 import type { D1Database, D1PreparedStatement, D1Result } from '../src/lib/admin/d1.ts';
 import { resumeFormat, sanitizeResumeName, careerValue, CAREER_ROLES } from '../src/lib/careers.ts';
 import { onRequestPost } from '../functions/api/careers-application.ts';
+import { buildCareerApplicationAcknowledgment } from '../src/lib/careers-acknowledgment.ts';
 import { onRequestGet as onCareersOptionsGet } from '../functions/api/careers-options.ts';
 
 class SqlStatement implements D1PreparedStatement {
@@ -235,3 +236,152 @@ test('an authorized owner can convert an applicant into an employee profile with
   assert.equal(duplicate.status, 409);
 });
 
+
+test('the owner-approved acknowledgment uses the exact subject and safe personalization', () => {
+  const personal = buildCareerApplicationAcknowledgment({ firstName: 'Synthetic' });
+  assert.equal(personal.subject, 'Thank You for Applying to Sparkling Standard!');
+  assert.match(personal.text, /^Hi Synthetic,/);
+  assert.match(personal.text, /Thank you for your interest in joining Sparkling Standard Cleaning Co\.!/);
+  assert.match(personal.text, /We've received your application/);
+  assert.match(personal.text, /Standards That Sparkle\./);
+  assert.match(personal.html, /Standards That Sparkle\./);
+  assert.doesNotMatch(personal.text, /\[Applicant/);
+  const generic = buildCareerApplicationAcknowledgment();
+  assert.match(generic.text, /^Hi there,/);
+  assert.doesNotMatch(generic.text, /Hi ,/);
+});
+
+test('a recorded application sends the branded acknowledgment and a provider failure remains retryable', async () => {
+  const database = db();
+  const originalFetch = globalThis.fetch;
+  const sent: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    sent.push(body);
+    return new Response(JSON.stringify({ id: 'email_career_ack' }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    const response = await onRequestPost({
+      request: new Request('https://sparkling-standard.test/api/careers-application', {
+        method: 'POST',
+        headers: { Origin: 'https://sparkling-standard.test', 'CF-Connecting-IP': '203.0.113.51' },
+        body: applicationForm(),
+      }),
+      env: {
+        DB: database,
+        RESEND_API_KEY: 're_test_synthetic',
+        RESEND_FROM_EMAIL: 'notifications@example.test',
+        PUBLIC_SITE_URL: 'https://sparkling-standard.test',
+      },
+    });
+    assert.equal(response.status, 201);
+    const body = await response.json() as { applicantEmailSent?: boolean };
+    assert.equal(body.applicantEmailSent, true);
+    assert.equal(sent.length, 2);
+    const acknowledgment = sent.find((message) => message.subject === 'Thank You for Applying to Sparkling Standard!');
+    assert.ok(acknowledgment);
+    assert.match(String(acknowledgment?.html ?? ''), /Standards That Sparkle\./);
+    assert.deepEqual(acknowledgment?.to, ['applicant@example.test']);
+    const row = database.raw.prepare('SELECT applicant_notified_at FROM career_applications LIMIT 1').get() as { applicant_notified_at: string | null };
+    assert.ok(row.applicant_notified_at);
+    const delivery = database.raw.prepare("SELECT status FROM notification_delivery_events WHERE event_key = 'careers_application' LIMIT 1").get() as { status: string };
+    assert.equal(delivery.status, 'sent');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('a failed acknowledgment never loses the application and the owner can retry it once', async () => {
+  const { createOpsSession, enrollOwner, readOpsActor } = await import('../src/lib/admin/operations.ts');
+  const adminCareers = await import('../functions/api/admin/careers.ts');
+  const database = db();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ message: 'synthetic rejection' }), { status: 422 })) as typeof fetch;
+  let applicationId = '';
+  try {
+    const response = await onRequestPost({
+      request: new Request('https://sparkling-standard.test/api/careers-application', {
+        method: 'POST',
+        headers: { Origin: 'https://sparkling-standard.test', 'CF-Connecting-IP': '203.0.113.52' },
+        body: applicationForm(),
+      }),
+      env: {
+        DB: database,
+        RESEND_API_KEY: 're_test_synthetic',
+        RESEND_FROM_EMAIL: 'notifications@example.test',
+      },
+    });
+    assert.equal(response.status, 201);
+    const row = database.raw.prepare('SELECT id, applicant_notified_at FROM career_applications LIMIT 1').get() as { id: string; applicant_notified_at: string | null };
+    applicationId = row.id;
+    assert.equal(row.applicant_notified_at, null);
+    const failed = database.raw.prepare("SELECT status FROM notification_delivery_events WHERE event_key = 'careers_application' LIMIT 1").get() as { status: string };
+    assert.equal(failed.status, 'failed');
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const owner = await enrollOwner(database, {
+    email: 'owner-ack@example.test', name: 'Owner', password: 'SyntheticOwner!2026',
+  });
+  const session = await createOpsSession(database, owner.id, new Request('https://sparkling-standard.test/admin'));
+  const actor = await readOpsActor(database, new Request('https://sparkling-standard.test/api/admin/careers', {
+    headers: { Cookie: `ss_ops=${session.token}` },
+  }));
+  assert.ok(actor);
+  globalThis.fetch = (async () => new Response(JSON.stringify({ id: 'email_career_retry' }), { status: 200 })) as typeof fetch;
+  try {
+    const retry = await adminCareers.onRequestPost({
+      request: new Request('https://sparkling-standard.test/api/admin/careers', {
+        method: 'POST',
+        headers: {
+          Cookie: `ss_ops=${session.token}`,
+          'X-CSRF-Token': actor!.csrf,
+          'Content-Type': 'application/json',
+          Origin: 'https://sparkling-standard.test',
+        },
+        body: JSON.stringify({ action: 'resend_acknowledgment', applicationId }),
+      }),
+      env: {
+        DB: database,
+        RESEND_API_KEY: 're_test_synthetic',
+        RESEND_FROM_EMAIL: 'notifications@example.test',
+      },
+    });
+    assert.equal(retry.status, 200);
+    const updated = database.raw.prepare('SELECT applicant_notified_at FROM career_applications WHERE id = ?').get(applicationId) as { applicant_notified_at: string | null };
+    assert.ok(updated.applicant_notified_at);
+    const duplicate = await adminCareers.onRequestPost({
+      request: new Request('https://sparkling-standard.test/api/admin/careers', {
+        method: 'POST',
+        headers: {
+          Cookie: `ss_ops=${session.token}`,
+          'X-CSRF-Token': actor!.csrf,
+          'Content-Type': 'application/json',
+          Origin: 'https://sparkling-standard.test',
+        },
+        body: JSON.stringify({ action: 'resend_acknowledgment', applicationId }),
+      }),
+      env: { DB: database, RESEND_API_KEY: 're_test_synthetic' },
+    });
+    assert.equal(duplicate.status, 409);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+test('two simultaneous identical applications cannot create duplicate records', async () => {
+  const database = db();
+  const make = (ip: string) => onRequestPost({
+    request: new Request('https://sparkling-standard.test/api/careers-application', {
+      method: 'POST',
+      headers: { Origin: 'https://sparkling-standard.test', 'CF-Connecting-IP': ip },
+      body: applicationForm(),
+    }),
+    env: { DB: database },
+  });
+  const [first, second] = await Promise.all([make('203.0.113.61'), make('203.0.113.62')]);
+  const statuses = [first.status, second.status].sort();
+  assert.deepEqual(statuses, [201, 409]);
+  const count = database.raw.prepare('SELECT COUNT(*) AS count FROM career_applications').get() as { count: number };
+  assert.equal(Number(count.count), 1);
+});

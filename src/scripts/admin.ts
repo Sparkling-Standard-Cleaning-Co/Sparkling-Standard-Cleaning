@@ -5290,6 +5290,8 @@ async function openCareer(id: string): Promise<void> {
     '<form class="admin-form" data-career-update><input type="hidden" name="applicationId" value="' + esc(application.id) + '" /><label>Status <select name="status">' + careerStatuses.map((entry) => '<option value="' + esc(entry.value) + '"' + (entry.value === status ? ' selected' : '') + '>' + esc(entry.label) + '</option>').join('') + '</select></label><label>Private notes <textarea name="notes" rows="4">' + esc(application.notes) + '</textarea></label><button class="btn btn--primary btn--small" type="submit">Save application</button></form>' +
     '<div class="admin-grid" style="margin-top:1rem;"><div><h3>Record an interview</h3><form class="admin-inline-form" data-career-interview><input type="hidden" name="applicationId" value="' + esc(application.id) + '" /><label>When <input name="scheduledAt" type="datetime-local" required /></label><label>Interviewer <input name="interviewer" maxlength="160" /></label><label>Notes <input name="notes" maxlength="3000" /></label><select name="outcome"><option value="">Outcome pending</option><option value="completed">Completed</option><option value="advance">Advance</option><option value="not_selected">Not selected</option></select><button class="btn btn--secondary btn--small" type="submit">Save interview</button></form></div><div><h3>Follow-up and communication</h3><form class="admin-inline-form" data-career-followup><input type="hidden" name="applicationId" value="' + esc(application.id) + '" /><label>Follow-up date <input name="followUpAt" type="date" value="' + esc(application.follow_up_at?.slice(0, 10) ?? '') + '" /></label><button class="btn btn--secondary btn--small" type="submit">Save follow-up</button></form><form class="admin-inline-form" data-career-email><input type="hidden" name="applicationId" value="' + esc(application.id) + '" /><label>Applicant email <select name="template"><option value="interview_request">Interview request</option><option value="follow_up">Follow-up</option><option value="not_selected">Not selected</option><option value="custom">Custom message</option></select></label><label>Custom subject <input name="subject" maxlength="160" /></label><label>Custom message <textarea name="message" rows="2" maxlength="5000"></textarea></label><button class="btn btn--secondary btn--small" type="submit">Send email</button></form>' + (!application.converted_team_member_id ? '<button class="btn btn--primary btn--small" type="button" data-admin-action="career-convert" data-id="' + esc(application.id) + '">Convert to employee profile</button>' : '') + '</div></div>' +
     (interviews.length ? '<h3>Interview history</h3><div class="admin-history">' + interviews.map((entry) => '<div class="admin-record"><p><strong>' + esc(String(entry.scheduled_at || entry.created_at || '')) + '</strong> - ' + esc(String(entry.outcome || 'recorded')) + '</p><p class="admin-muted">' + esc(String(entry.interviewer || 'Interviewer not recorded')) + ' - ' + esc(String(entry.notes || 'No notes')) + '</p></div>').join('') + '</div>' : '') +
+    '<p class="admin-muted">Application acknowledgment: ' + (application.applicant_notified_at ? 'provider accepted ' + esc(dateTime(application.applicant_notified_at)) : 'not confirmed') + '</p>' +
+    (!application.applicant_notified_at ? '<div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="career-ack" data-id="' + esc(application.id) + '">Send approved acknowledgment</button></div>' : '') +
     '</div>';
   target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
@@ -9890,7 +9892,18 @@ document.addEventListener('click', (event) => {
       .catch((error) => setAppError(friendly(error)));
     return;
   }
-  if (actionName === 'career-convert') {
+  if (actionName === 'career-ack') {
+    void adminConfirm({ title: 'Send application acknowledgment?', body: '<p>This sends the owner-approved branded acknowledgment to the applicant. It does not imply hiring or an interview.</p>', confirmLabel: 'Send acknowledgment' }).then((ok) => {
+      if (!ok) return;
+      return api('/api/admin/careers', { method: 'POST', body: JSON.stringify({ action: 'resend_acknowledgment', applicationId: id }) })
+        .then(() => {
+          setSuccess('Application acknowledgment accepted by the provider.');
+          return openCareer(id);
+        })
+        .catch((error) => setAppError(friendly(error)));
+    });
+    return;
+  }  if (actionName === 'career-convert') {
     void adminConfirm({ title: 'Create an employee profile?', body: '<p>This transfers the applicant information and creates onboarding tasks. No employee portal access is granted automatically.</p>', confirmLabel: 'Create employee' }).then((ok) => {
       if (!ok) return;
       return api<{ ok?: boolean; teamMemberId?: string }>('/api/admin/careers', { method: 'POST', body: JSON.stringify({ action: 'convert_to_employee', applicationId: id }) })
