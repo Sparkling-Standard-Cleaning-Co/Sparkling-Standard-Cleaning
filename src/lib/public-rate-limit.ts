@@ -34,6 +34,8 @@ export const PUBLIC_RATE_LIMITS = {
   portalIp: { limit: 20, windowSeconds: 600, blockSeconds: 900 },
   portalEmail: { limit: 6, windowSeconds: 3600, blockSeconds: 3600 },
   portalActionIp: { limit: 60, windowSeconds: 600, blockSeconds: 900 },
+  availabilityDayIp: { limit: 120, windowSeconds: 60, blockSeconds: 300 },
+  availabilityMonthIp: { limit: 60, windowSeconds: 60, blockSeconds: 300 },
 } as const satisfies Record<string, PublicRateLimitPolicy>;
 
 export function clientIp(request: Request): string {

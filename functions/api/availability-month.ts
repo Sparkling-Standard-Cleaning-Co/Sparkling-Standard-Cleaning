@@ -7,25 +7,21 @@ import {
 import type { CommunicationEnv } from '../../src/lib/admin/communications.ts';
 import { resolveServiceBranchForPoint, resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
+import {
+  PUBLIC_RATE_LIMITS,
+  clientIp,
+  consumePublicRateLimit,
+} from '../../src/lib/public-rate-limit.ts';
 
 type MonthResult = Awaited<ReturnType<typeof availabilityForRange>>;
 const MONTH_CACHE_MS = 15_000;
 const monthCache = new Map<string, { at: number; result: MonthResult }>();
 const monthInFlight = new Map<string, Promise<MonthResult>>();
-const hits = new Map<string, { count: number; reset: number }>();
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
   });
-}
-function throttled(request: Request): boolean {
-  const now = Date.now();
-  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
-  const entry = hits.get(ip);
-  if (!entry || entry.reset < now) { hits.set(ip, { count: 1, reset: now + 60_000 }); return false; }
-  entry.count += 1;
-  return entry.count > 12;
 }
 function validDate(value: string | null): string | null {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -36,7 +32,8 @@ export async function onRequestGet(context: {
   env: BookingEnv & CommunicationEnv;
 }): Promise<Response> {
   const { request, env } = context;
-  if (throttled(request)) return json({ ok: false, error: 'rate_limited', reason: 'rate_limited' }, 429);
+  const rate = await consumePublicRateLimit(env.DB, 'availability-month', clientIp(request), PUBLIC_RATE_LIMITS.availabilityMonthIp);
+  if (rate.limited) return json({ ok: false, error: 'rate_limited', reason: 'rate_limited', retryAfterSeconds: rate.retryAfterSeconds }, 429);
   const url = new URL(request.url);
   const from = validDate(url.searchParams.get('from'));
   const to = validDate(url.searchParams.get('to'));

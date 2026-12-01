@@ -15,26 +15,17 @@ import type { CommunicationEnv } from '../../src/lib/admin/communications.ts';
 import { localMinutesOfDay } from '../../src/lib/booking/time.ts';
 import { resolveServiceBranchForPoint, resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
-
-const hits = new Map<string, { count: number; reset: number }>();
+import {
+  PUBLIC_RATE_LIMITS,
+  clientIp,
+  consumePublicRateLimit,
+} from '../../src/lib/public-rate-limit.ts';
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
   });
-}
-
-function throttled(request: Request): boolean {
-  const now = Date.now();
-  const ip = request.headers.get('CF-Connecting-IP') ?? 'unknown';
-  const entry = hits.get(ip);
-  if (!entry || entry.reset < now) {
-    hits.set(ip, { count: 1, reset: now + 60_000 });
-    return false;
-  }
-  entry.count += 1;
-  return entry.count > 30;
 }
 
 function validDate(value: string | null): string | null {
@@ -48,7 +39,8 @@ export async function onRequestGet(context: {
   env: BookingEnv & CommunicationEnv;
 }): Promise<Response> {
   const { request, env } = context;
-  if (throttled(request)) return json({ ok: false, error: 'rate_limited' }, 429);
+  const rate = await consumePublicRateLimit(env.DB, 'availability-day', clientIp(request), PUBLIC_RATE_LIMITS.availabilityDayIp);
+  if (rate.limited) return json({ ok: false, error: 'rate_limited', retryAfterSeconds: rate.retryAfterSeconds }, 429);
   const url = new URL(request.url);
   const date = validDate(url.searchParams.get('date'));
   if (!date) return json({ ok: false, error: 'invalid_date' }, 400);

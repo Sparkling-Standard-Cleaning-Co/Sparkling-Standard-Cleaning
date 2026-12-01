@@ -1,11 +1,11 @@
-﻿import { test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import type { D1Database, D1PreparedStatement, D1Result } from '../src/lib/admin/d1.ts';
-import { checkPublicRateLimit, consumePublicRateLimit } from '../src/lib/public-rate-limit.ts';
+import { checkPublicRateLimit, consumePublicRateLimit, PUBLIC_RATE_LIMITS } from '../src/lib/public-rate-limit.ts';
 
 class SqlStatement implements D1PreparedStatement {
   private values: unknown[] = [];
@@ -62,4 +62,18 @@ test('different identifiers do not share a bucket and a missing database fails o
   assert.equal((await checkPublicRateLimit(db, 'lead', '203.0.113.21', policy, now)).limited, false);
   assert.equal((await checkPublicRateLimit(null, 'lead', '203.0.113.20', policy, now)).limited, false);
   assert.equal((await consumePublicRateLimit(null, 'lead', '203.0.113.20', policy, now)).limited, false);
+});
+
+test('availability month limit permits ordinary multi-tab use and blocks sustained abuse', async () => {
+  const db = migratedDb();
+  const now = new Date('2026-12-01T12:00:00.000Z');
+  const policy = PUBLIC_RATE_LIMITS.availabilityMonthIp;
+  assert.equal(policy.limit, 60);
+  for (let index = 0; index < policy.limit; index += 1) {
+    assert.equal((await consumePublicRateLimit(db, 'availability-month', '198.51.100.80', policy, now)).limited, false);
+  }
+  const blocked = await consumePublicRateLimit(db, 'availability-month', '198.51.100.80', policy, now);
+  assert.equal(blocked.limited, true);
+  assert.ok(blocked.retryAfterSeconds > 0);
+  assert.equal((await consumePublicRateLimit(db, 'availability-month', '198.51.100.81', policy, now)).limited, false);
 });

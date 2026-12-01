@@ -24,6 +24,7 @@ import {
 
 interface R2Bucket {
   put(key: string, value: ArrayBuffer | Uint8Array, options?: { httpMetadata?: { contentType?: string }; customMetadata?: Record<string, string> }): Promise<unknown>;
+  delete?(key: string): Promise<unknown>;
 }
 
 interface Env extends AdminDbEnv {
@@ -92,6 +93,49 @@ async function sendEmail(input: { to: string; subject: string; text: string; rep
   } catch { return false; }
 }
 
+async function sha256Hex(value: string | Uint8Array): Promise<string> {
+  const data = typeof value === 'string' ? new TextEncoder().encode(value) : value;
+  const digest = await crypto.subtle.digest('SHA-256', data.slice().buffer as ArrayBuffer);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function applicationFingerprint(input: {
+  email: string;
+  firstName: string;
+  lastName: string;
+  phone: string;
+  city: string;
+  postalCode: string;
+  experienceLevel: string;
+  desiredRole: string;
+  branchPreference: string;
+  transportation: string;
+  employmentType: string;
+  driverLicense: string;
+  earliestStartDate: string;
+  availableDays: string[];
+  availabilityMorning: number;
+  availabilityAfternoon: number;
+  availabilityEvening: number;
+  availabilityWeekend: number;
+  desiredWeeklyHours: number;
+  residentialExperience: number;
+  commercialExperience: number;
+  strExperience: number;
+  supervisoryExperience: number;
+  qualifications: string;
+  essentialDutiesAck: number;
+  additionalInformation: string;
+  resumeHash: string;
+}): Promise<string> {
+  return sha256Hex(JSON.stringify({
+    version: 1,
+    ...input,
+    email: input.email.toLowerCase(),
+    phone: input.phone.replace(/\D/g, ''),
+    availableDays: [...input.availableDays].sort(),
+  }));
+}
 export async function onRequestPost(context: { request: Request; env: Env }): Promise<Response> {
   if (!sameOrigin(context.request)) return json({ ok: false, error: 'origin_rejected' }, 403);
   const ip = clientIp(context.request);
@@ -174,25 +218,16 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     return json({ ok: false, error: 'weekly_hours_invalid' }, 400);
   }
 
-  const duplicate = await db
-    .prepare(
-      `SELECT reference FROM career_applications
-       WHERE lower(email) = ? AND position_code = ? AND (branch_preference = ? OR ? = 'either')
-         AND created_at >= datetime('now','-1 day')
-       ORDER BY created_at DESC LIMIT 1`,
-    )
-    .bind(email, desiredRole, branchPreference, branchPreference)
-    .first<{ reference: string }>();
-  if (duplicate) {
-    return json({ ok: false, error: 'duplicate_application', reference: duplicate.reference }, 409);
-  }
-
   const id = `app_${crypto.randomUUID()}`;
   const appReference = reference();
   let resumeKey = '';
   let resumeName = '';
   let resumeType = '';
   let resumeBytes = 0;
+  let resumeHash = '';
+  let resumeData: Uint8Array | null = null;
+  let resumeBucket: R2Bucket | null = null;
+  let resumeUploaded = false;
   const resume = form.get('resume');
   if (resume instanceof File && resume.size > 0) {
     if (resume.size > CAREER_RESUME_MAX_BYTES) return json({ ok: false, error: 'resume_too_large' }, 413);
@@ -201,14 +236,41 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     if (!format) return json({ ok: false, error: 'resume_format_invalid' }, 415);
     const bucket = context.env.DOCUMENTS_BUCKET ?? context.env.PHOTOS_BUCKET;
     if (!bucket) return json({ ok: false, error: 'resume_storage_not_configured' }, 503);
+    resumeBucket = bucket;
     const month = new Date().toISOString().slice(0, 7).replace('-', '/');
     const suffix = crypto.randomUUID();
     resumeKey = `careers/${month}/${id}/${suffix}.${format.ext}`;
     resumeName = sanitizeResumeName(resume.name) || `resume.${format.ext}`;
     resumeType = format.mime;
     resumeBytes = bytes.byteLength;
+    resumeHash = await sha256Hex(bytes);
+    resumeData = bytes;
+  }
+
+  const fingerprint = await applicationFingerprint({
+    email, firstName, lastName, phone, city, postalCode,
+    experienceLevel, desiredRole, branchPreference, transportation, employmentType,
+    driverLicense, earliestStartDate, availableDays, availabilityMorning, availabilityAfternoon,
+    availabilityEvening, availabilityWeekend, desiredWeeklyHours, residentialExperience,
+    commercialExperience, strExperience, supervisoryExperience, qualifications,
+    essentialDutiesAck, additionalInformation, resumeHash,
+  });
+  const duplicate = await db
+    .prepare(
+      `SELECT reference FROM career_applications
+       WHERE submission_fingerprint = ? AND date(created_at) = date(?)
+       ORDER BY created_at DESC LIMIT 1`,
+    )
+    .bind(fingerprint, now)
+    .first<{ reference: string }>();
+  if (duplicate) {
+    return json({ ok: false, error: 'duplicate_application', reference: duplicate.reference }, 409);
+  }
+
+  if (resumeBucket && resumeData) {
     try {
-      await bucket.put(resumeKey, bytes, { httpMetadata: { contentType: format.mime }, customMetadata: { applicationId: id } });
+      await resumeBucket.put(resumeKey, resumeData, { httpMetadata: { contentType: resumeType }, customMetadata: { applicationId: id } });
+      resumeUploaded = true;
     } catch { return json({ ok: false, error: 'resume_storage_failed' }, 500); }
   }
 
@@ -222,9 +284,9 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         transportation, driver_license, residential_experience, commercial_experience,
         str_experience, supervisory_experience, qualifications, essential_duties_ack,
         additional_information, resume_key, resume_name, resume_type, resume_bytes,
-        consent_at, privacy_ack_at, accuracy_ack_at, contact_consent_at, earliest_start_date,
+        submission_fingerprint, consent_at, privacy_ack_at, accuracy_ack_at, contact_consent_at, earliest_start_date,
         pipeline_status, status, source, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'new', 'careers_page', ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'new', 'new', 'careers_page', ?, ?)`,
     ).bind(
       id, appReference, name, firstName, lastName, email, phone, city, postalCode,
       experienceLevel, desiredRole, desiredRole, branchPreference, branchId,
@@ -232,11 +294,24 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       availabilityEvening, availabilityWeekend, desiredWeeklyHours, employmentType,
       transportation, driverLicense, residentialExperience, commercialExperience,
       strExperience, supervisoryExperience, qualifications, essentialDutiesAck,
-      additionalInformation, resumeKey, resumeName, resumeType, resumeBytes,
+      additionalInformation, resumeKey, resumeName, resumeType, resumeBytes, fingerprint,
       now, now, now, now, earliestStartDate || null,
       now, now,
     ).run();
   } catch {
+    if (resumeUploaded && resumeBucket?.delete) await resumeBucket.delete(resumeKey).catch(() => undefined);
+    const existing = await db
+      .prepare(
+        `SELECT reference FROM career_applications
+         WHERE submission_fingerprint = ? AND date(created_at) = date(?)
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .bind(fingerprint, now)
+      .first<{ reference: string }>()
+      .catch(() => null);
+    if (existing) {
+      return json({ ok: false, error: 'duplicate_application', reference: existing.reference }, 409);
+    }
     return json({ ok: false, error: 'application_save_failed' }, 500);
   }
 
