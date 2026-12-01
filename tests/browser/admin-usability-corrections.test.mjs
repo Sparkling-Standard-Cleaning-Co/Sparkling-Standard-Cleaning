@@ -335,6 +335,7 @@ test('notification bell, jobs views and recurring presentation are usable', asyn
 
     await page.click('[data-admin-nav="recurring"]');
     await page.locator('[data-admin-view="recurring"]:not([hidden])').waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-admin-recurring]')?.textContent?.includes('4 hr 30 min'));
     const plan = (await page.textContent('[data-admin-recurring]')) ?? '';
     assert.match(plan, /4 hr 30 min/);
     assert.match(plan, /Assigned crew/);
