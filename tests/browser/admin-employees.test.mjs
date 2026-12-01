@@ -106,6 +106,7 @@ test('the employee workspace opens files, training and payroll with permission-s
     await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
     await page.getByRole('button', { name: 'Employees & Payroll' }).click();
     await page.waitForSelector('[data-admin-view="employees"]:not([hidden])');
+    await page.waitForFunction(() => document.querySelector('[data-employees-workspace]')?.textContent?.includes('Employee One'));
     assert.match((await page.textContent('[data-employees-workspace]')) ?? '', /Employee One/);
     assert.match((await page.textContent('[data-employees-workspace]')) ?? '', /Quality Customer/);
     await page.click('[data-employee-action="select"]');
