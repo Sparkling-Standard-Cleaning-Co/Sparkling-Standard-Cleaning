@@ -573,6 +573,66 @@ async function upsertContact(db: D1Database, customerId: string, kind: 'email' |
   if (stored?.id) await claimPrimaryContact(db, customerId, kind, stored.id);
 }
 
+export async function setPrimaryContact(
+  db: D1Database,
+  actor: AdminActor,
+  customerId: string,
+  contactId: string,
+): Promise<void> {
+  const customer = await getCustomer(db, actor, customerId);
+  if (!customer) throw new AdminAuthError(404, 'customer_not_found');
+  const contact = await db
+    .prepare('SELECT id, kind FROM customer_contacts WHERE id = ? AND customer_id = ? LIMIT 1')
+    .bind(contactId, customerId)
+    .first<{ id: string; kind: 'email' | 'phone' }>();
+  if (!contact) throw new AdminAuthError(404, 'contact_not_found');
+  await claimPrimaryContact(db, customerId, contact.kind, contact.id);
+  await audit(db, {
+    actorUserId: actor.id,
+    action: 'customer.primary_contact_selected',
+    entityType: 'customer',
+    entityId: customerId,
+    detail: `${contact.kind}:${contact.id}`,
+  });
+}
+
+export async function updateCustomerContact(
+  db: D1Database,
+  actor: AdminActor,
+  customerId: string,
+  contactId: string,
+  value: string,
+): Promise<void> {
+  const customer = await getCustomer(db, actor, customerId);
+  if (!customer) throw new AdminAuthError(404, 'customer_not_found');
+  const contact = await db
+    .prepare('SELECT id, kind, is_primary FROM customer_contacts WHERE id = ? AND customer_id = ? LIMIT 1')
+    .bind(contactId, customerId)
+    .first<{ id: string; kind: 'email' | 'phone'; is_primary: number }>();
+  if (!contact) throw new AdminAuthError(404, 'contact_not_found');
+  const raw = text(value, 320);
+  const normalized = contact.kind === 'email' ? raw.toLowerCase() : raw.replace(/\D/g, '').slice(-10);
+  if (!normalized || (contact.kind === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(normalized)) || (contact.kind === 'phone' && normalized.length !== 10)) {
+    throw new AdminAuthError(400, 'contact_value_invalid');
+  }
+  const conflict = await db
+    .prepare('SELECT id FROM customer_contacts WHERE customer_id = ? AND kind = ? AND normalized_value = ? AND id <> ? LIMIT 1')
+    .bind(customerId, contact.kind, normalized, contactId)
+    .first<{ id: string }>();
+  if (conflict?.id) throw new AdminAuthError(409, 'contact_value_conflict');
+  await db
+    .prepare('UPDATE customer_contacts SET value = ?, normalized_value = ? WHERE id = ? AND customer_id = ?')
+    .bind(raw, normalized, contactId, customerId)
+    .run();
+  if (Number(contact.is_primary) === 1) await claimPrimaryContact(db, customerId, contact.kind, contactId);
+  await audit(db, {
+    actorUserId: actor.id,
+    action: 'customer.contact_corrected',
+    entityType: 'customer',
+    entityId: customerId,
+    detail: `${contact.kind}:${contactId}`,
+  });
+}
 export async function updateCustomer(
   db: D1Database,
   actor: AdminActor,

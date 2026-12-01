@@ -5,5 +5,7 @@
 <p class="notice"><strong>Demonstration only.</strong> This is not a legally executed agreement, no identity is verified, and no signature is stored.</p>
 <div class="doc"><h2>Residential Cleaning Service Agreement</h2><p>This sample agreement demonstrates the customer review and signing screen. The customer would review the approved scope, property details, service date, pricing and access instructions before adopting a signature.</p><p class="muted">Sample signer: Demonstration Customer · Sample service: Residential Deep Cleaning · Sample total: $275.00</p></div>
 <div class="actions"><button class="btn" type="button" id="sign">Simulate signing</button><a class="btn btn--ghost" href="/" id="exit">Exit demonstration</a></div>
-<script>document.getElementById('sign')?.addEventListener('click',()=>window.location.assign('/demo/payment/'));
+<script>
+const guard=async()=>{const response=await fetch('/api/demo/session',{credentials:'same-origin'});const data=await response.json().catch(()=>({}));if(data.active!==true){document.querySelector('main')?.insertAdjacentHTML('afterbegin','<p class="notice"><strong>Demonstration session expired.</strong> Restart the demonstration from the admin workspace. No real booking, payment, signature or agreement was created.</p>');return false;}return true;};
+document.getElementById('sign')?.addEventListener('click',async()=>{if(await guard())window.location.assign('/demo/payment/');});
 const exit=document.getElementById('exit');exit?.addEventListener('click',async(e)=>{e.preventDefault();await fetch('/api/demo/session',{method:'DELETE',credentials:'same-origin'});window.location.assign('/');});</script></main></body></html>

@@ -64,7 +64,7 @@ import { recurringSchedulingEnabled } from '../../src/lib/booking/recurring-gate
 import { legalTerms } from '../../src/config/legal.ts';
 import { customerEmailProblem, normalizeCustomerEmail } from '../../src/lib/forms/contact-email.ts';
 import { findBlockingRestriction, recordRestrictionAttempt } from '../../src/lib/restrictions/service.ts';
-import { readDemoSession } from '../../src/lib/demo/session.ts';
+import { hasDemoCookie, readDemoSession } from '../../src/lib/demo/session.ts';
 import { calculateServiceTax, type ServiceTaxResult } from '../../src/lib/tax/engine.ts';
 import type { ReceiptData, ReceiptLine } from '../../src/lib/payments/receipt.ts';
 import {
@@ -1374,7 +1374,11 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     fields = sanitizeFields(payload.fields);
   }
   if (Object.keys(fields).length === 0) return json({ ok: false, error: 'invalid_request' }, 400);
+  const demoAttempted = hasDemoCookie(request);
   const demo = await readDemoSession(env.DB ?? null, request).catch(() => null);
+  if (demoAttempted && !demo) {
+    return json({ ok: false, error: 'demo_session_expired', reason: 'demo_session_expired' }, 409);
+  }
   if (demo) {
     return json({
       ok: true,

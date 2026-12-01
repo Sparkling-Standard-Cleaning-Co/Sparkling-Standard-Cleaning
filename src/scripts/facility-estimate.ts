@@ -1036,6 +1036,15 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
   }
 
   function handlePaymentFailure(failure: StartPaymentResult): void {
+    if (failure.error === 'demo_session_expired') {
+      paymentBlocked = true;
+      acceptedPaymentAmount = null;
+      paymentRetryAvailable = false;
+      setPayNowBusy(false);
+      syncFacilityPayment();
+      setStatus('error', 'Your demonstration session expired. Restart the demonstration from the admin workspace. No real request, booking, payment or agreement was created.');
+      return;
+    }
     if (failure.error === 'online_booking_unavailable') {
       paymentBlocked = true;
       acceptedPaymentAmount = null;

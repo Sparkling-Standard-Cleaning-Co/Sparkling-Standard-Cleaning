@@ -2624,6 +2624,11 @@ async function openCustomer(customerId: string): Promise<void> {  const data = a
     <div class="admin-detail-head"><h2 class="admin-section-title">${esc(anonymized ? 'Anonymized customer record' : [customer.first_name, customer.last_name].filter(Boolean).join(' ') || customer.company_name || 'Customer')}</h2><div class="admin-actions">${anonymized ? '' : `<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-edit">Edit Customer</button><form class="admin-inline-form" data-form="customer-archive"><input type="hidden" name="customerId" value="${esc(customerId)}" /><input type="hidden" name="targetStatus" value="${customer.status === 'archived' ? 'active' : 'archived'}" /><button class="btn btn--ghost btn--small" type="submit">${customer.status === 'archived' ? 'Restore Archived Customer' : 'Archive Customer'}</button></form>`}${actor?.role === 'owner' && !anonymized ? `<form class="admin-inline-form" data-form="customer-delete"><input type="hidden" name="customerId" value="${esc(customerId)}" /><button class="btn btn--danger btn--small" type="submit">Delete Customer</button></form>` : ''}<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-create">Close</button></div></div>
     ${quickActions}
     <dl class="admin-definition"><dt>Status</dt><dd>${esc(anonymized ? 'Deleted and anonymized' : customer.status)}</dd>${customer.archived_at ? `<dt>Archived / deleted</dt><dd>${esc(dateTime(customer.archived_at))}</dd>` : ''}<dt>Branch</dt><dd>${esc(customer.branch_name)}</dd><dt>Source</dt><dd>${esc(customer.source)}</dd><dt>Contacts</dt><dd>${anonymized ? 'Removed for privacy' : contacts.map((contact) => `${esc(titleCase(contact.kind))}: ${esc(contact.value)}`).join('<br />') || '—'}</dd></dl>
+    <h3>Contact management</h3>
+    <div class="admin-record">
+      <p class="admin-muted">View the stored values privately. Select one primary email and one primary telephone; the other contacts remain secondary. Correct malformed values without selecting a new primary.</p>
+      ${contacts.map((contact) => `<div class="admin-record"><strong>${esc(titleCase(contact.kind))}</strong>: ${esc(contact.value)}${Number(contact.is_primary) === 1 ? ' <span class="admin-status">Primary</span>' : ''}${can('customer.write') ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="contact-primary" data-id="${esc(customerId)}" data-contact-id="${esc(contact.id)}">Select as primary</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="contact-correct" data-id="${esc(customerId)}" data-contact-id="${esc(contact.id)}" data-contact-kind="${esc(contact.kind)}" data-contact-value="${esc(contact.value)}">Correct value</button></div>` : ''}</div>`).join('') || '<p class="admin-muted">No contacts recorded.</p>'}
+    </div>
     <h3>Properties</h3>
     ${properties.map((property) => `<div class="admin-record"><strong>${esc(property.label)}${Number(property.is_primary) === 1 ? ' · Primary' : ''}</strong>${propertyProfileSummary(property)}<details class="admin-detail-toggle"><summary>Edit property</summary><form class="admin-form" style="max-width:none" data-form="property-update"><input type="hidden" name="customerId" value="${esc(customerId)}" /><input type="hidden" name="propertyId" value="${esc(property.id)}" />${propertyFields(property)}<label>Status <select name="status"><option value="active"${property.status !== 'archived' ? ' selected' : ''}>Active</option><option value="archived"${property.status === 'archived' ? ' selected' : ''}>Archived</option></select></label><button class="btn btn--secondary btn--small" type="submit">Save property</button></form></details></div>`).join('') || '<p class="admin-muted">No properties.</p>'}
     <details class="admin-detail-toggle"><summary>Add a property</summary><form class="admin-form" style="max-width:none" data-form="property-add"><input type="hidden" name="customerId" value="${esc(customerId)}" />${propertyFields({})}<button class="btn btn--secondary btn--small" type="submit">Add property</button></form></details>
@@ -10129,6 +10134,28 @@ document.addEventListener('click', (event) => {
   if (actionName === 'benefit-preview') void previewCustomerBenefit(id, target.dataset.code ?? 'FRIENDS15');
   if (actionName === 'benefit-apply') void applyCustomerBenefit(id, target.dataset.code ?? 'FRIENDS15');
   if (actionName === 'benefit-remove') void removeCustomerBenefit(id, target.dataset.benefitId ?? '');
+  if (actionName === 'contact-primary') {
+    void api('/api/admin/customers', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'set_primary_contact', customerId: id, contactId: target.dataset.contactId ?? '' }),
+    }).then(() => openCustomer(id)).catch((error) => setAppError(friendly(error)));
+  }
+  if (actionName === 'contact-correct') {
+    void adminPrompt({
+      title: 'Correct contact value',
+      body: `<p>Update this ${esc(String(target.dataset.contactKind ?? 'contact'))} privately. Selecting a primary is a separate action.</p>`,
+      label: 'Corrected value',
+      value: String(target.dataset.contactValue ?? ''),
+      confirmLabel: 'Save correction',
+      danger: false,
+    }).then((value) => {
+      if (!value) return;
+      return api('/api/admin/customers', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'update_contact', customerId: id, contactId: target.dataset.contactId ?? '', value }),
+      }).then(() => openCustomer(id));
+    }).catch((error) => setAppError(friendly(error)));
+  }
   if (actionName === 'customer-create') renderCustomerCreate();
   if (actionName === 'lead-save') {
     const select = document.querySelector<HTMLSelectElement>(`[data-lead-status="${CSS.escape(id)}"]`);

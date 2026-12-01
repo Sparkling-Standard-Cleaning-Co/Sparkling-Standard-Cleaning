@@ -1,9 +1,11 @@
 // Exchange the one-time demonstration code for a short-lived HttpOnly cookie.
 // The URL code alone never grants privileges; the server session does.
 import { adminDb, type AdminDbEnv } from '../../../src/lib/admin/d1.ts';
+import { audit } from '../../../src/lib/admin/operations.ts';
 import {
-  clearDemoCookies,
+  clearDemoSessionCookie,
   demoCookieHeader,
+  DEMO_EXIT_HINT_SECONDS,
   demoHintCookieHeader,
   exchangeDemoToken,
   readDemoSession,
@@ -40,6 +42,12 @@ export async function onRequestPost(context: { request: Request; env: AdminDbEnv
   }
   const exchanged = await exchangeDemoToken(db, token).catch(() => null);
   if (!exchanged) return json({ ok: false, error: 'demo_session_invalid' }, 404);
+  await audit(db, {
+    actorUserId: exchanged.adminUserId,
+    action: 'demo_session.exchanged',
+    entityType: 'demo_session',
+    entityId: exchanged.id,
+  }).catch(() => undefined);
   const seconds = secondsUntil(exchanged.expiresAt);
   const response = json({ ok: true, expiresAt: exchanged.expiresAt });
   response.headers.append('Set-Cookie', demoCookieHeader(exchanged.token, seconds));
@@ -50,7 +58,8 @@ export async function onRequestPost(context: { request: Request; env: AdminDbEnv
 export async function onRequestDelete(context: { request: Request; env: AdminDbEnv }): Promise<Response> {
   const db = adminDb(context.env);
   await revokeDemoSession(db, context.request).catch(() => undefined);
-  const response = json({ ok: true });
-  for (const cookie of clearDemoCookies()) response.headers.append('Set-Cookie', cookie);
+  const response = json({ ok: true, restartRequired: true });
+  response.headers.append('Set-Cookie', clearDemoSessionCookie());
+  response.headers.append('Set-Cookie', demoHintCookieHeader(DEMO_EXIT_HINT_SECONDS));
   return response;
 }

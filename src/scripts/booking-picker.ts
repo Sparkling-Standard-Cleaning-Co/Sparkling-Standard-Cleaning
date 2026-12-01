@@ -256,7 +256,7 @@ export function initBookingPicker(
         error?: string;
       };
       if (!response.ok || data.ok !== true || !data.holdId || !data.expiresAt) {
-        setStatus(data.error === 'online_booking_unavailable' ? "We're unable to process this request online at this time. Please contact our team directly for assistance." : 'That time could not be held. Please choose another time.', 'error');
+        setStatus(data.error === 'demo_session_expired' ? 'Your demonstration session expired. Restart the demonstration from the admin workspace. No real booking or capacity was created.' : data.error === 'online_booking_unavailable' ? "We're unable to process this request online at this time. Please contact our team directly for assistance." : 'That time could not be held. Please choose another time.', 'error');
         await load();
         return;
       }

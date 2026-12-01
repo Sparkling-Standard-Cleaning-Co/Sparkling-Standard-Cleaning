@@ -13,7 +13,7 @@ import { bookingStore, createBookingHold, type BookingStorageEnv } from '../../s
 import { resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
 import { findBlockingRestriction, recordRestrictionAttempt } from '../../src/lib/restrictions/service.ts';
-import { readDemoSession } from '../../src/lib/demo/session.ts';
+import { hasDemoCookie, readDemoSession } from '../../src/lib/demo/session.ts';
 import {
   PUBLIC_RATE_LIMITS,
   checkPublicRateLimit,
@@ -88,7 +88,11 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     return json({ ok: false, error: 'invalid_request' }, 400);
   }
 
+  const demoAttempted = hasDemoCookie(request);
   const demo = await readDemoSession(env.DB ?? null, request).catch(() => null);
+  if (demoAttempted && !demo) {
+    return json({ ok: false, error: 'demo_session_expired' }, 409);
+  }
   if (demo) {
     return json({
       ok: true,

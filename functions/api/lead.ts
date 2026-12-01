@@ -51,7 +51,7 @@ import {
 } from '../../src/lib/admin/communications.ts';
 import { EMAIL_ROUTING } from '../../src/config/email-routing.ts';
 import { findBlockingRestriction, recordRestrictionAttempt } from '../../src/lib/restrictions/service.ts';
-import { readDemoSession } from '../../src/lib/demo/session.ts';
+import { hasDemoCookie, readDemoSession } from '../../src/lib/demo/session.ts';
 import { schedulingConfig } from '../../src/config/scheduling.ts';
 import { legalTerms } from '../../src/config/legal.ts';
 import {
@@ -392,7 +392,11 @@ export async function onRequestPost(context: {
   }
   await consumePublicRateLimit(env.DB, 'lead-email', clean.email, PUBLIC_RATE_LIMITS.leadEmail);
 
+  const demoAttempted = hasDemoCookie(request);
   const demo = await readDemoSession(env.DB ?? null, request).catch(() => null);
+  if (demoAttempted && !demo) {
+    return json({ ok: false, error: 'demo_session_expired', reason: 'demo_session_expired' }, 409);
+  }
   if (demo) {
     return json({
       ok: true,

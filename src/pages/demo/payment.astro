@@ -5,5 +5,7 @@
 <p class="notice"><strong>Demonstration only.</strong> No Stripe charge, gift balance, promotion redemption or financial record is created.</p>
 <div class="doc"><h2>Payment summary</h2><p>Residential Deep Cleaning · Sample total <strong>$275.00</strong></p><p class="muted">In a real checkout this button opens Stripe-hosted payment. Here it demonstrates the customer experience only.</p></div>
 <div class="actions"><button class="btn" type="button" id="pay">Simulate successful payment</button><a class="btn btn--ghost" href="/" id="exit">Exit demonstration</a></div>
-<script>document.getElementById('pay')?.addEventListener('click',()=>window.location.assign('/demo/complete/'));
+<script>
+const guard=async()=>{const response=await fetch('/api/demo/session',{credentials:'same-origin'});const data=await response.json().catch(()=>({}));if(data.active!==true){document.querySelector('main')?.insertAdjacentHTML('afterbegin','<p class="notice"><strong>Demonstration session expired.</strong> Restart the demonstration from the admin workspace. No real booking, payment, signature or agreement was created.</p>');return false;}return true;};
+document.getElementById('pay')?.addEventListener('click',async()=>{if(await guard())window.location.assign('/demo/complete/');});
 const exit=document.getElementById('exit');exit?.addEventListener('click',async(e)=>{e.preventDefault();await fetch('/api/demo/session',{method:'DELETE',credentials:'same-origin'});window.location.assign('/');});</script></main></body></html>

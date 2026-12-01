@@ -10,7 +10,9 @@ import {
   getCustomer,
   listCustomers,
   setCustomerStatus,
+  setPrimaryContact,
   updateCustomer,
+  updateCustomerContact,
   updateProperty,
 } from '../../../src/lib/admin/crm.ts';
 
@@ -68,6 +70,14 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     const customerId = String(body.customerId ?? '');
     if (action === 'update') {
       await updateCustomer(db, actor, customerId, body);
+      return json({ ok: true });
+    }
+    if (action === 'set_primary_contact') {
+      await setPrimaryContact(db, actor, customerId, String(body.contactId ?? ''));
+      return json({ ok: true });
+    }
+    if (action === 'update_contact') {
+      await updateCustomerContact(db, actor, customerId, String(body.contactId ?? ''), String(body.value ?? ''));
       return json({ ok: true });
     }
     if (action === 'add_property') {

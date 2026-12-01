@@ -64,3 +64,22 @@ test('expired demonstration sessions are not active', async () => {
     .run('2020-01-01T00:00:00.000Z', 'owner_demo');
   assert.equal(await readDemoSession(database, request(`ss_demo=${exchanged.token}`)), null);
 });
+test('concurrent exchanges of one demonstration token succeed exactly once', async () => {
+  const database = db();
+  const created = await createDemoSession(database, 'owner_demo');
+  const [first, second] = await Promise.all([
+    exchangeDemoToken(database, created.token),
+    exchangeDemoToken(database, created.token),
+  ]);
+  assert.equal([first, second].filter(Boolean).length, 1);
+});
+
+test('deactivating the owner invalidates the demonstration session', async () => {
+  const database = db();
+  const created = await createDemoSession(database, 'owner_demo');
+  const exchanged = await exchangeDemoToken(database, created.token);
+  assert.ok(exchanged);
+  database.raw.prepare("UPDATE admin_users SET status = 'disabled' WHERE id = 'owner_demo'").run();
+  assert.equal(await readDemoSession(database, request(`ss_demo=${exchanged.token}`)), null);
+  assert.equal(await exchangeDemoToken(database, exchanged.token), null);
+});

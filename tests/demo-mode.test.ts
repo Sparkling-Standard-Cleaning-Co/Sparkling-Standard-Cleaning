@@ -125,3 +125,68 @@ test('demonstration holds and checkouts never reserve or charge', async () => {
   assert.equal(paid.url, '/demo/signing/');
   assert.equal(relatedCounts(database), before);
 });
+test('an expired, revoked or unavailable demonstration session cannot fall through to a real transaction', async () => {
+  const database = db();
+  const session = await createDemoSession(database, 'owner_demo');
+  database.raw
+    .prepare('UPDATE demo_sessions SET expires_at = ? WHERE admin_user_id = ?')
+    .run('2020-01-01T00:00:00.000Z', 'owner_demo');
+  const before = relatedCounts(database);
+  const lead = await leadPost({
+    request: new Request('https://example.test/api/lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: `ss_demo=${session.token}` },
+      body: JSON.stringify({ subject: 'Demo', fields: { email: 'demo@example.test', request_type: 'residential_estimate' } }),
+    }),
+    env: { DB: database } as never,
+  });
+  assert.equal(lead.status, 409);
+  assert.equal(((await lead.json()) as { error?: string }).error, 'demo_session_expired');
+  assert.equal(relatedCounts(database), before);
+
+  const hold = await holdPost({
+    request: new Request('https://example.test/api/booking-hold', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: `ss_demo=${session.token}` },
+      body: JSON.stringify({
+        date: '2026-12-10', start: '2026-12-10T15:00:00.000Z', end: '2026-12-10T17:00:00.000Z',
+        durationMinutes: 120, reference: 'SS-DEMO-EXPIRED', location: '100 Demo Street, Pensacola, FL 32502',
+        destination: { lat: 30.4213, lng: -87.2169 },
+      }),
+    }),
+    env: { DB: database } as never,
+  });
+  assert.equal(hold.status, 409);
+  assert.equal(((await hold.json()) as { error?: string }).error, 'demo_session_expired');
+
+  const checkout = await checkoutPost({
+    request: new Request('https://example.test/api/estimate-checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: `ss_demo=${session.token}` },
+      body: JSON.stringify({ fields: { email: 'demo@example.test' } }),
+    }),
+    env: { DB: database } as never,
+  });
+  assert.equal(checkout.status, 409);
+  assert.equal(((await checkout.json()) as { error?: string }).error, 'demo_session_expired');
+  const hintOnly = await leadPost({
+    request: new Request('https://example.test/api/lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: 'ss_demo_hint=1' },
+      body: JSON.stringify({ subject: 'Demo', fields: { email: 'demo@example.test', request_type: 'residential_estimate' } }),
+    }),
+    env: { DB: database } as never,
+  });
+  assert.equal(hintOnly.status, 409);
+
+  const unavailable = await leadPost({
+    request: new Request('https://example.test/api/lead', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: `ss_demo=${session.token}` },
+      body: JSON.stringify({ subject: 'Demo', fields: { email: 'demo@example.test', request_type: 'residential_estimate' } }),
+    }),
+    env: {} as never,
+  });
+  assert.equal(unavailable.status, 409);
+  assert.equal(((await unavailable.json()) as { error?: string }).error, 'demo_session_expired');
+});

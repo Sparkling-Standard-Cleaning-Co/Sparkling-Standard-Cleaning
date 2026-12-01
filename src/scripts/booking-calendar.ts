@@ -1015,6 +1015,13 @@ export function initBookingCalendar(
           error?: string;
         };
         if (!hold.ok || holdData.ok !== true || !holdData.holdId || !holdData.expiresAt) {
+          if (holdData.error === 'demo_session_expired') {
+            return {
+              status: 'alternatives',
+              message: 'Your demonstration session expired. Restart the demonstration from the admin workspace. No real booking or capacity was created.',
+              alternatives: [],
+            };
+          }
           if (holdData.error === 'online_booking_unavailable') {
             return {
               status: 'alternatives',

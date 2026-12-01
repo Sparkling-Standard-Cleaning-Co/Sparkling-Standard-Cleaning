@@ -2,10 +2,12 @@
 // booking or signing authority. Every protected public API must check the
 // session server-side before returning a simulated response.
 import type { D1Database } from '../admin/d1.ts';
+import { audit } from '../admin/operations.ts';
 
 export const DEMO_COOKIE = 'ss_demo';
 export const DEMO_HINT_COOKIE = 'ss_demo_hint';
 export const DEMO_TTL_MINUTES = 60;
+export const DEMO_EXIT_HINT_SECONDS = 900;
 
 function jsonCookie(name: string, value: string, maxAge: number, httpOnly: boolean): string {
   return `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; SameSite=Lax; Secure${httpOnly ? '; HttpOnly' : ''}`;
@@ -19,8 +21,16 @@ export function demoHintCookieHeader(seconds: number): string {
   return jsonCookie(DEMO_HINT_COOKIE, '1', seconds, false);
 }
 
+export function clearDemoSessionCookie(): string {
+  return jsonCookie(DEMO_COOKIE, '', 0, true);
+}
+
 export function clearDemoCookies(): string[] {
-  return [jsonCookie(DEMO_COOKIE, '', 0, true), jsonCookie(DEMO_HINT_COOKIE, '', 0, false)];
+  return [clearDemoSessionCookie(), jsonCookie(DEMO_HINT_COOKIE, '', 0, false)];
+}
+
+export function hasDemoCookie(request: Request): boolean {
+  return Boolean(cookieValue(request, DEMO_COOKIE)) || cookieValue(request, DEMO_HINT_COOKIE) === '1';
 }
 
 function cookieValue(request: Request, name: string): string {
@@ -62,24 +72,28 @@ export async function createDemoSession(
 export async function exchangeDemoToken(
   db: D1Database,
   token: string,
-): Promise<{ token: string; expiresAt: string } | null> {
+): Promise<{ token: string; expiresAt: string; adminUserId: string; id: string } | null> {
   if (!token) return null;
-  const now = new Date();
-  const nowIso = now.toISOString();
+  const nowIso = new Date().toISOString();
+  const next = randomToken();
   const row = await db
     .prepare(
-      `SELECT id, expires_at FROM demo_sessions
-       WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ? LIMIT 1`,
+      `UPDATE demo_sessions
+       SET token_hash = ?, last_seen_at = ?
+       WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?
+         AND EXISTS (
+           SELECT 1 FROM admin_users au
+           WHERE au.id = demo_sessions.admin_user_id AND au.status = 'active' AND au.role_id = 'owner'
+         )
+       RETURNING id, admin_user_id, expires_at`,
     )
-    .bind(await tokenHash(token), nowIso)
-    .first<{ id: string; expires_at: string }>();
-  if (!row) return null;
-  const next = randomToken();
-  await db
-    .prepare('UPDATE demo_sessions SET token_hash = ?, last_seen_at = ? WHERE id = ?')
-    .bind(await tokenHash(next), nowIso, row.id)
-    .run();
-  return { token: next, expiresAt: row.expires_at };
+    .bind(await tokenHash(next), nowIso, await tokenHash(token), nowIso)
+    .first<{ id: string; admin_user_id: string; expires_at: string }>();
+  if (!row) {
+    await markExpiredDemo(db, await tokenHash(token));
+    return null;
+  }
+  return { token: next, expiresAt: row.expires_at, adminUserId: row.admin_user_id, id: row.id };
 }
 
 export async function readDemoSession(
@@ -92,12 +106,16 @@ export async function readDemoSession(
   const nowIso = new Date().toISOString();
   const row = await db
     .prepare(
-      `SELECT id, admin_user_id, expires_at FROM demo_sessions
-       WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ? LIMIT 1`,
+      `SELECT ds.id, ds.admin_user_id, ds.expires_at, au.status AS admin_status, au.role_id
+       FROM demo_sessions ds JOIN admin_users au ON au.id = ds.admin_user_id
+       WHERE ds.token_hash = ? AND ds.revoked_at IS NULL AND ds.expires_at > ? LIMIT 1`,
     )
     .bind(await tokenHash(token), nowIso)
-    .first<{ id: string; admin_user_id: string; expires_at: string }>();
-  if (!row) return null;
+    .first<{ id: string; admin_user_id: string; expires_at: string; admin_status: string; role_id: string }>();
+  if (!row || row.admin_status !== 'active' || row.role_id !== 'owner') {
+    await markExpiredDemo(db, await tokenHash(token));
+    return null;
+  }
   await db
     .prepare('UPDATE demo_sessions SET last_seen_at = ? WHERE id = ?')
     .bind(nowIso, row.id)
@@ -106,16 +124,55 @@ export async function readDemoSession(
   return { id: row.id, adminUserId: row.admin_user_id, expiresAt: row.expires_at };
 }
 
+async function markExpiredDemo(db: D1Database, hash: string): Promise<void> {
+  try {
+    const now = new Date().toISOString();
+    const row = await db
+      .prepare(
+        `SELECT id, admin_user_id FROM demo_sessions
+         WHERE token_hash = ? AND revoked_at IS NULL AND expires_at <= ? AND expired_at IS NULL
+         LIMIT 1`,
+      )
+      .bind(hash, now)
+      .first<{ id: string; admin_user_id: string }>();
+    if (!row) return;
+    await db
+      .prepare('UPDATE demo_sessions SET expired_at = ? WHERE id = ? AND expired_at IS NULL')
+      .bind(now, row.id)
+      .run();
+    await audit(db, {
+      actorUserId: row.admin_user_id,
+      action: 'demo_session.expired',
+      entityType: 'demo_session',
+      entityId: row.id,
+    });
+  } catch {
+    // Expiry remains enforced by the timestamp query even if audit is unavailable.
+  }
+}
+
 export async function revokeDemoSession(
   db: D1Database | null | undefined,
   request: Request,
-): Promise<void> {
-  if (!db) return;
+): Promise<{ adminUserId: string; id: string } | null> {
+  if (!db) return null;
   const token = cookieValue(request, DEMO_COOKIE);
-  if (!token) return;
-  await db
-    .prepare('UPDATE demo_sessions SET revoked_at = ? WHERE token_hash = ? AND revoked_at IS NULL')
+  if (!token) return null;
+  const row = await db
+    .prepare(
+      `UPDATE demo_sessions SET revoked_at = ?
+       WHERE token_hash = ? AND revoked_at IS NULL
+       RETURNING id, admin_user_id`,
+    )
     .bind(new Date().toISOString(), await tokenHash(token))
-    .run()
-    .catch(() => undefined);
+    .first<{ id: string; admin_user_id: string }>()
+    .catch(() => null);
+  if (!row) return null;
+  await audit(db, {
+    actorUserId: row.admin_user_id,
+    action: 'demo_session.revoked',
+    entityType: 'demo_session',
+    entityId: row.id,
+  }).catch(() => undefined);
+  return { adminUserId: row.admin_user_id, id: row.id };
 }
