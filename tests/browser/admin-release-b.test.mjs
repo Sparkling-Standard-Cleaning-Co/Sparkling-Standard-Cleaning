@@ -153,6 +153,7 @@ test('Release B: photos are listed, protected and deletable; legal holds use rea
     await page.locator('[data-admin-nav="storage"]').click();
     await page.locator('[data-admin-photo-list]').getByText('Elise Customer').waitFor({ state: 'visible' });
     await page.locator('[data-admin-photo-list]').getByText('Protected by legal hold').waitFor({ state: 'visible' });
+    const storageStatusBeforeDelete = (await page.textContent('[data-admin-storage-status]')) ?? '';
     assert.equal(await page.locator('[data-admin-action="photo-delete"]').count(), 1, 'only the unprotected photo can be deleted');
 
     await page.locator('[data-admin-action="photo-delete"]').click();
@@ -161,6 +162,10 @@ test('Release B: photos are listed, protected and deletable; legal holds use rea
     await page.locator('[data-admin-dialog-confirm]').click();
     await deletionResponse;
     assert.ok(posts.some((post) => post.action === 'photo_delete' && post.key.includes('quote-test-1')));
+    await page.waitForFunction((previous) => {
+      const text = document.querySelector('[data-admin-storage-status]')?.textContent ?? '';
+      return text !== '' && text !== previous;
+    }, storageStatusBeforeDelete);
 
     const holdSelect = page.locator('[data-admin-hold-options]');
     assert.ok(await holdSelect.locator('option').count() >= 4, 'customer, property and booking choices are available');
