@@ -311,6 +311,7 @@ async function openAdmin(viewport = { width: 1366, height: 1000 }) {
 test('notification bell, jobs views and recurring presentation are usable', async () => {
   const { context, page, posts } = await openAdmin();
   try {
+    await page.waitForFunction(() => /Today's jobs/.test(document.querySelector('[data-admin-kpis]')?.textContent ?? ''));
     const summary = await page.textContent('[data-admin-kpis]');
     assert.match(summary ?? '', /Today's jobs/);
     assert.match(summary ?? '', /Open leads/);
@@ -325,9 +326,11 @@ test('notification bell, jobs views and recurring presentation are usable', asyn
 
     await page.click('[data-admin-nav="jobs"]');
     await page.locator('[data-admin-view="jobs"]:not([hidden])').waitFor();
+    await page.waitForFunction(() => /Upcoming Customer/.test(document.querySelector('[data-admin-jobs]')?.textContent ?? ''));
     assert.match((await page.textContent('[data-admin-jobs]')) ?? '', /Upcoming Customer/);
     assert.doesNotMatch((await page.textContent('[data-admin-jobs]')) ?? '', /Completed Customer/);
     await page.click('[data-job-view="completed"]');
+    await page.waitForFunction(() => /Completed Customer/.test(document.querySelector('[data-admin-jobs]')?.textContent ?? ''));
     assert.match((await page.textContent('[data-admin-jobs]')) ?? '', /Completed Customer/);
 
     await page.click('[data-admin-nav="recurring"]');

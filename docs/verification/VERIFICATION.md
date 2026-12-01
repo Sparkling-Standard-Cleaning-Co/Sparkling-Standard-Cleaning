@@ -1,5 +1,17 @@
 # Verification status
 
+## Adversarial reliability and recruitment acknowledgment - 2026-12-01
+
+Application code **`a4f15a4`** is live in Cloudflare Pages production deployment
+**`1e1fbf13-3c38-43f0-a8cf-e618a65bded9`**. Website employment applications and resume
+applications now send the exact owner-approved branded acknowledgment after durable storage, with
+personalization fallback, delivery events, failure isolation, parallel recipient delivery and an
+owner retry action. Direct email sent to `hiring@sparkling-standard.com` is not automated because no
+inbound mailbox integration exists. Main CI `46545045910` green: unit **1,242** (1,241 pass, 1
+pre-existing skip), browser **295/295**. Chromium, Edge, Firefox and WebKit live sessions each
+selected Dec 2 at 7:00 AM; 25 read-only concurrent month requests all returned 200. Full findings
+and unverified scenarios: [`2026-12-01-ADVERSARIAL-RELIABILITY.md`](2026-12-01-ADVERSARIAL-RELIABILITY.md).
+
 ## Monthly booking availability incident correction - 2026-11-30
 
 Application code **`39d064a`** is live on `main` and `production-safe` (identical) in Cloudflare

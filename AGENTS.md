@@ -96,7 +96,22 @@ Passing tests is a requirement, not proof of quality. UI changes need visual bro
   and a live browser selection of Dec 1 at 7:00 AM without submitting a booking. CI `46331373439`
   and `46331370239` green. No checkout/payment/pricing/gift/agreement/schema changes. Evidence:
   `docs/verification/2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`.
-- **P0 monthly availability correction (2026-11-30):** application code **`39d064a`** is live on
+- **Release (2026-12-01 adversarial reliability and recruitment acknowledgment):** application code
+  **`a4f15a4`** is live on `main` and `production-safe` in Cloudflare Pages production deployment
+  **`1e1fbf13-3c38-43f0-a8cf-e618a65bded9`**. Website employment applications and resume
+  applications now receive the exact owner-approved branded acknowledgment after durable storage,
+  with personalization/generic fallback, configured careers reply-to, delivery events, failure
+  isolation, parallel recipient delivery and an owner-only retry action. Direct email sent to
+  `hiring@sparkling-standard.com` is **not automated** because no inbound mailbox integration or
+  credentials exist; owner approval/provider selection is required. Adversarial review found no P0
+  financial or scheduling invariant failure in executed suites; open P2 items include a
+  non-distributed availability throttle, a non-atomic duplicate-application check and a flaky admin
+  browser test. Main CI `46545045910` green: unit **1,242** (1,241 pass, 1 pre-existing skip),
+  browser **295/295**. The production-safe browser job flaked on the same admin test; a test-only
+  wait correction is included. Live Chromium, Edge, Firefox and WebKit sessions each selected Dec 2
+  at 7:00 AM; 25 concurrent read-only month requests all returned 200. Evidence:
+  `docs/verification/2026-12-01-ADVERSARIAL-RELIABILITY.md`.
+- **P0 monthly availability correction (2026-11-30):** application code **`39d064a`** is live on application code **`39d064a`** is live on
   `main` and `production-safe` in Cloudflare Pages production deployment
   **`437463ad-5aef-443f-b40e-578f95263d4b`**. It fixes the customer-facing monthly-calendar
   failure by loading roster/time-off/holds once per range, caching time formatters, adding a

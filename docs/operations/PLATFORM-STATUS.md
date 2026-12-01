@@ -7,6 +7,17 @@ owner-reported setting into a code-verified fact. Historical records stay histor
 Last reviewed: **2026-11-30** (residential booking availability P0, two-crew planning capacity and
 reliability follow-up).
 
+**2026-12-01 recruitment acknowledgment and adversarial review - deployed:** application code
+**`a4f15a4`** is live in Cloudflare Pages production deployment
+**`1e1fbf13-3c38-43f0-a8cf-e618a65bded9`**. Website applications (including resumes) now send the
+owner-approved branded acknowledgment after storage, record delivery outcomes and expose an owner
+retry when delivery fails. Direct email to `hiring@sparkling-standard.com` is **not automated**
+because no inbound mailbox integration exists; owner credentials/provider approval are required.
+Adversarial review found no P0 financial/scheduling invariant failure; P2 items include the
+non-distributed availability throttle, non-atomic duplicate-application check and admin browser
+flake. Main CI `46545045910` green: unit **1,242** (1,241 pass, 1 skip), browser **295/295**;
+production-safe browser flaked on the same admin test and received a test-only wait correction.
+Evidence: `docs/verification/2026-12-01-ADVERSARIAL-RELIABILITY.md`.
 **2026-11-30 monthly availability P0 correction - deployed:** application code **`39d064a`** is
 live on `main` and `production-safe` in Cloudflare Pages production deployment
 **`437463ad-5aef-443f-b40e-578f95263d4b`**. The December failure was a server/edge failure on the
