@@ -96,7 +96,23 @@ Passing tests is a requirement, not proof of quality. UI changes need visual bro
   and a live browser selection of Dec 1 at 7:00 AM without submitting a booking. CI `46331373439`
   and `46331370239` green. No checkout/payment/pricing/gift/agreement/schema changes. Evidence:
   `docs/verification/2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`.
-- **Release (2026-12-01 customer contact integrity, duplicate prevention and booking restrictions):**
+- **Release (2026-12-01 shared identity, review queue and owner demonstration mode):** application
+  code **`24d6d5e`** is live on `main` and `production-safe` in Cloudflare Pages production
+  deployment **`5e715b41-ea48-4337-93b1-9c14c5414047`**. Shared email/telephone identity is now
+  conservative: exact unique contact combinations may reuse an account, while shared contacts,
+  conflicting email/phone pairs or a conflicting supplied name are separated and never inherit
+  historical access. Primary-contact claims are atomic. Manual-approval restrictions create one
+  deduplicated review per restriction per day, with admin acknowledgement/resolution and audit;
+  overrides are tied to their own restriction so they cannot bypass another branch or unrelated
+  restriction. Owner **Launch Demonstration** issues a short-lived server-validated HttpOnly
+  session, then simulates the public journey without Stripe, gifts, promotions, capacity, calendar,
+  executed agreements, customer messages, payroll or financial records; simulated signing/payment
+  pages, a visible demonstration banner and Exit action are included. Migration **73** adds the
+  claim, review and demo tables after a verified D1 export. Synthetic record and primary-contact
+  reconciliation previews are prepared without mutation. Isolated concurrency probes passed
+  50/50 and 100/100 HTTP 200; synthetic admin overview stayed ~2.3-2.9 ms median through 1,500
+  jobs/5 years. Evidence: `docs/operations/PERFORMANCE-COMPLETION-MATRIX.md`,
+  `docs/audit/2026-12-01-SYNTHETIC-RECONCILIATION-PREVIEW.md`.- **Release (2026-12-01 customer contact integrity, duplicate prevention and booking restrictions):**
   application code **`c0c095b`** is live on `main` and `production-safe` in Cloudflare Pages
   production deployment **`84e23af9-4810-45e2-979a-aef9e7399ccc`**. The owner-reported
   checkout-to-signing phone/email discrepancy was caused by signing packets using an older
@@ -974,6 +990,8 @@ Never publish unapproved promotional promises or activate binding pricing withou
 | Encrypted off-site backup and restore | `scripts/backup/`, `.github/workflows/backup.yml` | `docs/operations/OFFSITE-BACKUPS.md` |
 | Customer CRM and complete property profiles | src/lib/admin/crm.ts, src/lib/admin/property-profile.ts, functions/api/admin/customers.ts, src/scripts/admin.ts, migration 0028 | docs/verification/VERIFICATION.md |
 | Customer contact authority and booking restrictions | src/lib/customers/identity.ts, src/lib/documents/service.ts, src/lib/restrictions/service.ts, functions/api/admin/restrictions.ts, migration 0072 | docs/verification/2026-12-01-CUSTOMER-CONTACT-INTEGRITY.md |
+| Owner demonstration mode | src/lib/demo/session.ts, functions/api/admin/demo.ts, functions/api/demo/session.ts, src/pages/demo/, src/components/DemoBanner.astro, migration 0073 | docs/operations/PERFORMANCE-COMPLETION-MATRIX.md |
+| Manual-approval review queue and primary-contact claims | src/lib/restrictions/service.ts, src/lib/customers/identity.ts, functions/api/admin/restrictions.ts, migration 0073 | docs/audit/2026-12-01-SYNTHETIC-RECONCILIATION-PREVIEW.md |
 | Unified customer file and job lifecycle | `customers`, `properties`, `appointments`, `invoices`, `signing_requests`, `payments`, `communications`, `job_media` | `docs/operations/CUSTOMER-FILE-JOB-LIFECYCLE.md` |
 | Customer photo intake (private R2, metadata stripping, owner links, retention) | `functions/api/photo-upload.ts`, `photo-view.ts`, `photo-cleanup.ts`, `src/lib/photos.ts`, `src/lib/photo-files.ts`, `src/scripts/photo-uploads.ts`, `src/components/PhotoUploadSection.astro` | `docs/operations/PHOTO-UPLOADS.md` |`n| Photo privacy rules (marketing/field photography) | `docs/privacy/PHOTO-PRIVACY-SOP.md` |
 | UTM links and QR assets | `src/config/marketing-links.ts` | `docs/marketing/UTM-MASTER-LINKS.md`, `docs/marketing/WHERE-TO-PASTE-UTM-LINKS.md` |

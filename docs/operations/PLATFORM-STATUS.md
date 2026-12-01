@@ -7,6 +7,18 @@ owner-reported setting into a code-verified fact. Historical records stay histor
 Last reviewed: **2026-11-30** (residential booking availability P0, two-crew planning capacity and
 reliability follow-up).
 
+**2026-12-01 shared identity, review queue and owner demonstration - deployed:** application code
+**`24d6d5e`** is live on `main` and `production-safe` in Cloudflare Pages production deployment
+**`5e715b41-ea48-4337-93b1-9c14c5414047`**. Shared email/telephone matches are ambiguous unless a
+unique exact contact combination identifies one customer; conflicting identifiers and conflicting
+names are separated without historical access. Manual-approval restrictions create a deduplicated
+daily review queue with audit and controlled resolution. Owner demonstration mode uses a
+short-lived server session and simulated lead/hold/checkout/signing/payment path with no real
+charges, gifts, promotions, capacity, calendar, executed agreements, messages, payroll or financial
+records. Migration **73** applied after a verified D1 export. Isolated 50/100 concurrency passed;
+synthetic admin overview remained ~2.3-2.9 ms median through 1,500 jobs/5 years. Evidence:
+`docs/operations/PERFORMANCE-COMPLETION-MATRIX.md`,
+`docs/audit/2026-12-01-SYNTHETIC-RECONCILIATION-PREVIEW.md`.
 **2026-12-01 customer contact integrity and booking restrictions - deployed:** application code
 **`c0c095b`** is live on `main` and `production-safe` in Cloudflare Pages production deployment
 **`84e23af9-4810-45e2-979a-aef9e7399ccc`**. The reported checkout-to-signing phone/email
