@@ -2999,8 +2999,10 @@ function initEstimateWizard(form: HTMLFormElement): void {
       return;
     }
 
-    const payload = { service_type: fields.service_type, journey: 'residential' as const };
-    recordConversion('cleaning_request_submit', payload);
+    if (!outcome.demo) {
+      const payload = { service_type: fields.service_type, journey: 'residential' as const };
+      recordConversion('cleaning_request_submit', payload);
+    }
     if (fields.promotion_code || fields.campaign_code) {
       const code = fields.promotion_code || configuredCampaignCode();
       track('promotion_request_submit', {

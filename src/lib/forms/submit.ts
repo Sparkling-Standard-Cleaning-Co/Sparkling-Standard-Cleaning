@@ -17,7 +17,7 @@ import { customerEmailProblem, normalizeCustomerEmail } from './contact-email.ts
 import { directFallbackFields } from './fallback-fields.ts';
 
 export type SubmitOutcome =
-  | { ok: true; via: 'relay' | 'provider'; verification?: LeadVerification; photoCount?: number }
+  | { ok: true; via: 'relay' | 'provider'; verification?: LeadVerification; photoCount?: number; demo?: boolean }
   | { ok: false; reason: FailureReason };
 
 /**
@@ -111,6 +111,7 @@ export function recordConversion<K extends AnalyticsEventName>(
   event: K,
   payload?: Record<string, unknown>,
 ): void {
+  if (document.cookie.includes('ss_demo_hint=1')) return;
   const consent = window.pccConsent;
   if (!consent) return;
   if (consent.granted()) {
@@ -169,12 +170,13 @@ export async function submitLead(
       const data = (await response.json().catch(() => ({}))) as {
         verification?: unknown;
         photoCount?: unknown;
+        demo?: unknown;
       };
       const verification = parseVerification(data.verification);
       const photoCount = typeof data.photoCount === 'number' && Number.isInteger(data.photoCount)
         ? data.photoCount
         : 0;
-      return { ok: true, via: 'relay', photoCount, ...(verification ? { verification } : {}) };
+      return { ok: true, via: 'relay', photoCount, ...(verification ? { verification } : {}), ...(data.demo === true ? { demo: true } : {}) };
     }
     const data = (await response.json().catch(() => ({}))) as { error?: string };
     const error = typeof data.error === 'string' ? data.error : '';

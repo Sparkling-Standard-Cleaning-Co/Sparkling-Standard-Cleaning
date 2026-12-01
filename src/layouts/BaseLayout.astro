@@ -7,6 +7,7 @@ import MobileActionBar from '../components/MobileActionBar.astro';
 import ConsentBanner from '../components/ConsentBanner.astro';
 import PromoPopup from '../components/PromoPopup.astro';
 import SiteAnalytics from '../components/SiteAnalytics.astro';
+import DemoBanner from '../components/DemoBanner.astro';
 
 interface Props {
   title: string;
@@ -35,6 +36,7 @@ const {
     <BaseHead title={title} description={description} noindex={noindex} schema={schema} />
   </head>
   <body>
+    <DemoBanner />
     <a class="skip-link" href="#main">Skip to content</a>
     <Header />
     <main id="main" class:list={['site-main', { 'site-main--estimator': !showMobileActionBar }]}>

@@ -69,6 +69,7 @@ export function track<K extends AnalyticsEventName>(
   payload?: EventPayloads[K],
 ): void {
   if (typeof window === 'undefined') return;
+  if (document.cookie.includes('ss_demo_hint=1')) return;
   const w = window as ConsentWindow;
   const consent = w.pccConsent;
   if (!consent || !consent.granted()) return;

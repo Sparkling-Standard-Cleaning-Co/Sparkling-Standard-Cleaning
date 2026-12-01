@@ -5,6 +5,7 @@ import { hasPropertyInput, normalizePropertyInput, type NormalizedProperty } fro
 import { defaultActiveBranch } from './branches.ts';
 import { resolveServiceBranchStrict } from '../branches/registry.ts';
 import { buildLeadNotification } from '../forms/lead-notification.ts';
+import { claimPrimaryContact } from '../customers/identity.ts';
 import { suspectTestReasons } from './lead-classification.ts';
 
 function now(): string {
@@ -556,14 +557,20 @@ async function upsertContact(db: D1Database, customerId: string, kind: 'email' |
     .bind(kind, normalized)
     .first<{ customer_id: string }>();
   if (existing && existing.customer_id !== customerId) throw new AdminAuthError(409, 'contact_in_use');
+  const contactId = `ct_${crypto.randomUUID()}`;
   await db
     .prepare(
       `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
-       VALUES (?, ?, ?, ?, ?, 1)
+       VALUES (?, ?, ?, ?, ?, 0)
        ON CONFLICT DO UPDATE SET value = excluded.value`,
     )
-    .bind(`ct_${crypto.randomUUID()}`, customerId, kind, value, normalized)
+    .bind(contactId, customerId, kind, value, normalized)
     .run();
+  const stored = await db
+    .prepare('SELECT id FROM customer_contacts WHERE customer_id = ? AND kind = ? AND normalized_value = ? LIMIT 1')
+    .bind(customerId, kind, normalized)
+    .first<{ id: string }>();
+  if (stored?.id) await claimPrimaryContact(db, customerId, kind, stored.id);
 }
 
 export async function updateCustomer(

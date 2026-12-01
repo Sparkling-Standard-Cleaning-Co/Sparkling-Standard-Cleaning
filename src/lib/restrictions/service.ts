@@ -70,27 +70,27 @@ export async function findBlockingRestriction(
   const nowIso = now.toISOString();
   const branchId = String(input.branchId ?? '').trim();
   for (const identifier of restrictionIdentifiers(input)) {
-    const override = await db
-      .prepare(
-        `SELECT id FROM booking_restriction_overrides
-         WHERE identifier_type = ? AND identifier_normalized = ?
-           AND expires_at > ? AND revoked_at IS NULL
-         ORDER BY created_at DESC LIMIT 1`,
-      )
-      .bind(identifier.type, identifier.normalized, nowIso)
-      .first<{ id: string }>();
-    if (override?.id) continue;
-    const row = await db
+    const rows = await db
       .prepare(
         `SELECT id, restriction_type FROM booking_restrictions
          WHERE identifier_type = ? AND identifier_normalized = ? AND status = 'active'
            AND (expires_at IS NULL OR expires_at > ?)
            AND (branch_id IS NULL OR branch_id = ?)
-         ORDER BY created_at DESC LIMIT 1`,
+         ORDER BY CASE WHEN branch_id IS NULL THEN 1 ELSE 0 END, created_at DESC
+         LIMIT 10`,
       )
       .bind(identifier.type, identifier.normalized, nowIso, branchId)
-      .first<{ id: string; restriction_type: RestrictionType }>();
-    if (row?.id) {
+      .all<{ id: string; restriction_type: RestrictionType }>();
+    for (const row of rows.results ?? []) {
+      const override = await db
+        .prepare(
+          `SELECT id FROM booking_restriction_overrides
+           WHERE restriction_id = ? AND expires_at > ? AND revoked_at IS NULL
+           ORDER BY created_at DESC LIMIT 1`,
+        )
+        .bind(row.id, nowIso)
+        .first<{ id: string }>();
+      if (override?.id) continue;
       return {
         id: String(row.id),
         identifierType: identifier.type,
@@ -106,9 +106,14 @@ export async function recordRestrictionAttempt(
   db: D1Database | null | undefined,
   restriction: BlockingRestriction,
   input: { source: string; reference?: string },
+  now = new Date(),
 ): Promise<void> {
   if (!db) return;
   try {
+    const nowIso = now.toISOString();
+    const identifierHash = await paymentHash(
+      `${restriction.identifierType}:${restriction.identifierNormalized}`,
+    );
     await db
       .prepare(
         `INSERT INTO booking_restriction_attempts
@@ -119,13 +124,42 @@ export async function recordRestrictionAttempt(
         `resattempt_${crypto.randomUUID()}`,
         restriction.id,
         restriction.identifierType,
-        await paymentHash(`${restriction.identifierType}:${restriction.identifierNormalized}`),
+        identifierHash,
         input.source.slice(0, 80),
         String(input.reference ?? '').slice(0, 160),
       )
       .run();
+    if (restriction.restrictionType === 'manual_approval') {
+      const day = nowIso.slice(0, 10);
+      await db
+        .prepare(
+          `INSERT INTO booking_review_requests
+           (id, restriction_id, dedupe_key, identifier_type, identifier_hash, source, reference,
+            attempts, status, first_seen_at, last_seen_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 1, 'open', ?, ?, ?)
+           ON CONFLICT(dedupe_key) DO UPDATE SET
+             attempts = attempts + 1,
+             source = excluded.source,
+             reference = excluded.reference,
+             last_seen_at = excluded.last_seen_at,
+             updated_at = excluded.updated_at`,
+        )
+        .bind(
+          `review_${crypto.randomUUID()}`,
+          restriction.id,
+          `${restriction.id}:${day}`,
+          restriction.identifierType,
+          identifierHash,
+          input.source.slice(0, 80),
+          String(input.reference ?? '').slice(0, 160),
+          nowIso,
+          nowIso,
+          nowIso,
+        )
+        .run();
+    }
   } catch {
-    // Attempt evidence is useful but must never turn a blocked submission into a success.
+    // Attempt/review evidence is useful but must never turn a blocked submission into a success.
   }
 }
 

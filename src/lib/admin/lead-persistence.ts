@@ -4,7 +4,7 @@ import { zonedTimeToUtc } from '../booking/time.ts';
 import { bookingConfig } from '../../config/booking.ts';
 import { isUsableLatLng } from '../travel/server-routing.ts';
 import { resolveServiceBranchStrict } from '../branches/registry.ts';
-import { findCustomerByContact, findCustomerProperty } from '../customers/identity.ts';
+import { claimPrimaryContact, findCustomerByContact, findCustomerProperty } from '../customers/identity.ts';
 
 function storedCoordinates(latValue: unknown, lngValue: unknown): { lat: number; lng: number } | null {
   if (typeof latValue !== 'string' && typeof latValue !== 'number') return null;
@@ -95,26 +95,36 @@ export async function persistLeadSubmission(
   }
 
   if (email) {
+    const contactId = `ct_${crypto.randomUUID()}`;
     await db
       .prepare(
         `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
-         VALUES (?, ?, 'email', ?, ?,
-           CASE WHEN EXISTS (SELECT 1 FROM customer_contacts WHERE customer_id = ? AND kind = 'email' AND is_primary = 1) THEN 0 ELSE 1 END)
+         VALUES (?, ?, 'email', ?, ?, 0)
          ON CONFLICT DO NOTHING`,
       )
-      .bind(`ct_${crypto.randomUUID()}`, customerId, email, email, customerId)
+      .bind(contactId, customerId, email, email)
       .run();
+    const stored = await db
+      .prepare("SELECT id FROM customer_contacts WHERE customer_id = ? AND kind = 'email' AND normalized_value = ? LIMIT 1")
+      .bind(customerId, email)
+      .first<{ id: string }>();
+    if (stored?.id) await claimPrimaryContact(db, customerId, 'email', stored.id);
   }
   if (phone) {
+    const contactId = `ct_${crypto.randomUUID()}`;
     await db
       .prepare(
         `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
-         VALUES (?, ?, 'phone', ?, ?,
-           CASE WHEN EXISTS (SELECT 1 FROM customer_contacts WHERE customer_id = ? AND kind = 'phone' AND is_primary = 1) THEN 0 ELSE 1 END)
+         VALUES (?, ?, 'phone', ?, ?, 0)
          ON CONFLICT DO NOTHING`,
       )
-      .bind(`ct_${crypto.randomUUID()}`, customerId, fields.phone ?? '', phone, customerId)
+      .bind(contactId, customerId, fields.phone ?? '', phone)
       .run();
+    const stored = await db
+      .prepare("SELECT id FROM customer_contacts WHERE customer_id = ? AND kind = 'phone' AND normalized_value = ? LIMIT 1")
+      .bind(customerId, phone)
+      .first<{ id: string }>();
+    if (stored?.id) await claimPrimaryContact(db, customerId, 'phone', stored.id);
   }
 
   let propertyId: string | null = null;

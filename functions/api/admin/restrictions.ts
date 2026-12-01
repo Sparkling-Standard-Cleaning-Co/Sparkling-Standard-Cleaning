@@ -48,8 +48,7 @@ export async function onRequestGet(context: { request: Request; env: AdminDbEnv 
         `SELECT r.*, c.first_name, c.last_name, c.company_name,
                 (SELECT COUNT(*) FROM booking_restriction_attempts a WHERE a.restriction_id = r.id) AS attempt_count,
                 (SELECT COUNT(*) FROM booking_restriction_overrides o
-                  WHERE o.identifier_type = r.identifier_type
-                    AND o.identifier_normalized = r.identifier_normalized
+                  WHERE o.restriction_id = r.id
                     AND o.expires_at > ? AND o.revoked_at IS NULL) AS active_overrides
          FROM booking_restrictions r
          LEFT JOIN customers c ON c.id = r.customer_id
@@ -78,7 +77,24 @@ export async function onRequestGet(context: { request: Request; env: AdminDbEnv 
       )
       .bind(text(url.searchParams.get('restrictionId'), 120), text(url.searchParams.get('restrictionId'), 120))
       .all<Record<string, unknown>>();
-    return json({ ok: true, restrictions: rows.results ?? [], attempts: attempts.results ?? [] });
+    const reviews = await db
+      .prepare(
+        `SELECT br.*, r.identifier_type AS restriction_identifier_type,
+                r.identifier_display, r.restriction_type, r.branch_id
+         FROM booking_review_requests br
+         LEFT JOIN booking_restrictions r ON r.id = br.restriction_id
+         WHERE (? = '' OR r.branch_id IS NULL OR r.branch_id = ?)
+         ORDER BY CASE br.status WHEN 'open' THEN 0 WHEN 'reviewing' THEN 1 ELSE 2 END,
+                  br.last_seen_at DESC LIMIT 100`,
+      )
+      .bind(branch, branch)
+      .all<Record<string, unknown>>();
+    return json({
+      ok: true,
+      restrictions: rows.results ?? [],
+      attempts: attempts.results ?? [],
+      reviews: reviews.results ?? [],
+    });
   } catch (error) {
     return json(
       { ok: false, error: error instanceof AdminAuthError ? error.code : 'restrictions_failed' },
@@ -238,6 +254,33 @@ export async function onRequestPost(context: { request: Request; env: AdminDbEnv
         entityType: 'booking_restriction',
         entityId: id,
         detail: restrictionType,
+      });
+      return json({ ok: true });
+    }
+
+    if (action === 'review_update') {
+      const reviewId = text(body.reviewId, 120);
+      const reviewStatus = text(body.reviewStatus, 20);
+      if (!reviewId || !['open', 'reviewing', 'resolved', 'dismissed'].includes(reviewStatus)) {
+        return json({ ok: false, error: 'review_status_invalid' }, 400);
+      }
+      const review = await db
+        .prepare('SELECT restriction_id FROM booking_review_requests WHERE id = ? LIMIT 1')
+        .bind(reviewId)
+        .first<{ restriction_id: string | null }>();
+      if (!review || String(review.restriction_id ?? '') !== id) {
+        return json({ ok: false, error: 'review_not_found' }, 404);
+      }
+      await db
+        .prepare('UPDATE booking_review_requests SET status = ?, updated_at = ? WHERE id = ?')
+        .bind(reviewStatus, now, reviewId)
+        .run();
+      await audit(db, {
+        actorUserId: actor.id,
+        action: 'booking_restriction.review_updated',
+        entityType: 'booking_review_request',
+        entityId: reviewId,
+        detail: reviewStatus,
       });
       return json({ ok: true });
     }

@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { D1Database, D1PreparedStatement, D1Result } from '../src/lib/admin/d1.ts';
 import { createOpsSession, enrollOwner, readOpsActor } from '../src/lib/admin/operations.ts';
 import { onRequestGet, onRequestPost } from '../functions/api/admin/restrictions.ts';
+import { findBlockingRestriction, recordRestrictionAttempt } from '../src/lib/restrictions/service.ts';
 
 class SqlStatement implements D1PreparedStatement {
   private values: unknown[] = [];
@@ -189,4 +190,56 @@ test('an address restriction is stored with the unit and rejects an empty identi
     .prepare('SELECT identifier_normalized FROM booking_restrictions WHERE id = ?')
     .get(String(((await created.json()) as { id?: string }).id ?? '')) as { identifier_normalized: string };
   assert.match(row.identifier_normalized, /6360 haupert ln\|1\|32577/);
+});
+test('manual-approval reviews are listed, deduplicated and resoluble with audit', async () => {
+  const database = db();
+  const session = await ownerSession(database);
+  const created = await onRequestPost({
+    request: post(session, {
+      action: 'create',
+      identifierType: 'email',
+      identifier: 'review@example.test',
+      restrictionType: 'manual_approval',
+      reason: 'Manual review required',
+      confirmed: true,
+    }),
+    env: { DB: database },
+  });
+  assert.equal(created.status, 200);
+  const restrictionId = String(((await created.json()) as { id?: string }).id ?? '');
+  const restriction = await findBlockingRestriction(database, { email: 'review@example.test' });
+  assert.ok(restriction);
+  await recordRestrictionAttempt(database, restriction, { source: 'lead', reference: 'SS-REVIEW-1' });
+  await recordRestrictionAttempt(database, restriction, { source: 'lead', reference: 'SS-REVIEW-2' });
+
+  const list = await onRequestGet({
+    request: new Request('https://example.test/api/admin/restrictions?status=active', {
+      headers: { Cookie: session.cookie },
+    }),
+    env: { DB: database },
+  });
+  const listed = (await list.json()) as { reviews?: Array<Record<string, unknown>> };
+  assert.equal(listed.reviews?.length, 1);
+  assert.equal(listed.reviews?.[0]?.attempts, 2);
+  assert.equal(listed.reviews?.[0]?.status, 'open');
+  const reviewId = String(listed.reviews?.[0]?.id ?? '');
+
+  const resolved = await onRequestPost({
+    request: post(session, {
+      action: 'review_update',
+      id: restrictionId,
+      reviewId,
+      reviewStatus: 'resolved',
+    }),
+    env: { DB: database },
+  });
+  assert.equal(resolved.status, 200);
+  const row = database.raw
+    .prepare('SELECT status FROM booking_review_requests WHERE id = ?')
+    .get(reviewId) as { status: string };
+  assert.equal(row.status, 'resolved');
+  const audit = database.raw
+    .prepare("SELECT action FROM admin_audit WHERE entity_id = ? AND action = 'booking_restriction.review_updated'")
+    .get(reviewId) as { action: string };
+  assert.equal(audit.action, 'booking_restriction.review_updated');
 });

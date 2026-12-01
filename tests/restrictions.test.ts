@@ -161,3 +161,47 @@ test('blocked attempts record no raw email or phone', async () => {
   assert.equal(row.reference, 'SS-TEST');
   assert.doesNotMatch(JSON.stringify(row), /8504268479/);
 });
+test('manual approval creates one deduplicated review per restriction per day', async () => {
+  const database = db();
+  const id = restrict(database, { type: 'email', normalized: 'manual-review@example.test', restriction: 'manual_approval' });
+  const match = await findBlockingRestriction(database, { email: 'manual-review@example.test' }, NOW);
+  assert.ok(match);
+  const morning = new Date('2026-12-02T08:00:00.000Z');
+  const evening = new Date('2026-12-02T18:00:00.000Z');
+  const nextDay = new Date('2026-12-03T08:00:00.000Z');
+  await recordRestrictionAttempt(database, match, { source: 'lead', reference: 'SS-1' }, morning);
+  await recordRestrictionAttempt(database, match, { source: 'checkout', reference: 'SS-2' }, evening);
+  let reviews = database.raw
+    .prepare('SELECT id, attempts, source, status FROM booking_review_requests WHERE restriction_id = ?')
+    .all(id) as Array<{ id: string; attempts: number; source: string; status: string }>;
+  assert.equal(reviews.length, 1);
+  assert.equal(reviews[0]?.attempts, 2);
+  assert.equal(reviews[0]?.source, 'checkout');
+  assert.equal(reviews[0]?.status, 'open');
+  await recordRestrictionAttempt(database, match, { source: 'lead', reference: 'SS-3' }, nextDay);
+  reviews = database.raw
+    .prepare('SELECT id, attempts FROM booking_review_requests WHERE restriction_id = ? ORDER BY first_seen_at')
+    .all(id) as Array<{ id: string; attempts: number }>;
+  assert.equal(reviews.length, 2);
+});
+
+test('an override bypasses only its own restriction, never another branch', async () => {
+  const database = db();
+  const globalId = restrict(database, { type: 'email', normalized: 'override-scope@example.test' });
+  const branchId = restrict(database, { type: 'email', normalized: 'override-scope@example.test', branch: 'branch_pensacola' });
+  database.raw
+    .prepare(
+      `INSERT INTO booking_restriction_overrides
+       (id, restriction_id, identifier_type, identifier_normalized, reason_internal, expires_at)
+       VALUES ('resoverride_scope', ?, 'email', 'override-scope@example.test', 'Owner test override', ?)`,
+    )
+    .run(branchId, FUTURE);
+  assert.equal(
+    (await findBlockingRestriction(database, { email: 'override-scope@example.test', branchId: 'branch_pensacola' }, NOW))?.id,
+    globalId,
+  );
+  assert.equal(
+    (await findBlockingRestriction(database, { email: 'override-scope@example.test', branchId: 'branch_tampa' }, NOW))?.id,
+    globalId,
+  );
+});

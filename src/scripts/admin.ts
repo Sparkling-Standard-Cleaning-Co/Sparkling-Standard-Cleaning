@@ -656,6 +656,8 @@ function showApp(nextActor: AdminActor): void {
   for (const element of document.querySelectorAll<HTMLElement>('[data-admin-invite-create], [data-admin-owner-section]')) {
     element.hidden = !can('admin.manage');
   }
+  const demoLaunch = document.querySelector<HTMLElement>('[data-admin-demo-launch]');
+  if (demoLaunch) demoLaunch.hidden = actor?.role !== 'owner';
   void loadView('overview');
 }
 
@@ -5413,7 +5415,11 @@ async function loadRestrictions(): Promise<void> {
   const target = document.querySelector<HTMLElement>('[data-admin-restrictions]');
   const attemptsTarget = document.querySelector<HTMLElement>('[data-admin-restriction-attempts]');
   if (target) target.innerHTML = '<p class="admin-muted">Loading restrictions.</p>';
-  const data = await api<{ restrictions?: Array<Record<string, unknown>>; attempts?: Array<Record<string, unknown>> }>(
+  const data = await api<{
+    restrictions?: Array<Record<string, unknown>>;
+    attempts?: Array<Record<string, unknown>>;
+    reviews?: Array<Record<string, unknown>>;
+  }>(
     `/api/admin/restrictions?status=${encodeURIComponent(status)}`,
   );
   const rows = data.restrictions ?? [];
@@ -5427,6 +5433,17 @@ async function loadRestrictions(): Promise<void> {
         return `<tr><td><strong>${esc(titleCase(String(row.identifier_type ?? '')))}</strong><br /><span class="admin-muted">${esc(String(row.identifier_display ?? row.identifier_normalized ?? ''))}${customer ? ` - ${esc(customer)}` : ''}</span></td><td>${esc(titleCase(String(row.restriction_type ?? '').replaceAll('_', ' ')))}</td><td>${esc(titleCase(String(row.status ?? '')))}</td><td>${esc(row.expires_at ? dateTime(String(row.expires_at)) : 'No expiration')}</td><td>${esc(String(row.attempt_count ?? 0))}</td><td>${esc(dateTime(String(row.created_at ?? '')))}</td><td><div class="admin-actions">${active && can('customer.write') ? `<button class="btn btn--ghost btn--small" type="button" data-restriction-action="release" data-id="${esc(row.id)}">Release</button><button class="btn btn--ghost btn--small" type="button" data-restriction-action="override" data-id="${esc(row.id)}">Override</button>` : ''}${active && Number(row.active_overrides ?? 0) > 0 ? `<span class="admin-muted">${esc(String(row.active_overrides))} active override(s)</span>` : ''}</div></td></tr>`;
       }).join('')}</tbody></table></div>`
       : '<p class="admin-muted">No restrictions match this view.</p>';
+  }
+  const reviewsTarget = document.querySelector<HTMLElement>('[data-admin-restriction-reviews]');
+  if (reviewsTarget) {
+    const reviews = data.reviews ?? [];
+    reviewsTarget.innerHTML = reviews.length
+      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Restriction</th><th>Status</th><th>Attempts</th><th>Source</th><th>Reference</th><th>Last seen</th><th>Actions</th></tr></thead><tbody>${reviews.map((review) => {
+        const open = ['open', 'reviewing'].includes(String(review.status ?? ''));
+        const restrictionId = String(review.restriction_id ?? '');
+        return `<tr><td>${esc(titleCase(String(review.restriction_identifier_type ?? '')))}: ${esc(String(review.identifier_display ?? ''))}<br /><span class="admin-muted">${esc(titleCase(String(review.restriction_type ?? '').replaceAll('_', ' ')))}</span></td><td>${esc(titleCase(String(review.status ?? '')))}</td><td>${esc(String(review.attempts ?? 0))}</td><td>${esc(String(review.source ?? ''))}</td><td>${esc(String(review.reference ?? '') || '-')}</td><td>${esc(dateTime(String(review.last_seen_at ?? '')))}</td><td><div class="admin-actions">${open && can('customer.write') ? `<button class="btn btn--ghost btn--small" type="button" data-restriction-review-action="reviewing" data-id="${esc(restrictionId)}" data-review-id="${esc(review.id)}">Acknowledge</button><button class="btn btn--ghost btn--small" type="button" data-restriction-review-action="resolved" data-id="${esc(restrictionId)}" data-review-id="${esc(review.id)}">Resolve</button><button class="btn btn--ghost btn--small" type="button" data-restriction-review-action="dismissed" data-id="${esc(restrictionId)}" data-review-id="${esc(review.id)}">Dismiss</button>` : ''}</div></td></tr>`;
+      }).join('')}</tbody></table></div>`
+      : '<p class="admin-muted">No manual-approval reviews are waiting.</p>';
   }
   if (attemptsTarget) {
     const attempts = data.attempts ?? [];
@@ -5467,6 +5484,21 @@ document.querySelector<HTMLFormElement>('[data-form="restriction-create"]')?.add
       setSuccess('Restriction created. Future online submissions will be stopped server-side; existing obligations are unchanged.');
       return loadRestrictions();
     })
+    .catch((error) => setAppError(friendly(error)));
+});
+
+document.querySelector<HTMLElement>('[data-admin-restriction-reviews]')?.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-restriction-review-action]');
+  if (!button) return;
+  const id = button.dataset.id ?? '';
+  const reviewId = button.dataset.reviewId ?? '';
+  const reviewStatus = button.dataset.restrictionReviewAction ?? '';
+  if (!id || !reviewId || !reviewStatus) return;
+  void api('/api/admin/restrictions', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'review_update', id, reviewId, reviewStatus }),
+  })
+    .then(() => loadRestrictions())
     .catch((error) => setAppError(friendly(error)));
 });
 
@@ -8861,6 +8893,14 @@ for (const button of navButtons) button.addEventListener('click', () => {
   void loadView(button.dataset.adminNav ?? 'overview');
 });
 
+document.querySelector<HTMLElement>('[data-admin-demo-launch]')?.addEventListener('click', () => {
+  void api<{ url?: string }>('/api/admin/demo', { method: 'POST', body: '{}' })
+    .then((result) => {
+      if (!result.url) throw new Error('demo_session_failed');
+      window.open(result.url, '_blank', 'noopener');
+    })
+    .catch((error) => setAppError(friendly(error)));
+});
 menuToggle?.addEventListener('click', () => setMobileMenu(!mobileMenuOpen));
 mobileBackdrop?.addEventListener('click', () => setMobileMenu(false));
 bell?.addEventListener('click', () => toggleNotificationPanel());

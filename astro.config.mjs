@@ -33,6 +33,7 @@ export default defineConfig({
         !page.includes('/admin') &&
         !page.includes('/employee') &&
         !page.includes('/document-sign') &&
+        !page.includes('/demo') &&
         !page.includes('/portal') &&
         !page.includes('/gift-certificates/success') &&
         !page.includes('/gift-certificates/redeem') &&

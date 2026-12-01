@@ -139,6 +139,31 @@ test('a gift purchaser with an exact customer email links to that customer once'
   );
 });
 
+test('a shared customer email never links a financial party to an arbitrary account', async () => {
+  const db = migratedDb();
+  customer(db, 'shared@example.test');
+  customer(db, 'shared@example.test');
+  const projected = await projectGiftSale(db, {
+    code: 'SSGC-TEST-0003',
+    sessionId: 'cs_gift_shared',
+    amountCents: 5000,
+    valueCents: 5000,
+    purchaserName: 'Shared Household',
+    purchaserEmail: 'shared@example.test',
+    recipientName: 'Recipient',
+    deliveryMethod: 'print',
+    eventId: 'evt_gift_shared',
+    paidAt,
+  });
+  const payment = db.raw
+    .prepare('SELECT customer_id, payer_party_id FROM payments WHERE id = ?')
+    .get(projected.paymentId) as Record<string, unknown>;
+  assert.equal(payment.customer_id, FINANCIAL_SYSTEM_CUSTOMER_ID);
+  const party = db.raw
+    .prepare("SELECT customer_id FROM financial_parties WHERE kind = 'gift_purchaser'")
+    .get() as { customer_id: string | null };
+  assert.equal(party.customer_id, null);
+});
 test('an estimate payment is projected with its booking and duplicate retry is safe', async () => {
   const db = migratedDb();
   db.raw

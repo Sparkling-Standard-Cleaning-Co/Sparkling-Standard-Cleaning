@@ -107,16 +107,19 @@ function siteUrl(env: PortalEnv): string {
 }
 
 async function portalCustomer(db: D1Database, email: string): Promise<{ id: string; name: string } | null> {
-  const row = await db
+  const rows = await db
     .prepare(
-      `SELECT c.id, c.first_name, c.last_name FROM customers c
+      `SELECT DISTINCT c.id, c.first_name, c.last_name FROM customers c
        JOIN customer_contacts cc ON cc.customer_id = c.id AND cc.kind = 'email'
        WHERE c.status = 'active' AND c.source <> 'financial_system'
          AND (cc.normalized_value = ? OR LOWER(cc.value) = ?)
-       ORDER BY cc.is_primary DESC, c.created_at ASC LIMIT 1`,
+       LIMIT 2`,
     )
     .bind(email, email)
-    .first<{ id: string; first_name: string; last_name: string }>();
+    .all<{ id: string; first_name: string; last_name: string }>();
+  const matches = rows.results ?? [];
+  if (matches.length !== 1) return null;
+  const row = matches[0];
   if (!row) return null;
   return { id: row.id, name: [row.first_name, row.last_name].filter(Boolean).join(' ') || 'Customer' };
 }

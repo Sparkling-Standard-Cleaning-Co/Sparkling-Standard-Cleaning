@@ -1325,8 +1325,10 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
         if (!started.ok) handlePaymentFailure(started);
         return;
       }
-      const event = facilityEngine === 'church' ? 'church_request_submit' : 'commercial_quote_submit';
-      recordConversion(event, { ...(fields.facility_type ? { facility_type: fields.facility_type } : {}) });
+      if (!outcome.demo) {
+        const event = facilityEngine === 'church' ? 'church_request_submit' : 'commercial_quote_submit';
+        recordConversion(event, { ...(fields.facility_type ? { facility_type: fields.facility_type } : {}) });
+      }
       if (result && resultTitle && resultNote) {
         result.hidden = false;
         resultTitle.textContent = facilityEngine === 'church' ? 'Church request received' : 'Facility request received';

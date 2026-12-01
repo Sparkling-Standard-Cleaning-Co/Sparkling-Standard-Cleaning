@@ -37,7 +37,7 @@ import {
 import { writeLedgerJson } from '../payments/ledger.ts';
 import { syncRecurringPlan, occurrenceDate } from '../admin/recurring-schedule.ts';
 import { isUsableLatLng } from '../travel/server-routing.ts';
-import { findCustomerByContact, findCustomerProperty } from '../customers/identity.ts';
+import { claimPrimaryContact, findCustomerByContact, findCustomerProperty } from '../customers/identity.ts';
 
 function storedCoordinates(latValue: unknown, lngValue: unknown): { lat: number; lng: number } | null {
   if (typeof latValue !== 'string' && typeof latValue !== 'number') return null;
@@ -187,23 +187,31 @@ async function ensureCustomerAndProperty(
     await db
       .prepare(
         `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
-         VALUES (?, ?, 'email', ?, ?,
-           CASE WHEN EXISTS (SELECT 1 FROM customer_contacts WHERE customer_id = ? AND kind = 'email' AND is_primary = 1) THEN 0 ELSE 1 END)
+         VALUES (?, ?, 'email', ?, ?, 0)
          ON CONFLICT DO NOTHING`,
       )
-      .bind(`ct_${crypto.randomUUID()}`, customerId, email, email, customerId)
+      .bind(`ct_${crypto.randomUUID()}`, customerId, email, email)
       .run();
+    const stored = await db
+      .prepare("SELECT id FROM customer_contacts WHERE customer_id = ? AND kind = 'email' AND normalized_value = ? LIMIT 1")
+      .bind(customerId, email)
+      .first<{ id: string }>();
+    if (stored?.id) await claimPrimaryContact(db, customerId, 'email', stored.id);
   }
   if (phone) {
     await db
       .prepare(
         `INSERT INTO customer_contacts (id, customer_id, kind, value, normalized_value, is_primary)
-         VALUES (?, ?, 'phone', ?, ?,
-           CASE WHEN EXISTS (SELECT 1 FROM customer_contacts WHERE customer_id = ? AND kind = 'phone' AND is_primary = 1) THEN 0 ELSE 1 END)
+         VALUES (?, ?, 'phone', ?, ?, 0)
          ON CONFLICT DO NOTHING`,
       )
-      .bind(`ct_${crypto.randomUUID()}`, customerId, phone, phone.replace(/\D/g, '').slice(-10), customerId)
+      .bind(`ct_${crypto.randomUUID()}`, customerId, phone, phone.replace(/\D/g, '').slice(-10))
       .run();
+    const stored = await db
+      .prepare("SELECT id FROM customer_contacts WHERE customer_id = ? AND kind = 'phone' AND normalized_value = ? LIMIT 1")
+      .bind(customerId, phone.replace(/\D/g, '').slice(-10))
+      .first<{ id: string }>();
+    if (stored?.id) await claimPrimaryContact(db, customerId, 'phone', stored.id);
   }
 
   const line1 = text(fields.service_address, 300) || text(holdLocation, 300);

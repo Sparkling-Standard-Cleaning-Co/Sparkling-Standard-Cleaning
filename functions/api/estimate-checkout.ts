@@ -64,6 +64,7 @@ import { recurringSchedulingEnabled } from '../../src/lib/booking/recurring-gate
 import { legalTerms } from '../../src/config/legal.ts';
 import { customerEmailProblem, normalizeCustomerEmail } from '../../src/lib/forms/contact-email.ts';
 import { findBlockingRestriction, recordRestrictionAttempt } from '../../src/lib/restrictions/service.ts';
+import { readDemoSession } from '../../src/lib/demo/session.ts';
 import { calculateServiceTax, type ServiceTaxResult } from '../../src/lib/tax/engine.ts';
 import type { ReceiptData, ReceiptLine } from '../../src/lib/payments/receipt.ts';
 import {
@@ -1373,6 +1374,14 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     fields = sanitizeFields(payload.fields);
   }
   if (Object.keys(fields).length === 0) return json({ ok: false, error: 'invalid_request' }, 400);
+  const demo = await readDemoSession(env.DB ?? null, request).catch(() => null);
+  if (demo) {
+    return json({
+      ok: true,
+      demo: true,
+      url: '/demo/signing/',
+    });
+  }
   if (fields.terms_accepted !== 'yes' || fields.terms_version !== legalTerms.termsVersion) {
     return json({ ok: false, error: 'terms_required' }, 400);
   }

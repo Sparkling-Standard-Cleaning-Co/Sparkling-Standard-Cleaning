@@ -51,6 +51,7 @@ import {
 } from '../../src/lib/admin/communications.ts';
 import { EMAIL_ROUTING } from '../../src/config/email-routing.ts';
 import { findBlockingRestriction, recordRestrictionAttempt } from '../../src/lib/restrictions/service.ts';
+import { readDemoSession } from '../../src/lib/demo/session.ts';
 import { schedulingConfig } from '../../src/config/scheduling.ts';
 import { legalTerms } from '../../src/config/legal.ts';
 import {
@@ -390,6 +391,21 @@ export async function onRequestPost(context: {
     return json({ ok: false, error: 'rate_limited', retryAfterSeconds: emailStatus.retryAfterSeconds }, 429);
   }
   await consumePublicRateLimit(env.DB, 'lead-email', clean.email, PUBLIC_RATE_LIMITS.leadEmail);
+
+  const demo = await readDemoSession(env.DB ?? null, request).catch(() => null);
+  if (demo) {
+    return json({
+      ok: true,
+      demo: true,
+      verification: {
+        status: 'preliminary',
+        travel_verified: false,
+        travel_method: 'demonstration',
+        config_match: 'demonstration',
+      },
+      photoCount: 0,
+    });
+  }
 
   // Owner requirement: a cleaning request or reservation must carry a
   // server-verified acceptance of the current terms and applicable policies.

@@ -62,6 +62,14 @@ const NOINDEX_PAGES = new Set([
   '/employee/install/',
   '/document-sign/index.html',
   '/document-sign/',
+  '/demo/index.html',
+  '/demo/',
+  '/demo/signing/index.html',
+  '/demo/signing/',
+  '/demo/payment/index.html',
+  '/demo/payment/',
+  '/demo/complete/index.html',
+  '/demo/complete/',
   '/portal/index.html',
   '/portal/',
   '/gift-certificates/redeem/index.html',
@@ -99,9 +107,9 @@ for (const file of htmlFiles) {
     if (!robots || !isEffectivelyNoindex(robots)) problems.push(`${page}: admin must be noindex`);
     continue;
   }
-  if (page.startsWith('/document-sign')) {
+  if (page.startsWith('/document-sign') || page.startsWith('/demo')) {
     const robots = html.match(/<meta name="robots" content="([^"]*)"/)?.[1];
-    if (!robots || !isEffectivelyNoindex(robots)) problems.push(`${page}: document signing must be noindex`);
+    if (!robots || !isEffectivelyNoindex(robots)) problems.push(`${page}: demonstration/signing page must be noindex`);
     continue;
   }
 
@@ -163,7 +171,7 @@ if (!fs.existsSync(sitemapIndex)) {
 } else {
   for (const file of walk(DIST).filter((f) => /^sitemap-\d+\.xml$/.test(path.basename(f)))) {
     const xml = fs.readFileSync(file, 'utf8');
-    for (const marker of ['/404', '/thank-you/', '/estimate/payment-success/', '/estimate/payment-canceled/', '/estimate/payment-resume/', '/invoice-payment/', '/payment-authorization/', '/admin/', '/document-sign/', '/portal/']) {
+    for (const marker of ['/404', '/thank-you/', '/estimate/payment-success/', '/estimate/payment-canceled/', '/estimate/payment-resume/', '/invoice-payment/', '/payment-authorization/', '/admin/', '/document-sign/', '/portal/', '/demo/']) {
       if (xml.includes(marker)) problems.push(`${path.basename(file)} contains ${marker} (should be excluded)`);
     }
     for (const match of xml.matchAll(/<loc>([^<]+)<\/loc>/g)) {

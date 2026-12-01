@@ -103,6 +103,28 @@ test('portal access never discloses whether an email is on file', async () => {
   }
 });
 
+test('a shared email never chooses an arbitrary portal account', async () => {
+  const db = migratedDb();
+  seedCustomer(db, 'cust_shared_a', 'shared@example.test', 'Alice');
+  seedCustomer(db, 'cust_shared_b', 'shared@example.test', 'Bob');
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ id: 'email_shared_portal' }), { status: 200 });
+  }) as typeof fetch;
+  try {
+    assert.deepEqual(
+      await requestPortalAccess(db, { RESEND_API_KEY: 're_test' }, { email: 'shared@example.test' }),
+      { ok: true },
+    );
+    assert.equal(calls, 0);
+    const tokens = db.raw.prepare('SELECT COUNT(*) AS count FROM customer_portal_tokens').get() as { count: number };
+    assert.equal(tokens.count, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 test('a secure link is single use, hashed at rest and creates a customer-scoped session', async () => {
   const db = migratedDb();
   seedCustomer(db, 'cust_portal', 'client@example.test', 'Jordan');

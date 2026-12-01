@@ -33,13 +33,14 @@ function now(): string {
 
 async function customerForEmail(db: D1Database, email: string): Promise<string | null> {
   if (!email) return null;
-  const row = await db
+  const rows = await db
     .prepare(
-      "SELECT customer_id FROM customer_contacts WHERE kind = 'email' AND normalized_value = ? LIMIT 1",
+      "SELECT DISTINCT customer_id FROM customer_contacts WHERE kind = 'email' AND normalized_value = ? LIMIT 2",
     )
     .bind(email)
-    .first<{ customer_id: string }>();
-  return row?.customer_id ?? null;
+    .all<{ customer_id: string }>();
+  const matches = rows.results ?? [];
+  return matches.length === 1 ? String(matches[0]?.customer_id ?? '') || null : null;
 }
 
 export async function ensureFinancialParty(

@@ -13,6 +13,7 @@ import { bookingStore, createBookingHold, type BookingStorageEnv } from '../../s
 import { resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
 import { findBlockingRestriction, recordRestrictionAttempt } from '../../src/lib/restrictions/service.ts';
+import { readDemoSession } from '../../src/lib/demo/session.ts';
 import {
   PUBLIC_RATE_LIMITS,
   checkPublicRateLimit,
@@ -53,8 +54,6 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
   }
   await consumePublicRateLimit(env.DB, 'booking-hold', ip, PUBLIC_RATE_LIMITS.holdIp);
   if (!bookingConfig.enabled) return json({ ok: false, error: 'booking_not_enabled' }, 403);
-  const bucket = bookingStore(env);
-  if (!bucket) return json({ ok: false, error: 'booking_store_not_configured' }, 503);
   let payload: Record<string, unknown>;
   try {
     payload = (await request.json()) as Record<string, unknown>;
@@ -88,6 +87,24 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
   ) {
     return json({ ok: false, error: 'invalid_request' }, 400);
   }
+
+  const demo = await readDemoSession(env.DB ?? null, request).catch(() => null);
+  if (demo) {
+    return json({
+      ok: true,
+      demo: true,
+      holdId: `demo_hold_${crypto.randomUUID()}`,
+      expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+      start,
+      end,
+      status: 'held',
+      staffingPending: false,
+      requiredCrewSize: 1,
+      notice: 'Demonstration hold only. No capacity was reserved.',
+    });
+  }
+  const bucket = bookingStore(env);
+  if (!bucket) return json({ ok: false, error: 'booking_store_not_configured' }, 503);
 
   const requestedStart = new Date(start).toISOString();
   const requestedEnd = new Date(end).toISOString();
