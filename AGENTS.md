@@ -96,7 +96,24 @@ Passing tests is a requirement, not proof of quality. UI changes need visual bro
   and a live browser selection of Dec 1 at 7:00 AM without submitting a booking. CI `46331373439`
   and `46331370239` green. No checkout/payment/pricing/gift/agreement/schema changes. Evidence:
   `docs/verification/2026-11-29-BOOKING-AVAILABILITY-INCIDENT.md`.
-- **Release (2026-12-01 shared identity, review queue and owner demonstration mode):** application
+- **Release (2026-12-01 performance correction and demonstration fail-safe):** application code
+  **`78b1309`** is live on `main` and `production-safe`. Demonstration verification now fails closed:
+  an expired, revoked, unavailable or deactivated-owner session cannot fall through to a real
+  booking/payment/signing path. One-time token exchange is atomic; exit leaves a short-lived hint
+  that blocks in-flight tabs; session creation/exchange/expiry/revocation are audited. Performance
+  methodology now generates monthly jobs × 12 × years (600, 1,800, 3,600, 21,600 and 90,000
+  appointments) with multi-customer/property/crew/lead/request/invoice/payment/document/
+  communication/timekeeping relationships. Actual month/day endpoint concurrency passed 50/50 and
+  100/100 with D1, holds, crews, rate limits, slow providers and interruption assertions. A missing
+  `appointments(booking_request_id)` index was found and fixed by migration 75: the requests view
+  improved from 39,174.80 ms to 15.20 ms at 90,000 appointments in the isolated benchmark. Owner
+  primary-contact selection/correction is available in the customer file. The approved synthetic
+  lead/request were classified as test and the pending request was closed without notification;
+  executed documents were preserved. Evidence:
+  `docs/operations/PERFORMANCE-COMPLETION-MATRIX.md`,
+  `docs/operations/GMAIL-NATIVE-RECRUITMENT-ASSESSMENT.md`,
+  `docs/operations/MONITORING-REDUNDANCY-ASSESSMENT.md`,
+  `docs/operations/COMMUNICATIONS-COMPLETENESS-AUDIT.md`.- **Release (2026-12-01 shared identity, review queue and owner demonstration mode):** application
   code **`24d6d5e`** is live on `main` and `production-safe` in Cloudflare Pages production
   deployment **`5e715b41-ea48-4337-93b1-9c14c5414047`**. Shared email/telephone identity is now
   conservative: exact unique contact combinations may reuse an account, while shared contacts,

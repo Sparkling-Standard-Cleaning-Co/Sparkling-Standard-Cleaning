@@ -7,6 +7,16 @@ owner-reported setting into a code-verified fact. Historical records stay histor
 Last reviewed: **2026-11-30** (residential booking availability P0, two-crew planning capacity and
 reliability follow-up).
 
+**2026-12-01 performance correction and demonstration fail-safe - deployed:** application code
+**`78b1309`** is live on `main` and `production-safe`. Demonstration authorization now fails closed
+on expiry, revocation, D1 unavailability or owner deactivation; one-time exchange is atomic and exit
+blocks in-flight tabs. Corrected synthetic workloads use monthly jobs × 12 × years and cover
+600–90,000 appointments with realistic relationships. Actual month/day endpoint probes passed 50/50
+and 100/100; migration 75 fixed the missing appointment booking-request index, reducing the 90,000-
+appointment requests view from 39,174.80 ms to 15.20 ms in-process. Owner primary-contact selection
+and correction are available. The approved synthetic lead/request were classified as test and the
+pending request was closed without notification; executed documents were preserved. Evidence:
+`docs/operations/PERFORMANCE-COMPLETION-MATRIX.md` and related operations assessments.
 **2026-12-01 shared identity, review queue and owner demonstration - deployed:** application code
 **`24d6d5e`** is live on `main` and `production-safe` in Cloudflare Pages production deployment
 **`5e715b41-ea48-4337-93b1-9c14c5414047`**. Shared email/telephone matches are ambiguous unless a
