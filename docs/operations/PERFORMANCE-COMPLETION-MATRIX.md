@@ -105,4 +105,4 @@ be applied from the owner's current contracts; they are not asserted here.
 - Multi-hour endurance and randomized full-wizard runs.
 - Full provider fault matrix and monitoring redundancy review.
 - Month cold-latency work (provider latency, distributed cache evaluation).
-- Gmail-native recruitment assessment and owner reconciliation approvals.
+- Gmail-native recruitment assessment and primary-contact owner selections.

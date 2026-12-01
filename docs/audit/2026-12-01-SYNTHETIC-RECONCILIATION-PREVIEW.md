@@ -1,7 +1,6 @@
 # Synthetic record and primary-contact reconciliation preview - 2026-12-01
 
-**Read-only preview. No record below has been changed, deleted, merged, archived or re-signed.**
-This is a proposal for owner approval.
+**Status: owner-approved exact classification applied 2026-12-01.** The lead and booking request listed below were marked test and the pending request was closed without notification. No executed document, payment, customer or other record was deleted or rewritten. The preview remains as evidence of the pre-change state.
 
 ## Confirmed synthetic owner-test identity
 
