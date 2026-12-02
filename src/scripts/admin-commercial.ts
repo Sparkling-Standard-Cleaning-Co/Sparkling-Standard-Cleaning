@@ -515,7 +515,7 @@ function renderCommercialPacketTools(): void {
         <option value="private_vendor_documents">Private vendor documents</option>
         <option value="marketing">Other marketing packet</option>
       </select></label>
-      <label>Recipient email <input type="email" data-packet-recipient placeholder="recipient@example.com" /></label>
+      <label>Recipient email <input type="email" data-packet-recipient placeholder="recipient@company.com" /></label>
       <label class="admin-field--wide">Subject <input data-packet-subject maxlength="200" placeholder="Sparkling Standard commercial cleaning information" /></label>
       <label class="admin-field--wide">Personalized introduction <textarea rows="3" data-packet-introduction placeholder="A short, specific note for this business."></textarea></label>
     </div>
@@ -702,7 +702,7 @@ async function renderCommercialEditor(): Promise<void> {
       <label>Authorized representative <input data-commercial-field="signerName" value="${escUi(proposal?.signer_name ?? '')}" placeholder="Alex Manager" /></label>
       <label>Representative title <input data-commercial-field="signerTitle" value="${escUi(proposal?.signer_title ?? '')}" placeholder="Facilities Director" /></label>
       <label>Billing contact <input data-commercial-field="billingContactName" value="${escUi(proposal?.billing_contact_name ?? '')}" placeholder="Accounts payable contact" /></label>
-      <label>Billing email <input data-commercial-field="billingContactEmail" type="email" value="${escUi(proposal?.billing_contact_email ?? '')}" placeholder="billing@example.com" /></label>
+      <label>Billing email <input data-commercial-field="billingContactEmail" type="email" value="${escUi(proposal?.billing_contact_email ?? '')}" placeholder="billing@company.com" /></label>
       <label>Responsible payer <input data-commercial-field="responsiblePayer" value="${escUi(proposal?.responsible_payer ?? '')}" placeholder="Who pays the invoice" /></label>
       <label>Facility contact <input data-commercial-field="facilityContactName" value="${escUi(proposal?.facility_contact_name ?? '')}" placeholder="Day-to-day site contact" /></label>
       <label>Facility contact email <input data-commercial-field="facilityContactEmail" type="email" value="${escUi(proposal?.facility_contact_email ?? '')}" /></label>
