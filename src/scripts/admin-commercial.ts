@@ -2,6 +2,13 @@
 // Shared admin authentication is server-enforced; this module uses the CSRF
 // token exposed by the main admin controller.
 import { adminConfirm } from './admin-dialog';
+import {
+  COMMERCIAL_SERVICE_LABELS,
+  PAYMENT_ARRANGEMENT_LABELS,
+  standardCommercialTerms,
+  type CommercialServiceType,
+  type PaymentArrangement,
+} from '../config/commercial-terms';
 
 interface CommercialScope {
   locations: Array<{
@@ -21,6 +28,8 @@ interface CommercialScope {
   equipment: string;
   crewRequirements: string;
   scheduleNotes: string;
+  accessArrangements: string;
+  specialRequirements: string;
   exclusions: string;
 }
 
@@ -77,6 +86,8 @@ function emptyCommercialScope(): CommercialScope {
     equipment: '',
     crewRequirements: '',
     scheduleNotes: '',
+    accessArrangements: '',
+    specialRequirements: '',
     exclusions: '',
   };
 }
@@ -90,6 +101,12 @@ interface CommercialScheduleContext {
 }
 
 let commercialScheduleState: CommercialScheduleContext | null = null;
+
+let commercialPacketAssets: Array<Record<string, unknown>> = [];
+let commercialPacketDeliveries: Array<Record<string, unknown>> = [];
+let commercialPacketLoaded = false;
+let commercialPacketLoading = false;
+let commercialPacketPreview: Record<string, unknown> | null = null;
 
 let commercialState: CommercialState = {
   customers: [],
@@ -216,6 +233,10 @@ function renderCommercial(): void {
         status === 'accepted' && !proposal.contract_id
           ? `<button class="btn btn--secondary btn--small" type="button" data-commercial-action="contract" data-id="${escUi(proposal.id)}">Create contract</button>`
           : '',
+        proposal.payment_arrangement === 'net_15' &&
+        proposal.invoice_arrangement_status === 'requested'
+          ? `<button class="btn btn--secondary btn--small" type="button" data-commercial-action="approve-invoice-arrangement" data-id="${escUi(proposal.id)}">Approve Net 15</button>`
+          : '',
         proposal.contract_id
           ? `<button class="btn btn--ghost btn--small" type="button" data-commercial-action="open-contract" data-id="${escUi(proposal.contract_id)}">Contract</button>`
           : '',
@@ -250,6 +271,7 @@ function renderCommercial(): void {
         <td><div class="admin-actions">
           <button class="btn btn--secondary btn--small" type="button" data-commercial-action="schedule" data-id="${escUi(contract.id)}">Service schedule</button>
           <button class="btn btn--primary btn--small" type="button" data-commercial-action="invoice" data-id="${escUi(contract.id)}">Generate invoice</button>
+          <button class="btn btn--ghost btn--small" type="button" data-commercial-action="send-checkout-link" data-id="${escUi(contract.id)}">Send first invoice link</button>
         </div></td>
       </tr>`;
     })
@@ -292,6 +314,8 @@ function renderCommercial(): void {
           <div class="admin-actions">
             <button class="btn btn--ghost btn--small" type="button" data-commercial-action="property" data-id="${escUi(facility.id)}">Contacts &amp; walkthroughs</button>
             <button class="btn btn--secondary btn--small" type="button" data-commercial-action="new-for-facility" data-id="${escUi(facility.id)}" data-customer="${escUi(facility.customer_id)}">New proposal</button>
+            <button class="btn btn--ghost btn--small" type="button" data-commercial-action="inspection-form" data-kind="walkthrough_form">Walkthrough form</button>
+            <button class="btn btn--ghost btn--small" type="button" data-commercial-action="inspection-form" data-kind="inspection_form">Inspection form</button>
             <button class="btn btn--ghost btn--small" type="button" data-commercial-action="set-residential" data-id="${escUi(facility.id)}">Remove from facility view</button>
           </div>
         </div>
@@ -364,8 +388,148 @@ function renderCommercial(): void {
         <div data-commercial-quality style="margin-top:.75rem;"></div>
       </details>
     </div>
+    <div class="admin-card" style="margin-top:1rem;" data-commercial-packet-tools>
+      <h3>Sales packets and vendor documents</h3>
+      <p class="admin-muted">Select a prospect or account, preview the branded email and selected PDFs, then confirm the send. Private vendor documents require explicit owner approval.</p>
+      <div data-commercial-packet-body><p class="admin-muted">Loading packet library...</p></div>
+    </div>
     <div data-commercial-schedule-panel style="margin-top:1rem;"></div>
     <div data-commercial-editor style="margin-top:1rem;"></div>`;  if (commercialState.editingId) void renderCommercialEditor();
+  void loadCommercialPacketTools();
+}
+
+async function loadCommercialPacketTools(force = false): Promise<void> {
+  if (commercialPacketLoading || (commercialPacketLoaded && !force)) return;
+  commercialPacketLoading = true;
+  try {
+    const [assets, deliveries] = await Promise.all([
+      commercialApi<{ assets?: Array<Record<string, unknown>> }>(
+        '/api/admin/commercial?view=sales_assets',
+      ),
+      commercialApi<{ deliveries?: Array<Record<string, unknown>> }>(
+        '/api/admin/commercial?view=deliveries',
+      ),
+    ]);
+    commercialPacketAssets = assets.assets ?? [];
+    commercialPacketDeliveries = deliveries.deliveries ?? [];
+    commercialPacketLoaded = true;
+  } catch {
+    commercialPacketAssets = [];
+    commercialPacketDeliveries = [];
+  } finally {
+    commercialPacketLoading = false;
+    renderCommercialPacketTools();
+  }
+}
+
+function renderCommercialPacketTools(): void {
+  const target = document.querySelector<HTMLElement>('[data-commercial-packet-body]');
+  if (!target) return;
+  if (!commercialPacketAssets.length) {
+    target.innerHTML = `<p class="admin-muted">No sales assets are registered yet. Upload the completed PDFs below or use Documents &amp; Agreements.</p>${commercialPacketUploadForm()}`;
+    return;
+  }
+  const assetRows = commercialPacketAssets
+    .map((asset) => {
+      const id = String(asset.id ?? '');
+      const privateAsset = String(asset.visibility ?? '') === 'private' || String(asset.kind ?? '').startsWith('private_');
+      return `<label class="admin-check"><input type="checkbox" data-packet-asset value="${escUi(id)}"${privateAsset ? ' data-private="true"' : ''} /> <span>${escUi(asset.title)}${privateAsset ? ' <span class="admin-status">Private</span>' : ''}</span><br /><span class="admin-muted">${escUi(asset.kind)} ? ${escUi(asset.filename)}</span></label>`;
+    })
+    .join('');
+  const customerOptions = commercialState.customers
+    .map((customer) => `<option value="${escUi(customer.id)}" data-email="${escUi(customer.email ?? '')}" data-name="${escUi(commercialCustomerLabel(customer))}">${escUi(commercialCustomerLabel(customer))}</option>`)
+    .join('');
+  const deliveryRows = commercialPacketDeliveries
+    .slice(0, 10)
+    .map((delivery) => `<div class="admin-record"><p><strong>${escUi(delivery.subject)}</strong> ? ${escUi(delivery.recipient_email)}</p><p class="admin-muted">${escUi(delivery.packet_kind)} ? ${escUi(delivery.status)} ? ${escUi(delivery.created_at)}${delivery.provider_status ? ` ? provider ${escUi(delivery.provider_status)}` : ''}</p></div>`)
+    .join('');
+  const preview = commercialPacketPreview
+    ? `<div class="admin-record"><p><strong>Preview: ${escUi(commercialPacketPreview.subject)}</strong></p><p class="admin-muted">${escUi(commercialPacketPreview.text)}</p><p class="admin-muted">Attachments: ${Array.isArray(commercialPacketPreview.attachments) ? commercialPacketPreview.attachments.map((item) => escUi((item as Record<string, unknown>).title)).join(', ') : 'none'}</p></div>`
+    : '';
+  target.innerHTML = `
+    <div class="admin-form admin-form--grid">
+      <label>Customer / prospect <select data-packet-customer><option value="">Choose a customer</option>${customerOptions}</select></label>
+      <label>Packet category <select data-packet-kind>
+        <option value="vendor_qualification">Vendor qualification package</option>
+        <option value="capability_statement">Capability statement</option>
+        <option value="leave_behind">Commercial leave-behind</option>
+        <option value="private_vendor_documents">Private vendor documents</option>
+        <option value="marketing">Other marketing packet</option>
+      </select></label>
+      <label>Recipient email <input type="email" data-packet-recipient placeholder="recipient@example.com" /></label>
+      <label class="admin-field--wide">Personalized introduction <textarea rows="3" data-packet-introduction placeholder="A short, specific note for this business."></textarea></label>
+    </div>
+    <div class="admin-form admin-form--grid"><div class="admin-field--wide"><strong>Select PDFs</strong><div class="admin-history">${assetRows}</div></div></div>
+    <label class="admin-check"><input type="checkbox" data-packet-private /> I approve including private vendor documents (certificates, W-9, registration) in this send.</label>
+    <div class="admin-actions">
+      <button class="btn btn--secondary btn--small" type="button" data-commercial-action="preview-packet">Preview packet</button>
+      <button class="btn btn--primary btn--small" type="button" data-commercial-action="send-packet">Confirm and send</button>
+    </div>
+    ${preview}
+    <h4>Recent packet deliveries</h4>
+    ${deliveryRows || '<p class="admin-muted">No packet deliveries recorded.</p>'}
+    ${commercialPacketUploadForm()}
+  `;
+}
+
+function commercialPacketUploadForm(): string {
+  return `<details class="admin-detail-toggle" style="margin-top:1rem;"><summary>Upload a sales or vendor PDF</summary>
+    <form class="admin-form admin-form--grid" data-commercial-asset-form enctype="multipart/form-data">
+      <label>PDF file <input type="file" name="file" accept="application/pdf" required /></label>
+      <label>Kind <select name="kind">
+        <option value="capability_statement">Capability statement</option>
+        <option value="leave_behind">Leave-behind</option>
+        <option value="vendor_packet">Vendor qualification package</option>
+        <option value="private_gl">Private general liability certificate</option>
+        <option value="private_wc">Private workers' compensation certificate</option>
+        <option value="private_bond">Private bond certificate</option>
+        <option value="private_w9">Private W-9</option>
+        <option value="private_registration">Private business registration</option>
+        <option value="private_endorsement">Private additional-insured endorsement</option>
+        <option value="other">Other</option>
+      </select></label>
+      <label>Title <input name="title" required /></label>
+      <label>Effective date <input name="effectiveDate" type="date" /></label>
+      <label>Expiration date <input name="expirationDate" type="date" /></label>
+      <div class="admin-field--wide admin-actions"><button class="btn btn--secondary btn--small" type="submit">Upload PDF</button></div>
+    </form>
+  </details>`;
+}
+
+function packetSelection(): { assetIds: string[]; includePrivate: boolean } {
+  const assetIds = [...document.querySelectorAll<HTMLInputElement>('[data-packet-asset]:checked')].map((input) => input.value);
+  const includePrivate = document.querySelector<HTMLInputElement>('[data-packet-private]')?.checked ?? false;
+  return { assetIds, includePrivate };
+}
+
+function packetFormValues(): Record<string, unknown> {
+  const customerSelect = document.querySelector<HTMLSelectElement>('[data-packet-customer]');
+  const selected = customerSelect?.selectedOptions[0];
+  const { assetIds, includePrivate } = packetSelection();
+  return {
+    customerId: customerSelect?.value ?? '',
+    customerName: selected?.dataset.name ?? '',
+    recipient: document.querySelector<HTMLInputElement>('[data-packet-recipient]')?.value.trim() ?? '',
+    packetKind: document.querySelector<HTMLSelectElement>('[data-packet-kind]')?.value ?? 'marketing',
+    introduction: document.querySelector<HTMLTextAreaElement>('[data-packet-introduction]')?.value.trim() ?? '',
+    assetIds,
+    includePrivate,
+  };
+}
+
+async function uploadCommercialAsset(form: HTMLFormElement): Promise<void> {
+  const data = new FormData(form);
+  const csrf = (window as unknown as { __ssAdminCsrf?: string }).__ssAdminCsrf ?? '';
+  const response = await fetch('/api/admin/commercial-assets', {
+    method: 'POST',
+    headers: { 'X-CSRF-Token': csrf },
+    body: data,
+  });
+  const payload = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!response.ok || !payload.ok) throw new Error(payload.error ?? 'asset_upload_failed');
+  commercialSetStatus('PDF uploaded to the private sales library.', 'success');
+  commercialPacketLoaded = false;
+  await loadCommercialPacketTools(true);
 }
 
 function commercialScopeFromProposal(proposal: Record<string, unknown>): CommercialScope {
@@ -378,6 +542,8 @@ function commercialScopeFromProposal(proposal: Record<string, unknown>): Commerc
     equipment: String(scope.equipment ?? ''),
     crewRequirements: String(scope.crewRequirements ?? ''),
     scheduleNotes: String(scope.scheduleNotes ?? ''),
+    accessArrangements: String(scope.accessArrangements ?? ''),
+    specialRequirements: String(scope.specialRequirements ?? ''),
     exclusions: String(scope.exclusions ?? ''),
   };
 }
@@ -459,17 +625,31 @@ async function renderCommercialEditor(): Promise<void> {
     .join('');
   const status = String(proposal?.status ?? 'draft');
   const revisionAllowed = Boolean(proposal) && status !== 'accepted' && status !== 'archived';
+  const serviceType = (String(proposal?.service_type ?? 'commercial') as CommercialServiceType) || 'commercial';
+  const defaultTerms = String(proposal?.terms ?? '') || standardCommercialTerms(serviceType);
   target.innerHTML = `<div class="admin-card">
     <div class="admin-detail-head"><h3>${proposal ? `Proposal ${escUi(proposal.proposal_number)} (v${escUi(proposal.version)})` : 'New commercial proposal'}</h3><div class="admin-actions">${commercialState.editingId ? '<button class="btn btn--secondary btn--small" type="button" data-commercial-action="preview">Preview / print</button>' : ''}<button class="btn btn--ghost btn--small" type="button" data-commercial-action="close-editor">Close</button></div></div>
     <div class="admin-form admin-form--grid">
       <label>Customer <select data-commercial-field="customerId"${commercialState.editingId ? ' disabled' : ''}><option value="">Choose a customer</option>${customerOptions}</select></label>
       <label>Primary facility <select data-commercial-field="propertyId">${commercialPropOptions(String(proposal?.property_id ?? ''), String(proposal?.customer_id ?? ''))}</select></label>
+      <label>Agreement type <select data-commercial-field="serviceType">${(Object.keys(COMMERCIAL_SERVICE_LABELS) as CommercialServiceType[]).map((value) => `<option value="${value}"${serviceType === value ? ' selected' : ''}>${escUi(COMMERCIAL_SERVICE_LABELS[value])}</option>`).join('')}</select></label>
+      <label>Client legal business name <input data-commercial-field="legalBusinessName" value="${escUi(proposal?.legal_business_name ?? '')}" placeholder="Acme Facilities LLC" /></label>
+      <label>Authorized representative <input data-commercial-field="signerName" value="${escUi(proposal?.signer_name ?? '')}" placeholder="Alex Manager" /></label>
+      <label>Representative title <input data-commercial-field="signerTitle" value="${escUi(proposal?.signer_title ?? '')}" placeholder="Facilities Director" /></label>
+      <label>Billing contact <input data-commercial-field="billingContactName" value="${escUi(proposal?.billing_contact_name ?? '')}" placeholder="Accounts payable contact" /></label>
+      <label>Billing email <input data-commercial-field="billingContactEmail" type="email" value="${escUi(proposal?.billing_contact_email ?? '')}" placeholder="billing@example.com" /></label>
+      <label>Responsible payer <input data-commercial-field="responsiblePayer" value="${escUi(proposal?.responsible_payer ?? '')}" placeholder="Who pays the invoice" /></label>
+      <label>Facility contact <input data-commercial-field="facilityContactName" value="${escUi(proposal?.facility_contact_name ?? '')}" placeholder="Day-to-day site contact" /></label>
+      <label>Facility contact email <input data-commercial-field="facilityContactEmail" type="email" value="${escUi(proposal?.facility_contact_email ?? '')}" /></label>
+      <label>Facility contact phone <input data-commercial-field="facilityContactPhone" type="tel" value="${escUi(proposal?.facility_contact_phone ?? '')}" /></label>
       <label>Proposal title <input data-commercial-field="title" value="${escUi(proposal?.title ?? '')}" placeholder="Commercial cleaning scope" /></label>
       <label>Billing frequency <select data-commercial-field="billingFrequency">${['monthly', 'quarterly', 'semiannual', 'annual', 'per_visit'].map((value) => `<option value="${value}"${String(proposal?.billing_frequency ?? 'monthly') === value ? ' selected' : ''}>${escUi(titleUi(value))}</option>`).join('')}</select></label>
       <label>Payment terms <input data-commercial-field="paymentTerms" value="${escUi(proposal?.payment_terms ?? 'Net 15')}" /></label>
+      <label>Payment arrangement <select data-commercial-field="paymentArrangement">${(Object.keys(PAYMENT_ARRANGEMENT_LABELS) as PaymentArrangement[]).map((value) => `<option value="${value}"${String(proposal?.payment_arrangement ?? 'pay_now') === value ? ' selected' : ''}>${escUi(PAYMENT_ARRANGEMENT_LABELS[value])}</option>`).join('')}</select></label>
       <label>Tax rate % <input data-commercial-field="taxRateBps" type="number" min="0" max="100" step="0.01" value="${escUi((Number(proposal?.tax_rate_bps ?? 0) / 100).toFixed(2))}" /></label>
       <label>Discount $ <input data-commercial-field="discount" type="number" min="0" step="0.01" value="${escUi(commercialDollars(proposal?.discount_cents ?? 0))}" /></label>
       <label>Expiration date <input data-commercial-field="expirationDate" type="date" value="${escUi(proposal?.expiration_date ?? '')}" /></label>
+      <label class="admin-field--wide"><span><input type="checkbox" data-commercial-field="accessCustody"${Number(proposal?.access_custody ?? 0) === 1 ? ' checked' : ''} /> Sparkling Standard will retain keys, fobs, badges or access cards</span></label>
     </div>
     <label>Proposal introduction <textarea data-commercial-field="notes" rows="2">${escUi(proposal?.notes ?? '')}</textarea></label>
     <h4>Locations, areas and tasks</h4>
@@ -487,9 +667,12 @@ async function renderCommercialEditor(): Promise<void> {
       <label>Equipment responsibility <input data-commercial-field="equipment" value="${escUi(scope.equipment)}" /></label>
       <label>Crew requirements <input data-commercial-field="crewRequirements" value="${escUi(scope.crewRequirements)}" /></label>
       <label>Schedule notes <input data-commercial-field="scheduleNotes" value="${escUi(scope.scheduleNotes)}" /></label>
+      <label>Access arrangements <input data-commercial-field="accessArrangements" value="${escUi(scope.accessArrangements)}" /></label>
+      <label>Special facility requirements <input data-commercial-field="specialRequirements" value="${escUi(scope.specialRequirements)}" /></label>
     </div>
     <label>Exclusions <textarea data-commercial-field="exclusions" rows="2">${escUi(scope.exclusions)}</textarea></label>
-    <label>Terms and conditions <textarea data-commercial-field="terms" rows="4">${escUi(proposal?.terms ?? '')}</textarea></label>
+    <label>Terms and conditions <textarea data-commercial-field="terms" rows="5">${escUi(defaultTerms)}</textarea></label>
+    <p class="admin-muted">The approved legal terms are delivered as part of the signing packet. This field states which approved documents are incorporated and may add transaction-specific instructions; it does not replace the approved packet.</p>
     <div class="admin-actions">
       <button class="btn btn--primary btn--small" type="button" data-commercial-action="save">Save draft</button>
       <button class="btn btn--secondary btn--small" type="button" data-commercial-action="save-publish">Save and publish</button>
@@ -554,6 +737,8 @@ function collectCommercialScope(): CommercialScope {
   scope.equipment = value('equipment');
   scope.crewRequirements = value('crewRequirements');
   scope.scheduleNotes = value('scheduleNotes');
+  scope.accessArrangements = value('accessArrangements');
+  scope.specialRequirements = value('specialRequirements');
   scope.exclusions = value('exclusions');
   return scope;
 }
@@ -568,13 +753,25 @@ function stashCommercialFields(): void {
     customer_id: commercialState.editingProposal?.customer_id ?? value('customerId'),
     property_id: value('propertyId'),
     title: value('title'),
+    service_type: value('serviceType'),
     billing_frequency: value('billingFrequency'),
     payment_terms: value('paymentTerms'),
+    payment_arrangement: value('paymentArrangement'),
     tax_rate_bps: Math.round(Number(value('taxRateBps') || 0) * 100),
     discount_cents: Math.round(Number(value('discount') || 0) * 100),
     expiration_date: value('expirationDate'),
     notes: value('notes'),
     terms: value('terms'),
+    legal_business_name: value('legalBusinessName'),
+    signer_name: value('signerName'),
+    signer_title: value('signerTitle'),
+    billing_contact_name: value('billingContactName'),
+    billing_contact_email: value('billingContactEmail'),
+    responsible_payer: value('responsiblePayer'),
+    facility_contact_name: value('facilityContactName'),
+    facility_contact_email: value('facilityContactEmail'),
+    facility_contact_phone: value('facilityContactPhone'),
+    access_custody: (document.querySelector<HTMLInputElement>('[data-commercial-field="accessCustody"]')?.checked ?? false) ? 1 : 0,
   };
 }
 
@@ -587,15 +784,53 @@ function commercialPayload(): Record<string, unknown> {
     customerId: commercialState.editingProposal?.customer_id ?? value('customerId'),
     propertyId: value('propertyId'),
     title: value('title'),
+    serviceType: value('serviceType') || 'commercial',
     billingFrequency: value('billingFrequency'),
     paymentTerms: value('paymentTerms'),
+    paymentArrangement: value('paymentArrangement') || 'pay_now',
     taxRateBps: Math.round(Number(value('taxRateBps') || 0) * 100),
     discountCents: Math.round(Number(value('discount') || 0) * 100),
     expirationDate: value('expirationDate'),
     notes: value('notes'),
     terms: value('terms'),
+    legalBusinessName: value('legalBusinessName'),
+    signerName: value('signerName'),
+    signerTitle: value('signerTitle'),
+    billingContactName: value('billingContactName'),
+    billingContactEmail: value('billingContactEmail'),
+    responsiblePayer: value('responsiblePayer'),
+    facilityContactName: value('facilityContactName'),
+    facilityContactEmail: value('facilityContactEmail'),
+    facilityContactPhone: value('facilityContactPhone'),
+    accessCustody: document.querySelector<HTMLInputElement>('[data-commercial-field="accessCustody"]')?.checked ?? false,
     scope: collectCommercialScope(),
   };
+}
+
+async function sendCommercialCheckoutLink(contractId: string): Promise<void> {
+  const generated = await commercialPost({ action: 'generate_checkout_invoice', contractId });
+  const invoice = (generated.invoice ?? {}) as Record<string, unknown>;
+  const invoiceId = String(invoice.invoiceId ?? generated.invoiceId ?? '');
+  if (!invoiceId) throw new Error('invoice_not_created');
+  const csrf = (window as unknown as { __ssAdminCsrf?: string }).__ssAdminCsrf ?? '';
+  const response = await fetch('/api/admin/finance', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-CSRF-Token': csrf,
+    },
+    body: JSON.stringify({
+      action: 'email_invoice',
+      invoiceId,
+      idempotencyKey: `commercial-checkout-link-${invoiceId}`,
+    }),
+  });
+  const payload = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!response.ok || !payload.ok) {
+    throw new Error(payload.error ?? 'invoice_email_failed');
+  }
+  commercialSetStatus('Invoice email with secure payment link accepted by the provider.', 'success');
 }
 
 async function openCommercialProposal(id: string): Promise<void> {
@@ -639,10 +874,11 @@ async function openCommercialProperty(propertyId: string): Promise<void> {
   panel.innerHTML = `<div class="admin-card">
     <h3>Facility records</h3>
     <h4>Billing and facility contacts</h4>
-    ${contacts.length ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Name</th><th>Role</th><th>Email</th><th>Phone</th></tr></thead><tbody>${contacts.map((contact) => `<tr><td>${escUi(contact.name)}${Number(contact.is_primary) === 1 ? ' (primary)' : ''}</td><td>${escUi(titleUi(String(contact.role)))}</td><td>${escUi(contact.email || '—')}</td><td>${escUi(contact.phone || '—')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="admin-muted">No facility contacts recorded.</p>'}
+    ${contacts.length ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Name</th><th>Title</th><th>Role</th><th>Email</th><th>Phone</th></tr></thead><tbody>${contacts.map((contact) => `<tr><td>${escUi(contact.name)}${Number(contact.is_primary) === 1 ? ' (primary)' : ''}</td><td>${escUi(contact.title || '?')}</td><td>${escUi(titleUi(String(contact.role)))}</td><td>${escUi(contact.email || '—')}</td><td>${escUi(contact.phone || '—')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="admin-muted">No facility contacts recorded.</p>'}
     <form class="admin-form admin-form--grid" data-commercial-contact-form>
       <input type="hidden" name="propertyId" value="${escUi(propertyId)}" />
       <label>Contact name <input name="name" required /></label>
+      <label>Title <input name="title" placeholder="Facilities Director" /></label>
       <label>Role <select name="role"><option value="billing">Billing</option><option value="facility" selected>Facility</option><option value="manager">Manager</option><option value="authorized">Authorized signer</option><option value="other">Other</option></select></label>
       <label>Email <input name="email" type="email" /></label>
       <label>Phone <input name="phone" /></label>
@@ -1047,6 +1283,46 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
     if (action === 'remove-addon') commercialState.scope.addOns.splice(Number(target?.dataset.addon ?? 0), 1);
     void renderCommercialEditor();
   }
+  if (action === 'preview-packet') {
+    const values = packetFormValues();
+    run(
+      commercialPost({ action: 'preview_packet', ...values }).then((result) => {
+        commercialPacketPreview = (result.preview ?? null) as Record<string, unknown> | null;
+        renderCommercialPacketTools();
+        commercialSetStatus('Packet preview ready. Review the content and recipients before sending.', 'success');
+      }),
+    );
+  }
+  if (action === 'send-packet') {
+    const values = packetFormValues();
+    if (!String(values.recipient ?? '').trim()) {
+      commercialSetStatus('Enter the recipient email before sending.', 'error');
+      return;
+    }
+    if (!Array.isArray(values.assetIds) || values.assetIds.length === 0) {
+      commercialSetStatus('Select at least one PDF to send.', 'error');
+      return;
+    }
+    void adminConfirm({
+      title: 'Send this commercial packet?',
+      body: `<p>The selected PDFs will be emailed to <strong>${escUi(values.recipient)}</strong>. Private vendor documents are included only if you checked the approval box.</p>`,
+      confirmLabel: 'Send packet',
+    }).then((ok) => {
+      if (!ok) return;
+      run(
+        commercialPost({ action: 'send_packet', ...values }).then((result) => {
+          commercialSetStatus(
+            result.status === 'sent'
+              ? 'Packet accepted by the email provider.'
+              : `Packet not sent: ${String(result.status ?? result.error ?? 'unknown')}.`,
+            result.status === 'sent' ? 'success' : 'error',
+          );
+          commercialPacketLoaded = false;
+          return loadCommercialPacketTools(true);
+        }),
+      );
+    });
+  }
   if (action === 'publish') {
     run(
       commercialPost({ action: 'publish_proposal', id }).then(() => {
@@ -1085,6 +1361,31 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
       }),
     );
   }
+  if (action === 'approve-invoice-arrangement') {
+    void adminConfirm({
+      title: 'Approve Net 15 invoicing?',
+      body: '<p>This approves the invoice arrangement for this account. It does not record a payment or authorize recurring card charges.</p>',
+      confirmLabel: 'Approve Net 15',
+    }).then((ok) => {
+      if (!ok) return;
+      run(
+        commercialPost({ action: 'approve_invoice_arrangement', id }).then(() => {
+          commercialSetStatus('Net 15 invoice arrangement approved.', 'success');
+          return loadCommercial();
+        }),
+      );
+    });
+  }
+  if (action === 'send-checkout-link') {
+    void adminConfirm({
+      title: 'Send the first invoice and secure payment link?',
+      body: '<p>This generates the first invoice if needed, emails the PDF and includes a secure online payment link when the invoice provider is configured.</p>',
+      confirmLabel: 'Send invoice link',
+    }).then((ok) => {
+      if (!ok) return;
+      run(sendCommercialCheckoutLink(id));
+    });
+  }
   if (action === 'invoice') {
     void adminConfirm({ title: 'Generate the next contract invoice?', body: '<p>This creates the invoice for the current billing period.</p>', confirmLabel: 'Generate invoice' }).then((ok) => {
       if (!ok) return;
@@ -1110,6 +1411,16 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
         }),
       );
     });
+  }
+  if (action === 'inspection-form') {
+    const kind = target?.dataset.kind ?? 'inspection_form';
+    const asset = commercialPacketAssets.find((entry) => String(entry.kind) === kind);
+    if (asset?.id) {
+      window.open(`/api/admin/commercial-assets?view=download&id=${encodeURIComponent(String(asset.id))}`, '_blank', 'noopener');
+    } else {
+      commercialSetStatus('Loading the internal form library. Try again in a moment.', 'info');
+      void loadCommercialPacketTools(true);
+    }
   }
   if (action === 'property') run(openCommercialProperty(id));
   if (action === 'schedule' || action === 'open-contract') run(openCommercialSchedule(id));
@@ -1175,6 +1486,11 @@ document.querySelector<HTMLInputElement>('[data-commercial-facility-search]')?.a
 });
 document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventListener('submit', (event) => {
   const form = event.target as HTMLFormElement;
+  if (form.matches('[data-commercial-asset-form]')) {
+    event.preventDefault();
+    void uploadCommercialAsset(form).catch((error) => commercialSetStatus(friendlyUi(error), 'error'));
+    return;
+  }
   if (form.matches('[data-commercial-facility-form]')) {
     event.preventDefault();
     const data = new FormData(form);
@@ -1207,6 +1523,7 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
       action: 'add_contact',
       propertyId: data.get('propertyId'),
       name: data.get('name'),
+      title: data.get('title'),
       role: data.get('role'),
       email: data.get('email'),
       phone: data.get('phone'),

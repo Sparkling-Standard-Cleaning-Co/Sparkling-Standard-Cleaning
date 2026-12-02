@@ -101,6 +101,9 @@ import {
   updatePendingSigningRequestPricing,
 } from '../../src/lib/documents/service.ts';
 import { createCheckoutIntent, readCheckoutIntent } from '../../src/lib/documents/checkout-intent.ts';
+import { findCustomerByContact, findCustomerProperty } from '../../src/lib/customers/identity.ts';
+import { buildFacilityScheduleHtml } from '../../src/lib/commercial/facility-schedule.ts';
+import { createCommercialSigningBundle } from '../../src/lib/commercial/service.ts';
 import {
   createPricingSnapshot,
   pricingServiceLabel,
@@ -117,6 +120,7 @@ interface Env extends QuoteVerificationEnv, PaymentStorageEnv {
   WEB3FORMS_ENDPOINT?: string;
   PUBLIC_SITE_URL?: string;
   RECURRING_SCHEDULING_ENABLED?: string;
+  COMMERCIAL_CHECKOUT_ACTIVATED?: string;
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
   GIFT_LEDGER?: LedgerBucket;
@@ -360,6 +364,7 @@ export async function documentGateForCheckout(
   fields: Record<string, string>,
   returnPath = '',
   pricingSnapshot?: PricingSnapshot,
+  facilitySchedule?: { html: string; serviceType: 'commercial' | 'church'; proposalNumber: string },
 ): Promise<{ satisfied: boolean; signingUrl?: string; error?: string }> {
   if (!legalPolicyConfig.activation.electronicSigning) return { satisfied: true };
   if (!env.DB) return { satisfied: true };
@@ -372,10 +377,27 @@ export async function documentGateForCheckout(
     .bind(reference, holdId)
     .first<{ id: string; customer_id: string | null; property_id: string | null; quote_reference: string }>()
     .catch(() => null);
+  let fallbackCustomerId = requestRow?.customer_id ?? '';
+  let fallbackPropertyId = requestRow?.property_id ?? '';
+  if (!fallbackCustomerId && fields.request_type === 'facility_estimate') {
+    fallbackCustomerId = await findCustomerByContact(env.DB, {
+      email: fields.email,
+      phone: fields.phone,
+      name: fields.organization || fields.name,
+    }).catch(() => '');
+    if (fallbackCustomerId && fields.service_address) {
+      const property = await findCustomerProperty(env.DB, fallbackCustomerId, {
+        line1: fields.service_address,
+        line2: fields.address_unit ?? '',
+        postalCode: fields.zip ?? '',
+      }).catch(() => null);
+      fallbackPropertyId = property?.id ?? '';
+    }
+  }
   const context = {
     subjectType: 'customer' as const,
-    ...(requestRow?.customer_id ? { customerId: requestRow.customer_id } : {}),
-    ...(requestRow?.property_id ? { propertyId: requestRow.property_id } : {}),
+    ...(fallbackCustomerId ? { customerId: fallbackCustomerId } : {}),
+    ...(fallbackPropertyId ? { propertyId: fallbackPropertyId } : {}),
     serviceCode: fields.service_type ?? fields.engine_type ?? 'residential-cleaning',
     frequency: fields.frequency ?? fields.ongoing_frequency ?? '',
     bookingReference: requestRow?.quote_reference ?? reference,
@@ -383,6 +405,7 @@ export async function documentGateForCheckout(
     ...(fields.name ? { customerLegalName: fields.name } : {}),
     ...(fields.email ? { email: fields.email } : {}),
     ...(fields.phone ? { phone: fields.phone } : {}),
+    signerTitle: fields.authorized_representative_title ?? '',
     accessAuthorization: fields.access_authorization === 'yes',
     customerProducts: fields.customer_products === 'yes',
   };
@@ -415,8 +438,36 @@ export async function documentGateForCheckout(
     };
   }
   try {
+    let bundleId: string | undefined;
+    if (facilitySchedule) {
+      const owner = await env.DB
+        .prepare("SELECT id FROM admin_users WHERE role_id = 'owner' AND status = 'active' ORDER BY created_at LIMIT 1")
+        .first<{ id: string }>()
+        .catch(() => null);
+      if (!owner?.id) return { satisfied: false, error: 'document_packet_unavailable' };
+      const packet = await createCommercialSigningBundle(
+        env.DB,
+        owner.id,
+        facilitySchedule.serviceType,
+        facilitySchedule.proposalNumber,
+        1,
+        facilitySchedule.html,
+      );
+      bundleId = packet.bundleId;
+    }
     const created = await createSigningRequest(env.DB, context, {
+      ...(bundleId ? { bundleId } : {}),
       ...(pricingSnapshot ? { pricingSnapshot } : {}),
+      ...(facilitySchedule
+        ? {
+            variables: {
+              'customer.legal_name': fields.organization || fields.name || 'Facility customer',
+              'property.address': [fields.service_address, fields.address_city, fields.address_state, fields.zip]
+                .filter(Boolean)
+                .join(', '),
+            },
+          }
+        : {}),
     });
     if (!created.token || !created.requestId) {
       return { satisfied: false, error: 'document_packet_unavailable' };
@@ -1391,7 +1442,8 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
   }
   if (
     fields.request_type === 'facility_estimate' &&
-    !commercialTierConfig.facilityOnlinePaymentEnabled
+    (!commercialTierConfig.facilityOnlinePaymentEnabled ||
+      env.COMMERCIAL_CHECKOUT_ACTIVATED !== 'true')
   ) {
     await recordCheckoutFailure(
       env,
@@ -1588,11 +1640,35 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     );
   }
 
+  const facilitySchedule =
+    fields.request_type === 'facility_estimate'
+      ? (() => {
+          const serviceType = fields.engine_type === 'church' ? 'church' : 'commercial';
+          return {
+            serviceType: serviceType as 'commercial' | 'church',
+            proposalNumber: candidate.reference,
+            html: buildFacilityScheduleHtml({
+              fields,
+              amountCents: candidate.amountCents,
+              cleaningAmountCents: candidate.cleaningAmountCents,
+              taxCents: cents(candidate.tax.taxAmount ?? 0),
+              taxRatePercent: candidate.tax.ratePercent ?? 0,
+              serviceType,
+              customerName: fields.organization || fields.name || 'Facility customer',
+              legalBusinessName: fields.organization || fields.name || 'Facility customer',
+              propertyLine: [fields.service_address, fields.address_unit, fields.address_city, fields.address_state, fields.zip]
+                .filter(Boolean)
+                .join(', '),
+            }),
+          };
+        })()
+      : undefined;
   const documentGate = await documentGateForCheckout(
     env,
     fields,
     returnPath,
     buildCheckoutPricingSnapshot(fields, candidate),
+    facilitySchedule,
   );
   if (!documentGate.satisfied) {
     if (documentGate.error) {
@@ -2108,9 +2184,16 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
 
   if (!sessionId) {
     const ready = await paymentReadiness(env);
+    const facilityView = url.searchParams.get('facility') === '1';
     return json({
       ok: true,
-      enabled: ready.enabled,
+      enabled:
+        facilityView
+          ? ready.enabled && env.COMMERCIAL_CHECKOUT_ACTIVATED === 'true'
+          : ready.enabled,
+      facilityEnabled:
+        commercialTierConfig.facilityOnlinePaymentEnabled &&
+        env.COMMERCIAL_CHECKOUT_ACTIVATED === 'true',
       recurringScheduling: recurringSchedulingEnabled(env),
       mode: ready.mode,
       checks: ready.checks,

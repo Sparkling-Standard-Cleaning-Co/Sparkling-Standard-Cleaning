@@ -9,11 +9,18 @@ import type { D1Database } from '../admin/d1.ts';
 import { AdminAuthError, audit, type AdminActor } from '../admin/operations.ts';
 import { createInvoice } from '../admin/billing.ts';
 import {
+  bundleCodeFor,
+  serviceCodeFor,
+  standardCommercialTerms,
+  type CommercialServiceType,
+  type PaymentArrangement,
+} from '../../config/commercial-terms.ts';
+import {
   addBundleItem,
   approveTemplate,
-  createBundle,
   createSigningRequest,
   createTemplate,
+  duplicateBundle,
   sendSigningEmail,
 } from '../documents/service.ts';
 
@@ -27,6 +34,7 @@ export type ProposalStatus =
   | 'archived';
 
 export type BillingFrequency = 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'per_visit';
+export type InvoiceArrangementStatus = 'not_requested' | 'requested' | 'approved' | 'declined';
 
 export interface ProposalTask {
   name: string;
@@ -56,6 +64,8 @@ export interface ProposalScope {
   equipment: string;
   crewRequirements: string;
   scheduleNotes: string;
+  accessArrangements: string;
+  specialRequirements: string;
   exclusions: string;
 }
 
@@ -64,13 +74,25 @@ export interface ProposalInput {
   propertyId?: string;
   branchId?: string;
   title: string;
+  serviceType: CommercialServiceType;
   billingFrequency: BillingFrequency;
   paymentTerms: string;
+  paymentArrangement: PaymentArrangement;
   taxRateBps: number;
   discountCents: number;
   expirationDate?: string;
   notes?: string;
   terms?: string;
+  legalBusinessName: string;
+  signerName: string;
+  signerTitle: string;
+  billingContactName: string;
+  billingContactEmail: string;
+  responsiblePayer: string;
+  facilityContactName: string;
+  facilityContactEmail: string;
+  facilityContactPhone: string;
+  accessCustody: boolean;
   scope: ProposalScope;
 }
 
@@ -89,6 +111,16 @@ const FREQUENCIES = new Set<BillingFrequency>([
   'annual',
   'per_visit',
 ]);
+
+const SERVICE_TYPES = new Set<CommercialServiceType>([
+  'commercial',
+  'church',
+  'property_management',
+]);
+
+const PAYMENT_ARRANGEMENTS = new Set<PaymentArrangement>(['pay_now', 'net_15']);
+
+export { bundleCodeFor, serviceCodeFor, standardCommercialTerms };
 
 function text(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -221,6 +253,8 @@ function normalizeScope(raw: unknown): ProposalScope {
     equipment: text(input.equipment, 300),
     crewRequirements: text(input.crewRequirements, 500),
     scheduleNotes: text(input.scheduleNotes, 1000),
+    accessArrangements: text(input.accessArrangements, 1000),
+    specialRequirements: text(input.specialRequirements, 2000),
     exclusions: text(input.exclusions, 2000),
   };
 }
@@ -268,6 +302,10 @@ function normalizeInput(input: Record<string, unknown>): {
   if (!title) throw new AdminAuthError(400, 'proposal_title_required');
   const frequency = text(input.billingFrequency, 20) as BillingFrequency;
   if (!FREQUENCIES.has(frequency)) throw new AdminAuthError(400, 'billing_frequency_invalid');
+  const serviceType = (text(input.serviceType, 40) || 'commercial') as CommercialServiceType;
+  if (!SERVICE_TYPES.has(serviceType)) throw new AdminAuthError(400, 'service_type_invalid');
+  const paymentArrangement = (text(input.paymentArrangement, 20) || 'pay_now') as PaymentArrangement;
+  if (!PAYMENT_ARRANGEMENTS.has(paymentArrangement)) throw new AdminAuthError(400, 'payment_arrangement_invalid');
   const taxRateBps = Math.min(10000, Math.max(0, Math.round(Number(input.taxRateBps) || 0)));
   const discountCents = Math.min(1_000_000_00, Math.max(0, Math.round(Number(input.discountCents) || 0)));
   const expirationDate = text(input.expirationDate, 10);
@@ -285,19 +323,32 @@ function normalizeInput(input: Record<string, unknown>): {
   if (totals.recurringTotalCents === 0 && totals.oneTimeTotalCents === 0) {
     throw new AdminAuthError(400, 'proposal_price_required');
   }
+  const terms = text(input.terms, 12000) || standardCommercialTerms(serviceType);
   return {
     value: {
       customerId,
       propertyId: text(input.propertyId, 100),
       branchId: text(input.branchId, 60),
       title,
+      serviceType,
       billingFrequency: frequency,
       paymentTerms: text(input.paymentTerms, 120) || 'Net 15',
+      paymentArrangement,
       taxRateBps,
       discountCents,
       expirationDate,
       notes: text(input.notes, 2000),
-      terms: text(input.terms, 6000),
+      terms,
+      legalBusinessName: text(input.legalBusinessName, 200),
+      signerName: text(input.signerName, 160),
+      signerTitle: text(input.signerTitle, 120),
+      billingContactName: text(input.billingContactName, 160),
+      billingContactEmail: text(input.billingContactEmail, 200).toLowerCase(),
+      responsiblePayer: text(input.responsiblePayer, 160),
+      facilityContactName: text(input.facilityContactName, 160),
+      facilityContactEmail: text(input.facilityContactEmail, 200).toLowerCase(),
+      facilityContactPhone: text(input.facilityContactPhone, 40),
+      accessCustody: input.accessCustody === true || input.accessCustody === 'true' || input.accessCustody === 'yes',
       scope,
     },
     totals,
@@ -357,11 +408,23 @@ export function renderProposalHtml(input: {
   title: string;
   customerName: string;
   propertyLine: string;
+  serviceType: CommercialServiceType;
   billingFrequency: BillingFrequency;
   paymentTerms: string;
+  paymentArrangement: PaymentArrangement;
   expirationDate: string;
   notes: string;
   terms: string;
+  legalBusinessName: string;
+  signerName: string;
+  signerTitle: string;
+  billingContactName: string;
+  billingContactEmail: string;
+  responsiblePayer: string;
+  facilityContactName: string;
+  facilityContactEmail: string;
+  facilityContactPhone: string;
+  accessCustody: boolean;
   scope: ProposalScope;
   totals: ProposalTotals;
 }): string {
@@ -382,7 +445,24 @@ export function renderProposalHtml(input: {
     input.scope.equipment ? `Equipment: ${input.scope.equipment}` : '',
     input.scope.crewRequirements ? `Crew: ${input.scope.crewRequirements}` : '',
     input.scope.scheduleNotes ? `Schedule: ${input.scope.scheduleNotes}` : '',
+    input.scope.accessArrangements ? `Access: ${input.scope.accessArrangements}` : '',
+    input.scope.specialRequirements ? `Special requirements: ${input.scope.specialRequirements}` : '',
   ].filter(Boolean);
+  const contacts = [
+    input.legalBusinessName ? `Client legal business name: ${input.legalBusinessName}` : '',
+    input.customerName ? `Customer: ${input.customerName}` : '',
+    input.signerName || input.signerTitle ? `Authorized representative: ${[input.signerName, input.signerTitle].filter(Boolean).join(' ? ')}` : '',
+    input.billingContactName || input.billingContactEmail
+      ? `Billing contact: ${input.billingContactName}${input.billingContactEmail ? ` ? ${input.billingContactEmail}` : ''}`
+      : '',
+    input.responsiblePayer ? `Responsible payer: ${input.responsiblePayer}` : '',
+    input.facilityContactName || input.facilityContactEmail || input.facilityContactPhone
+      ? `Day-to-day facility contact: ${[input.facilityContactName, input.facilityContactEmail, input.facilityContactPhone].filter(Boolean).join(' ? ')}`
+      : '',
+  ].filter(Boolean);
+  const payment = input.paymentArrangement === 'net_15'
+    ? `Monthly invoicing with ${escapeHtml(input.paymentTerms)} terms, subject to administrative approval before the first invoice is issued.`
+    : `Pay Now for the first invoice total stated below. A payment does not authorize future recurring charges.`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(input.title)}</title><style>
 body{font-family:Georgia,serif;color:#2d2523;line-height:1.55;max-width:900px;margin:0 auto;padding:40px}
 h1,h2,h3,h4{font-family:Arial,Helvetica,sans-serif;color:#5d2b36} h1{font-size:28px;margin:0 0 4px}
@@ -394,8 +474,9 @@ section{margin:18px 0}
 </style></head><body>
 <p class="brand">SPARKLING STANDARD</p>
 <h1>${escapeHtml(input.title)}</h1>
-<p class="muted">Proposal ${escapeHtml(input.proposalNumber)} · ${escapeHtml(input.customerName)} · ${escapeHtml(input.propertyLine)}</p>
-<p><strong>Billing:</strong> ${escapeHtml(input.billingFrequency.replaceAll('_', ' '))} · <strong>Terms:</strong> ${escapeHtml(input.paymentTerms)}${input.expirationDate ? ` · <strong>Valid through:</strong> ${escapeHtml(input.expirationDate)}` : ''}</p>
+<p class="muted">Proposal ${escapeHtml(input.proposalNumber)} ? ${escapeHtml(input.customerName)} ? ${escapeHtml(input.propertyLine)}</p>
+<p><strong>Service:</strong> ${escapeHtml(input.serviceType.replaceAll('_', ' '))} ? <strong>Billing:</strong> ${escapeHtml(input.billingFrequency.replaceAll('_', ' '))} ? <strong>Terms:</strong> ${escapeHtml(input.paymentTerms)}${input.expirationDate ? ` ? <strong>Valid through:</strong> ${escapeHtml(input.expirationDate)}` : ''}</p>
+${contacts.length ? `<h3>Client and facility contacts</h3><ul>${contacts.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : ''}
 ${input.notes ? `<p>${escapeHtml(input.notes).replaceAll('\n', '<br>')}</p>` : ''}
 ${scopeHtml(input.scope)}
 ${responsibilities.length ? `<h3>Responsibilities and schedule</h3><ul>${responsibilities.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : ''}
@@ -408,10 +489,12 @@ ${exclusions}
 <p><span>Tax</span><strong>${money(input.totals.taxCents)}</strong></p>
 <p><span>First invoice total</span><strong>${money(input.totals.firstInvoiceTotalCents)}</strong></p>
 </div>
+<h3>Payment arrangement</h3><p>${payment}</p>
+${input.accessCustody ? '<p><strong>Access custody:</strong> The approved Commercial Key Custody and Access Authorization is required before keys, fobs, badges or access cards are retained.</p>' : ''}
 ${terms}
 <h3>Acceptance</h3>
-<p>By signing electronically, the customer accepts this proposal and the incorporated terms. The signed copy, pricing snapshot and document hash are retained as the executed agreement.</p>
-<p class="muted">Sparkling Standard Cleaning Co. · Standards That Sparkle. · (850) 426-8479</p>
+<p>By signing electronically, the customer accepts this proposal and the incorporated approved terms and facility schedule. The signed copy, pricing snapshot and document hash are retained as the executed agreement.</p>
+<p class="muted">Sparkling Standard Cleaning Co. ? Standards That Sparkle. ? (850) 426-8479</p>
 </body></html>`;
 }
 
@@ -479,7 +562,8 @@ export async function listCommercialProposals(
   }
   const result = await db
     .prepare(
-      `SELECT p.id, p.proposal_number, p.title, p.status, p.version, p.billing_frequency,
+      `SELECT p.id, p.proposal_number, p.title, p.status, p.version, p.service_type,
+              p.billing_frequency, p.payment_arrangement, p.invoice_arrangement_status,
               p.recurring_total_cents, p.one_time_total_cents, p.first_invoice_total_cents,
               p.expiration_date, p.signing_request_id, p.contract_id, p.created_at, p.updated_at,
               c.first_name, c.last_name, c.company_name,
@@ -526,10 +610,11 @@ export async function createCommercialProposal(
   if (!['owner', 'manager'].includes(actor.role)) throw new AdminAuthError(403, 'admin_required');
   const { value, totals } = normalizeInput(input);
   const customer = await db
-    .prepare('SELECT id, primary_branch_id FROM customers WHERE id = ? LIMIT 1')
+    .prepare('SELECT id, primary_branch_id, company_name FROM customers WHERE id = ? LIMIT 1')
     .bind(value.customerId)
-    .first<{ id: string; primary_branch_id: string | null }>();
+    .first<{ id: string; primary_branch_id: string | null; company_name: string | null }>();
   if (!customer) throw new AdminAuthError(404, 'customer_not_found');
+  if (!value.legalBusinessName) value.legalBusinessName = text(customer.company_name, 200);
   if (value.propertyId) {
     const property = await db
       .prepare('SELECT id FROM properties WHERE id = ? AND customer_id = ? LIMIT 1')
@@ -547,10 +632,12 @@ export async function createCommercialProposal(
     .prepare(
       `INSERT INTO commercial_proposals
        (id, branch_id, customer_id, property_id, proposal_number, title, status, version,
-        billing_frequency, payment_terms, tax_rate_bps, discount_cents,
+        service_type, billing_frequency, payment_terms, payment_arrangement, tax_rate_bps, discount_cents,
         recurring_total_cents, one_time_total_cents, first_invoice_total_cents,
-        expiration_date, notes, terms, exclusions, scope_json, created_by_admin_user_id)
-       VALUES (?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        expiration_date, notes, terms, exclusions, scope_json, legal_business_name, signer_title,
+        billing_contact_name, billing_contact_email, responsible_payer, facility_contact_name,
+        facility_contact_email, facility_contact_phone, access_custody, signer_name, created_by_admin_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
@@ -559,8 +646,10 @@ export async function createCommercialProposal(
       value.propertyId || null,
       proposalNumber,
       value.title,
+      value.serviceType,
       value.billingFrequency,
       value.paymentTerms,
+      value.paymentArrangement,
       value.taxRateBps,
       totals.discountCents,
       totals.recurringTotalCents,
@@ -571,8 +660,22 @@ export async function createCommercialProposal(
       value.terms ?? '',
       value.scope.exclusions,
       JSON.stringify(value.scope),
+      value.legalBusinessName,
+      value.signerTitle,
+      value.billingContactName,
+      value.billingContactEmail,
+      value.responsiblePayer,
+      value.facilityContactName,
+      value.facilityContactEmail,
+      value.facilityContactPhone,
+      value.accessCustody ? 1 : 0,
+      value.signerName,
       actor.id,
     )
+    .run();
+  await db
+    .prepare("UPDATE commercial_proposals SET invoice_arrangement_status = ? WHERE id = ?")
+    .bind(value.paymentArrangement === 'net_15' ? 'requested' : 'not_requested', id)
     .run();
   await audit(db, {
     actorUserId: actor.id,
@@ -603,18 +706,23 @@ export async function updateCommercialProposal(
   await db
     .prepare(
       `UPDATE commercial_proposals SET
-         property_id = ?, title = ?, status = 'draft', billing_frequency = ?, payment_terms = ?,
-         tax_rate_bps = ?, discount_cents = ?, recurring_total_cents = ?, one_time_total_cents = ?,
-         first_invoice_total_cents = ?, expiration_date = ?, notes = ?, terms = ?, exclusions = ?,
-         scope_json = ?, snapshot_json = ?, content_sha256 = ?, signing_request_id = NULL,
-         updated_at = ?
+         property_id = ?, title = ?, status = 'draft', service_type = ?, billing_frequency = ?,
+         payment_terms = ?, payment_arrangement = ?, tax_rate_bps = ?, discount_cents = ?,
+         recurring_total_cents = ?, one_time_total_cents = ?, first_invoice_total_cents = ?,
+         expiration_date = ?, notes = ?, terms = ?, exclusions = ?, scope_json = ?,
+         legal_business_name = ?, signer_title = ?, billing_contact_name = ?, billing_contact_email = ?,
+         responsible_payer = ?, facility_contact_name = ?, facility_contact_email = ?,
+         facility_contact_phone = ?, access_custody = ?, signer_name = ?, snapshot_json = ?, content_sha256 = ?,
+         signing_request_id = NULL, updated_at = ?
        WHERE id = ?`,
     )
     .bind(
       value.propertyId || null,
       value.title,
+      value.serviceType,
       value.billingFrequency,
       value.paymentTerms,
+      value.paymentArrangement,
       value.taxRateBps,
       totals.discountCents,
       totals.recurringTotalCents,
@@ -625,17 +733,69 @@ export async function updateCommercialProposal(
       value.terms ?? '',
       value.scope.exclusions,
       JSON.stringify(value.scope),
+      value.legalBusinessName,
+      value.signerTitle,
+      value.billingContactName,
+      value.billingContactEmail,
+      value.responsiblePayer,
+      value.facilityContactName,
+      value.facilityContactEmail,
+      value.facilityContactPhone,
+      value.accessCustody ? 1 : 0,
+      value.signerName,
       snapshot,
       await sha256(snapshot),
       new Date().toISOString(),
       id,
     )
     .run();
+  await db
+    .prepare("UPDATE commercial_proposals SET invoice_arrangement_status = ? WHERE id = ?")
+    .bind(value.paymentArrangement === 'net_15' ? 'requested' : 'not_requested', id)
+    .run();
   await audit(db, {
     actorUserId: actor.id,
     action: 'commercial.proposal_updated',
     entityType: 'commercial_proposal',
     entityId: id,
+  });
+}
+
+export async function approveCommercialInvoiceArrangement(
+  db: D1Database,
+  actor: AdminActor,
+  proposalId: string,
+): Promise<void> {
+  if (actor.role !== 'owner') throw new AdminAuthError(403, 'owner_required');
+  const row = await proposalRow(db, actor, proposalId);
+  if (!row) throw new AdminAuthError(404, 'proposal_not_found');
+  if (String(row.payment_arrangement ?? '') !== 'net_15') {
+    throw new AdminAuthError(409, 'invoice_arrangement_not_requested');
+  }
+  const timestamp = new Date().toISOString();
+  await db
+    .prepare(
+      `UPDATE commercial_proposals SET invoice_arrangement_status = 'approved',
+         invoice_arrangement_approved_at = ?, invoice_arrangement_approved_by_admin_user_id = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(timestamp, actor.id, timestamp, proposalId)
+    .run();
+  if (row.contract_id) {
+    await db
+      .prepare(
+        `UPDATE commercial_contracts SET invoice_arrangement_status = 'approved',
+           invoice_arrangement_approved_at = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(timestamp, timestamp, String(row.contract_id))
+      .run();
+  }
+  await audit(db, {
+    actorUserId: actor.id,
+    action: 'commercial.invoice_arrangement_approved',
+    entityType: 'commercial_proposal',
+    entityId: proposalId,
   });
 }
 
@@ -776,6 +936,80 @@ async function customerEmail(db: D1Database, customerId: string): Promise<string
   return String(row?.value ?? '').trim().toLowerCase();
 }
 
+export async function createCommercialSigningBundle(
+  db: D1Database,
+  actorId: string,
+  serviceType: CommercialServiceType,
+  proposalNumber: string,
+  version: number,
+  html: string,
+): Promise<{ bundleId: string; templateId: string }> {
+  const code = bundleCodeFor(serviceType);
+  const base = await db
+    .prepare(
+      "SELECT id FROM document_bundles WHERE code = ? AND subject_type = 'customer' AND status = 'active' LIMIT 1",
+    )
+    .bind(code)
+    .first<{ id: string }>();
+  if (!base?.id) throw new AdminAuthError(409, 'commercial_packet_not_active');
+  const bundleCode = `commercial-proposal-${proposalNumber.toLowerCase()}`;
+  const existingBundle = await db
+    .prepare("SELECT id FROM document_bundles WHERE code = ? LIMIT 1")
+    .bind(bundleCode)
+    .first<{ id: string }>();
+  let bundleId = existingBundle?.id ?? '';
+  if (!bundleId) {
+    const duplicated = await duplicateBundle(db, actorId, base.id, {
+      name: `Commercial proposal ${proposalNumber}`,
+      code: bundleCode,
+    });
+    bundleId = duplicated.id;
+  }
+  const familyKey = `commercial-proposal-${proposalNumber.toLowerCase()}`;
+  const existingSchedules = await db
+    .prepare(
+      `SELECT i.template_id, t.content_text
+       FROM document_bundle_items i
+       JOIN document_templates t ON t.id = i.template_id
+       WHERE i.bundle_id = ? AND t.category = 'commercial-facility-schedule'`,
+    )
+    .bind(bundleId)
+    .all<{ template_id: string; content_text: string }>();
+  const existing = (existingSchedules.results ?? [])[0];
+  let templateId = '';
+  if (existing && String(existing.content_text ?? '') === html) {
+    templateId = String(existing.template_id);
+  } else {
+    const created = await createTemplate(db, actorId, {
+      title: `Commercial Facility Schedule ? ${proposalNumber}`,
+      category: 'commercial-facility-schedule',
+      version: `v${version}.${Date.now()}`,
+      contentText: html,
+      signerParty: 'customer',
+      familyKey,
+      legalReviewStatus: 'owner_approved',
+      ...(existing ? { supersedesTemplateId: String(existing.template_id) } : {}),
+    });
+    templateId = created.id;
+    await approveTemplate(db, actorId, templateId);
+    if (existing) {
+      await db
+        .prepare('DELETE FROM document_bundle_items WHERE bundle_id = ? AND template_id = ?')
+        .bind(bundleId, String(existing.template_id))
+        .run();
+    }
+  }
+  await addBundleItem(db, actorId, {
+    bundleId,
+    templateId,
+    sortOrder: 100,
+    required: true,
+    enforcementStage: 'before_payment',
+    perBooking: true,
+  });
+  return { bundleId, templateId };
+}
+
 export async function sendCommercialProposal(
   db: D1Database,
   actor: AdminActor,
@@ -801,74 +1035,59 @@ export async function sendCommercialProposal(
   const html = renderProposalHtml({
     proposalNumber: String(row.proposal_number),
     title: String(row.title),
-    customerName: customerName(row),
+    customerName: String(row.legal_business_name ?? '').trim() || customerName(row),
     propertyLine: propertyLine(row),
+    serviceType: (String(row.service_type ?? 'commercial') as CommercialServiceType) || 'commercial',
     billingFrequency: String(row.billing_frequency) as BillingFrequency,
     paymentTerms: String(row.payment_terms),
+    paymentArrangement: (String(row.payment_arrangement ?? 'pay_now') as PaymentArrangement) || 'pay_now',
     expirationDate: String(row.expiration_date ?? ''),
     notes: String(row.notes ?? ''),
     terms: String(row.terms ?? ''),
+    legalBusinessName: String(row.legal_business_name ?? ''),
+    signerName: String(row.signer_name ?? ''),
+    signerTitle: String(row.signer_title ?? ''),
+    billingContactName: String(row.billing_contact_name ?? ''),
+    billingContactEmail: String(row.billing_contact_email ?? ''),
+    responsiblePayer: String(row.responsible_payer ?? ''),
+    facilityContactName: String(row.facility_contact_name ?? ''),
+    facilityContactEmail: String(row.facility_contact_email ?? ''),
+    facilityContactPhone: String(row.facility_contact_phone ?? ''),
+    accessCustody: Number(row.access_custody ?? 0) === 1,
     scope,
     totals,
   });
-  let templateId: string;
-  const existingTemplate = await db
-    .prepare(
-      "SELECT id FROM document_templates WHERE family_key = ? AND status = 'approved' LIMIT 1",
-    )
-    .bind(`commercial-proposal-${String(row.proposal_number).toLowerCase()}`)
-    .first<{ id: string }>();
-  if (existingTemplate) {
-    templateId = existingTemplate.id;
-  } else {
-    const created = await createTemplate(db, actor.id, {
-      title: `Commercial Service Agreement — ${String(row.proposal_number)}`,
-      category: 'commercial-proposal',
-      version: `v${row.version}`,
-      contentText: html,
-      signerParty: 'customer',
-      familyKey: `commercial-proposal-${String(row.proposal_number).toLowerCase()}`,
-      legalReviewStatus: 'owner_approved',
-    });
-    templateId = created.id;
-    await approveTemplate(db, actor.id, templateId);
-  }
-  let bundleId = (
-    await db
-      .prepare("SELECT id FROM document_bundles WHERE code = ? LIMIT 1")
-      .bind(`commercial-proposal-${String(row.proposal_number).toLowerCase()}`)
-      .first<{ id: string }>()
-  )?.id ?? '';
-  if (!bundleId) {
-    const bundle = await createBundle(db, actor.id, {
-      code: `commercial-proposal-${String(row.proposal_number).toLowerCase()}`,
-      name: `Commercial Proposal ${String(row.proposal_number)}`,
-      subjectType: 'customer',
-      purpose: 'customer',
-      packetType: 'standard',
-      instructions: 'Review the proposal and sign to accept the commercial service agreement.',
-    });
-    bundleId = bundle.id;
-  }
-  await addBundleItem(db, actor.id, {
-    bundleId,
-    templateId,
-    sortOrder: 0,
-    required: true,
-    enforcementStage: 'before_confirmation',
-    perBooking: true,
-  });
+  const serviceType = (String(row.service_type ?? 'commercial') as CommercialServiceType) || 'commercial';
+  const { bundleId } = await createCommercialSigningBundle(
+    db,
+    actor.id,
+    serviceType,
+    String(row.proposal_number),
+    Number(row.version) || 1,
+    html,
+  );
   const request = await createSigningRequest(
     db,
     {
       subjectType: 'customer',
       customerId: String(row.customer_id),
       ...(row.property_id ? { propertyId: String(row.property_id) } : {}),
-      serviceCode: 'commercial-cleaning',
+      serviceCode: serviceCodeFor(serviceType),
+      frequency: String(row.billing_frequency ?? ''),
       bookingReference: String(row.proposal_number),
       email,
+      customerLegalName: String(row.legal_business_name ?? '').trim() || customerName(row),
+      signerTitle: String(row.signer_title ?? ''),
+      accessAuthorization: Number(row.access_custody ?? 0) === 1,
     },
-    { createdByAdminUserId: actor.id, bundleId },
+    {
+      createdByAdminUserId: actor.id,
+      bundleId,
+      variables: {
+        'customer.legal_name': String(row.legal_business_name ?? '').trim() || customerName(row),
+        'property.address': propertyLine(row),
+      },
+    },
   );
   if (!request.required || !request.requestId || !request.token) {
     throw new AdminAuthError(409, 'signing_request_unavailable');
@@ -1007,8 +1226,9 @@ export async function createCommercialContract(
        (id, proposal_id, branch_id, customer_id, property_id, status, start_date,
         billing_frequency, payment_terms, recurring_total_cents, one_time_total_cents,
         discount_cents, first_invoice_total_cents, tax_rate_bps,
-        next_invoice_date, scope_json, snapshot_json, notes, created_by_admin_user_id)
-       VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        next_invoice_date, scope_json, snapshot_json, notes, invoice_arrangement_status,
+        invoice_arrangement_approved_at, created_by_admin_user_id)
+       VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
@@ -1028,6 +1248,8 @@ export async function createCommercialContract(
       JSON.stringify(accepted.scope),
       accepted.snapshotJson,
       text(input.notes, 1000),
+      String(row.invoice_arrangement_status ?? 'not_requested'),
+      row.invoice_arrangement_approved_at ?? null,
       actor.id,
     )
     .run();
@@ -1077,6 +1299,13 @@ export async function generateContractInvoice(
     .first<Record<string, unknown>>();
   if (!contract) throw new AdminAuthError(404, 'contract_not_found');
   if (String(contract.status) !== 'active') throw new AdminAuthError(409, 'contract_not_active');
+  const arrangementStatus = String(contract.invoice_arrangement_status ?? 'not_requested');
+  if (arrangementStatus === 'requested') {
+    throw new AdminAuthError(409, 'invoice_arrangement_not_approved');
+  }
+  if (arrangementStatus === 'declined') {
+    throw new AdminAuthError(409, 'invoice_arrangement_declined');
+  }
   if (actor.role !== 'owner' && actor.branchId && String(contract.branch_id) !== actor.branchId) {
     throw new AdminAuthError(403, 'branch_scope_denied');
   }
@@ -1305,14 +1534,15 @@ export async function addPropertyContact(
   await db
     .prepare(
       `INSERT INTO property_contacts
-       (id, customer_id, property_id, name, role, email, phone, is_primary, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, customer_id, property_id, name, title, role, email, phone, is_primary, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
       property.customer_id,
       propertyId,
       name,
+      text(input.title, 120),
       role,
       email,
       text(input.phone, 40),

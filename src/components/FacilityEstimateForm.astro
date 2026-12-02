@@ -499,6 +499,27 @@ const facilityStepDescriptions = church
       </div>
     </div>
 
+    <div class="field-row field-row--2">
+      <div class="field">
+        <label for="fac-authorized-title">Your title <span class="text-muted">(authorized representative)</span></label>
+        <input class="input" id="fac-authorized-title" name="authorized_representative_title" type="text" autocomplete="organization-title" placeholder="Facilities Director" />
+      </div>
+      <div class="field">
+        <label for="fac-billing-email">Billing email <span class="text-muted">(if different)</span></label>
+        <input class="input" id="fac-billing-email" name="billing_contact_email" type="email" autocomplete="email" placeholder="billing@example.com" />
+      </div>
+    </div>
+
+    <label class="checkbox">
+      <input type="checkbox" name="authorized_ack" value="yes" required />
+      I am authorized to request cleaning service for this facility and to receive the proposal and agreement.
+    </label>
+
+    <label class="checkbox">
+      <input type="checkbox" name="access_authorization" value="yes" />
+      Sparkling Standard will retain keys, fobs, badges or access cards for this facility (requires the key custody authorization).
+    </label>
+
     <div class="facility-review" data-facility-review aria-live="polite">
       <h3 class="facility-review__title">Your request summary</h3>
       <ul class="summary-list" data-facility-review-lines>

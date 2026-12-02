@@ -155,6 +155,8 @@ function contractScope(contract: ContractRow): ProposalScope {
           equipment: String(scope.equipment ?? ''),
           crewRequirements: String(scope.crewRequirements ?? ''),
           scheduleNotes: String(scope.scheduleNotes ?? ''),
+          accessArrangements: String(scope.accessArrangements ?? ''),
+          specialRequirements: String(scope.specialRequirements ?? ''),
           exclusions: String(scope.exclusions ?? ''),
         };
       }
@@ -170,6 +172,8 @@ function contractScope(contract: ContractRow): ProposalScope {
     equipment: '',
     crewRequirements: '',
     scheduleNotes: '',
+    accessArrangements: '',
+    specialRequirements: '',
     exclusions: '',
   };
 }

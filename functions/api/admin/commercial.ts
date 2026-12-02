@@ -19,6 +19,7 @@ import {
   sendCommercialProposal,
   syncProposalSigningStatus,
   updateCommercialProposal,
+  approveCommercialInvoiceArrangement,
 } from '../../../src/lib/commercial/service.ts';
 import {
   approveCommercialSchedule,
@@ -29,11 +30,20 @@ import {
   type CommercialScheduleInput,
 } from '../../../src/lib/commercial/scheduling.ts';
 import { samePropertyAddress } from '../../../src/lib/address/address-key.ts';
+import { listCommercialAssets } from '../../../src/lib/commercial/assets.ts';
+import {
+  listCommercialDeliveries,
+  previewCommercialPacket,
+  sendCommercialPacket,
+} from '../../../src/lib/commercial/delivery.ts';
 
 interface Env extends AdminDbEnv {
   RESEND_API_KEY?: string;
   RESEND_FROM_EMAIL?: string;
   PUBLIC_SITE_URL?: string;
+  DOCUMENTS_BUCKET?: {
+    get?: (key: string) => Promise<{ arrayBuffer?: () => Promise<ArrayBuffer> } | null>;
+  };
 }
 
 function json(body: unknown, status = 200): Response {
@@ -146,6 +156,22 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     const url = new URL(context.request.url);
     const view = text(url.searchParams.get('view'), 30) || 'all';
     const scopeBranch = actor.role === 'owner' ? null : actor.branchId;
+    if (view === 'sales_assets') {
+      const visibility = url.searchParams.get('visibility');
+      const assets = await listCommercialAssets(db, {
+        ...(visibility ? { visibility } : {}),
+        includeArchived: url.searchParams.get('includeArchived') === '1',
+      });
+      return json({ ok: true, assets });
+    }
+    if (view === 'deliveries') {
+      const deliveries = await listCommercialDeliveries(
+        db,
+        url.searchParams.get('customerId') ?? undefined,
+        url.searchParams.get('proposalId') ?? undefined,
+      );
+      return json({ ok: true, deliveries });
+    }
     if (view === 'proposal_preview') {
       const id = text(url.searchParams.get('id'), 100);
       const proposal = await getCommercialProposal(db, actor, id);
@@ -159,16 +185,29 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         proposalNumber: String(proposal.proposal_number),
         title: String(proposal.title),
         customerName:
+          String(proposal.legal_business_name ?? '').trim() ||
           String(proposal.company_name ?? '').trim() ||
           [proposal.first_name, proposal.last_name].filter(Boolean).join(' '),
         propertyLine: [proposal.property_label, proposal.line1, proposal.city, proposal.state, proposal.postal_code]
           .filter(Boolean)
           .join(', '),
+        serviceType: (String(proposal.service_type ?? 'commercial') as never),
         billingFrequency: String(proposal.billing_frequency) as never,
         paymentTerms: String(proposal.payment_terms),
+        paymentArrangement: (String(proposal.payment_arrangement ?? 'pay_now') as never),
         expirationDate: String(proposal.expiration_date ?? ''),
         notes: String(proposal.notes ?? ''),
         terms: String(proposal.terms ?? ''),
+        legalBusinessName: String(proposal.legal_business_name ?? ''),
+        signerName: String(proposal.signer_name ?? ''),
+        signerTitle: String(proposal.signer_title ?? ''),
+        billingContactName: String(proposal.billing_contact_name ?? ''),
+        billingContactEmail: String(proposal.billing_contact_email ?? ''),
+        responsiblePayer: String(proposal.responsible_payer ?? ''),
+        facilityContactName: String(proposal.facility_contact_name ?? ''),
+        facilityContactEmail: String(proposal.facility_contact_email ?? ''),
+        facilityContactPhone: String(proposal.facility_contact_phone ?? ''),
+        accessCustody: Number(proposal.access_custody ?? 0) === 1,
         scope,
         totals,
       });
@@ -247,6 +286,33 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     const needsFinance = action === 'generate_invoice';
     const actor = await requireActor(db, context.request, needsFinance ? 'finance.write' : 'booking.write');
     requireCsrf(context.request, actor);
+    if (action === 'preview_packet') {
+      const preview = await previewCommercialPacket(db, {
+        packetKind: text(body.packetKind, 80) || 'marketing',
+        assetIds: Array.isArray(body.assetIds) ? body.assetIds.map((id) => text(id, 100)) : [],
+        recipient: text(body.recipient, 200),
+        customerName: text(body.customerName, 200),
+        introduction: text(body.introduction, 4000),
+        includePrivate: body.includePrivate === true,
+      });
+      return json({ ok: true, preview });
+    }
+    if (action === 'send_packet') {
+      const customerId = text(body.customerId, 100);
+      const proposalId = text(body.proposalId, 100);
+      const result = await sendCommercialPacket(db, context.env, actor, {
+        packetKind: text(body.packetKind, 80) || 'marketing',
+        assetIds: Array.isArray(body.assetIds) ? body.assetIds.map((id) => text(id, 100)) : [],
+        recipient: text(body.recipient, 200),
+        ...(customerId ? { customerId } : {}),
+        ...(proposalId ? { proposalId } : {}),
+        customerName: text(body.customerName, 200),
+        introduction: text(body.introduction, 4000),
+        includePrivate: body.includePrivate === true,
+        subject: text(body.subject, 200),
+      });
+      return json({ ok: result.status === 'sent', ...result }, result.status === 'sent' ? 200 : result.status === 'not_configured' ? 503 : 502);
+    }
     if (action === 'create_proposal') {
       const result = await createCommercialProposal(db, actor, body);
       return json({ ok: true, ...result });
@@ -275,6 +341,10 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       const status = await syncProposalSigningStatus(db, text(body.id, 100));
       return json({ ok: true, status });
     }
+    if (action === 'approve_invoice_arrangement') {
+      await approveCommercialInvoiceArrangement(db, actor, text(body.id, 100));
+      return json({ ok: true });
+    }
     if (action === 'create_contract') {
       const result = await createCommercialContract(db, actor, text(body.proposalId, 100), {
         ...(text(body.startDate, 10) ? { startDate: text(body.startDate, 10) } : {}),
@@ -282,16 +352,31 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       });
       return json({ ok: true, ...result });
     }
-    if (action === 'generate_invoice') {
-      const invoice = await generateContractInvoice(db, actor, text(body.contractId, 100));
-      await audit(db, {
-        actorUserId: actor.id,
-        action: 'commercial.invoice_generated',
-        entityType: 'invoice',
-        entityId: invoice.invoiceId,
-        detail: text(body.contractId, 100),
-      });
-      return json({ ok: true, invoice });
+    if (action === 'generate_invoice' || action === 'generate_checkout_invoice') {
+      const contractId = text(body.contractId, 100);
+      try {
+        const invoice = await generateContractInvoice(db, actor, contractId);
+        await audit(db, {
+          actorUserId: actor.id,
+          action: 'commercial.invoice_generated',
+          entityType: 'invoice',
+          entityId: invoice.invoiceId,
+          detail: contractId,
+        });
+        return json({ ok: true, invoice });
+      } catch (error) {
+        if (action !== 'generate_checkout_invoice') throw error;
+        if (!(error instanceof AdminAuthError) || error.code !== 'contract_period_already_invoiced') throw error;
+        const existing = await db
+          .prepare(
+            `SELECT invoice_id FROM commercial_contract_invoices
+             WHERE contract_id = ? ORDER BY period_start DESC LIMIT 1`,
+          )
+          .bind(contractId)
+          .first<{ invoice_id: string }>();
+        if (!existing?.invoice_id) throw error;
+        return json({ ok: true, invoiceId: existing.invoice_id, reused: true });
+      }
     }
     if (action === 'preview_schedule') {
       const preview = await previewCommercialSchedule(

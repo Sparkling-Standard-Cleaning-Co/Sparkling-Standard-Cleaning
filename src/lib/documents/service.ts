@@ -79,6 +79,7 @@ export interface DocumentSubjectContext {
   agreementVersion?: string;
   effectiveDate?: string;
   signatureName?: string;
+  signerTitle?: string;
 }
 
 export interface TemplateRow extends Record<string, unknown> {
@@ -1042,9 +1043,14 @@ export async function evaluateDocumentGate(
   }
   const { bundle, requirements } = await activeRequirements(db, context);
   const applicable = requirements.filter((item) => item.required && stageApplies(item.stage, stage));
+  const service = normalizedService(context.serviceCode ?? '', context.frequency);
+  const requiresPacket =
+    context.subjectType === 'customer' &&
+    ['commercial', 'church', 'property_management'].includes(service) &&
+    (stage === 'before_payment' || stage === 'before_confirmation');
   if (!bundle || applicable.length === 0) {
     return {
-      satisfied: true,
+      satisfied: !requiresPacket,
       bundleCode: bundle ? String(bundle.code) : '',
       stage,
       requirements,
@@ -1391,10 +1397,11 @@ export async function createSigningRequest(
     await db
       .prepare(
         `INSERT INTO signing_request_contacts
-         (signing_request_id, legal_name, email, phone, updated_at)
-         VALUES (?, ?, ?, ?, ?)
+         (signing_request_id, legal_name, title, email, phone, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(signing_request_id) DO UPDATE SET
            legal_name = excluded.legal_name,
+           title = excluded.title,
            email = excluded.email,
            phone = excluded.phone,
            updated_at = excluded.updated_at`,
@@ -1402,6 +1409,7 @@ export async function createSigningRequest(
       .bind(
         id,
         text(variableValues['customer.legal_name'], 200),
+        text(context.signerTitle, 120),
         text(variableValues['customer.email'], 200).toLowerCase(),
         text(variableValues['customer.phone'], 40),
         now(),

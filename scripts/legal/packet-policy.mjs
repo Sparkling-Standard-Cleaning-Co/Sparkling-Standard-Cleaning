@@ -24,6 +24,9 @@ export const ACTIVE_CUSTOMER_PACKET_CODES = new Set([
   'customer.residential',
   'customer.recurring',
   'customer.move_in_out',
+  'customer.commercial',
+  'customer.church',
+  'customer.property_management',
 ]);
 
 function booleanFlag(value) {
@@ -62,8 +65,9 @@ export function normalizePacket(packet) {
     subjectType,
     items,
     // Employee onboarding is imported for the admin composer but stays
-    // inactive until its own production acceptance run. Only the four
-    // residential service packets are active in this release.
+    // inactive until its own production acceptance run. The commercial,
+    // church and property-management packets were activated by the owner's
+    // 2026-12-01 commercial sales decision after their acceptance gates.
     status:
       subjectType === 'customer' && ACTIVE_CUSTOMER_PACKET_CODES.has(String(packet.code))
         ? 'active'

@@ -397,6 +397,10 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
       default:
         return [
           {
+            name: 'authorized_ack',
+            message: 'Confirm that you are authorized to request cleaning service for this facility.',
+          },
+          {
             name: 'termsAccepted',
             message: 'Please agree to the Terms and Conditions and applicable Policies to continue.',
           },
@@ -1210,6 +1214,15 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
       organization,
       name: field('name'),
       contact_role: field('contact_role'),
+      authorized_representative_title: field('authorized_representative_title'),
+      authorized_ack: host.querySelector<HTMLInputElement>('input[name="authorized_ack"]')?.checked ? 'yes' : 'no',
+      access_authorization: host.querySelector<HTMLInputElement>('input[name="access_authorization"]')?.checked ? 'yes' : 'no',
+      billing_contact_name: field('name'),
+      billing_contact_email: field('billing_contact_email') || field('email'),
+      responsible_payer: organization,
+      facility_contact_name: field('name'),
+      facility_contact_email: field('email'),
+      facility_contact_phone: field('phone'),
       phone: field('phone'),
       email: field('email'),
       terms_accepted: host.querySelector<HTMLInputElement>('input[name="termsAccepted"]')?.checked
@@ -1379,7 +1392,7 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
   updateSummary();
   void (async () => {
     try {
-      const response = await fetch('/api/estimate-checkout', { headers: { Accept: 'application/json' } });
+      const response = await fetch('/api/estimate-checkout?facility=1', { headers: { Accept: 'application/json' } });
       const data = (await response.json().catch(() => ({}))) as { ok?: boolean; enabled?: boolean };
       paymentEnabled =
         commercialTierConfig.facilityOnlinePaymentEnabled &&

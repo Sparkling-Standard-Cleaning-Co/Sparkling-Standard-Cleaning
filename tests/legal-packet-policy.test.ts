@@ -41,6 +41,16 @@ const data = normalizeImport({
       items: [{ id: 'LEG-D25F29B4', required: 1, stage: 'before_confirmation', perBooking: 0 }],
     },
     {
+      code: 'customer.church',
+      subjectType: 'customer',
+      items: [{ id: 'LEG-9F30E030', required: 1, stage: 'before_confirmation', perBooking: 0 }],
+    },
+    {
+      code: 'customer.property_management',
+      subjectType: 'customer',
+      items: [{ id: 'LEG-PM-2026-11', required: 1, stage: 'before_confirmation', perBooking: 0 }],
+    },
+    {
       code: 'employee.onboarding',
       subjectType: 'employee',
       items: [{ id: 'LEG-2E96A176', required: 1, stage: 'before_employee_activation', perBooking: 0 }],
@@ -67,7 +77,7 @@ test('booking-specific customer documents require a signature for each booking',
   assert.ok(PER_BOOKING_DOCUMENT_IDS.has('LEG-6C749FA3'));
 });
 
-test('only the four verified residential packets are active for this release', () => {
+test('the approved residential, commercial, church and property-management packets are active', () => {
   const active = data.packets.filter((packet: { status: string }) => packet.status === 'active');
   assert.deepEqual(
     active.map((packet: { code: string }) => packet.code).sort(),

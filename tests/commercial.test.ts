@@ -7,10 +7,17 @@ import { DatabaseSync } from 'node:sqlite';
 import type { D1Database, D1PreparedStatement, D1Result } from '../src/lib/admin/d1.ts';
 import type { AdminActor } from '../src/lib/admin/operations.ts';
 import {
+  activeRequirements,
+  evaluateDocumentGate,
+} from '../src/lib/documents/service.ts';
+import { buildFacilityScheduleHtml } from '../src/lib/commercial/facility-schedule.ts';
+import { previewCommercialPacket } from '../src/lib/commercial/delivery.ts';
+import {
   addPropertyContact,
   addWalkthrough,
   calculateProposalTotals,
   createCommercialContract,
+  approveCommercialInvoiceArrangement,
   createCommercialProposal,
   generateContractInvoice,
   getCommercialProposal,
@@ -46,6 +53,24 @@ class SqlStatement implements D1PreparedStatement {
 class TestD1 implements D1Database {
   readonly raw = new DatabaseSync(':memory:');
   prepare(query: string): D1PreparedStatement { return new SqlStatement(this.raw, query); }
+}
+
+function seedCommercialPacket(database: TestD1): void {
+  database.raw.prepare(
+    "INSERT INTO document_templates (id, title, category, version, status, source_kind, content_text, content_sha256, signer_party, legal_review_status) VALUES ('doc_core_terms', 'Core Cleaning Service Terms', 'Customer - Core', '2026-11-23.customer-release.v1', 'approved', 'text', 'Approved core terms.', 'hash-core', 'customer', 'owner_approved')",
+  ).run();
+  database.raw.prepare(
+    "INSERT INTO document_bundles (id, code, name, subject_type, status, service_category, is_system) VALUES ('bundle_commercial', 'customer.commercial', 'Commercial Packet', 'customer', 'active', 'commercial', 0)",
+  ).run();
+  database.raw.prepare(
+    "INSERT INTO document_templates (id, title, category, version, status, source_kind, content_text, content_sha256, signer_party, legal_review_status) VALUES ('doc_key_custody', 'Commercial Key Custody and Access Authorization', 'Customer - Commercial Access', '2026-11-23.customer-release.v1', 'approved', 'text', 'Approved key custody terms.', 'hash-key', 'customer', 'owner_approved')",
+  ).run();
+  database.raw.prepare(
+    "INSERT INTO document_bundle_items (bundle_id, template_id, sort_order, required, enforcement_stage, per_booking) VALUES ('bundle_commercial', 'doc_core_terms', 0, 1, 'before_payment', 0)",
+  ).run();
+  database.raw.prepare(
+    "INSERT INTO document_bundle_items (bundle_id, template_id, sort_order, required, enforcement_stage, per_booking, condition_key, condition_value) VALUES ('bundle_commercial', 'doc_key_custody', 10, 1, 'before_payment', 1, 'access_authorization', 'yes')",
+  ).run();
 }
 
 const actor: AdminActor = {
@@ -140,6 +165,7 @@ function proposalInput(overrides: Record<string, unknown> = {}): Record<string, 
 
 test('sending a published proposal creates an approved agreement and signing request', async () => {
   const database = db();
+  seedCommercialPacket(database);
   const created = await createCommercialProposal(database, actor, proposalInput());
   await publishCommercialProposal(database, actor, created.id);
   const sent = await sendCommercialProposal(database, actor, created.id, {});
@@ -444,4 +470,163 @@ test('a commercial contract can preview and generate a recurring service schedul
     deps,
   );
   assert.equal(paused.status, 'paused');
+});
+
+
+test('new commercial proposals receive approved standard terms and identity fields', async () => {
+  const database = db();
+  const created = await createCommercialProposal(database, actor, proposalInput({
+    terms: '',
+    serviceType: 'church',
+    legalBusinessName: 'Grace Community Church LLC',
+    signerName: 'Jordan Pastor',
+    signerTitle: 'Church Administrator',
+    billingContactName: 'Finance Office',
+    billingContactEmail: 'billing@grace.test',
+    responsiblePayer: 'Grace Community Church LLC',
+    facilityContactName: 'Jordan Pastor',
+    facilityContactEmail: 'jordan@grace.test',
+    facilityContactPhone: '8505550100',
+    accessCustody: true,
+    paymentArrangement: 'net_15',
+  }));
+  const proposal = await getCommercialProposal(database, actor, created.id);
+  assert.match(String(proposal.terms), /Church and Facility Cleaning Agreement/);
+  assert.equal(String(proposal.service_type), 'church');
+  assert.equal(String(proposal.legal_business_name), 'Grace Community Church LLC');
+  assert.equal(String(proposal.signer_name), 'Jordan Pastor');
+  assert.equal(String(proposal.signer_title), 'Church Administrator');
+  assert.equal(String(proposal.payment_arrangement), 'net_15');
+  assert.equal(String(proposal.invoice_arrangement_status), 'requested');
+  assert.equal(Number(proposal.access_custody), 1);
+});
+
+test('commercial document gate fails closed when the approved packet is missing', async () => {
+  const database = db();
+  const gate = await evaluateDocumentGate(database, {
+    subjectType: 'customer',
+    customerId: 'cust_commercial',
+    serviceCode: 'commercial-cleaning',
+  }, 'before_payment');
+  assert.equal(gate.satisfied, false);
+});
+
+test('commercial key custody is conditional on the access arrangement', async () => {
+  const database = db();
+  seedCommercialPacket(database);
+  const withoutCustody = await activeRequirements(database, {
+    subjectType: 'customer',
+    customerId: 'cust_commercial',
+    serviceCode: 'commercial-cleaning',
+    accessAuthorization: false,
+  });
+  assert.deepEqual(withoutCustody.requirements.map((item) => item.templateId), ['doc_core_terms']);
+  const withCustody = await activeRequirements(database, {
+    subjectType: 'customer',
+    customerId: 'cust_commercial',
+    serviceCode: 'commercial-cleaning',
+    accessAuthorization: true,
+  });
+  const key = withCustody.requirements.find((item) => item.templateId === 'doc_key_custody');
+  assert.ok(key);
+  assert.equal(key?.required, true);
+  assert.equal(key?.stage, 'before_payment');
+});
+
+test('facility schedule carries the customer, signer title, price and standard terms', () => {
+  const html = buildFacilityScheduleHtml({
+    fields: {
+      organization: 'Acme Facilities LLC',
+      name: 'Alex Manager',
+      authorized_representative_title: 'Facilities Director',
+      email: 'alex@acme.test',
+      phone: '8505550101',
+      service_address: '1 Office Way',
+      address_city: 'Pensacola',
+      address_state: 'FL',
+      zip: '32502',
+      facility_type: 'office',
+      cleanable_sqft: '2500',
+      restroom_fixtures: '6',
+      frequency: 'weekly',
+      condition: 'average',
+      flooring: 'mixed',
+      access_notes: 'Front desk check-in.',
+      quote_reference: 'FAC-CO-TEST',
+    },
+    amountCents: 35000,
+    cleaningAmountCents: 32600,
+    taxCents: 2400,
+    taxRatePercent: 7.5,
+    serviceType: 'commercial',
+    customerName: 'Acme Facilities LLC',
+    legalBusinessName: 'Acme Facilities LLC',
+    propertyLine: '1 Office Way, Pensacola, FL 32502',
+  });
+  assert.match(html, /Acme Facilities LLC/);
+  assert.match(html, /Facilities Director/);
+  assert.match(html, /Commercial Cleaning Service Agreement/);
+  assert.match(html, /First invoice total/);
+  assert.match(html, /\$350\.00/);
+});
+
+test('private packet assets require explicit owner approval', async () => {
+  const database = db();
+  database.raw.prepare(
+    "INSERT INTO commercial_sales_assets (id, kind, title, r2_key, filename, size_bytes, sha256, visibility) VALUES ('asset_private', 'private_w9', 'W-9', 'commercial-assets/private/w9.pdf', 'w9.pdf', 1000, 'hash', 'private')",
+  ).run();
+  await assert.rejects(
+    previewCommercialPacket(database, {
+      packetKind: 'private_vendor_documents',
+      assetIds: ['asset_private'],
+      recipient: 'client@example.test',
+      includePrivate: false,
+    }),
+    /private_asset_requires_approval/,
+  );
+  const preview = await previewCommercialPacket(database, {
+    packetKind: 'private_vendor_documents',
+    assetIds: ['asset_private'],
+    recipient: 'client@example.test',
+    includePrivate: true,
+  });
+  assert.equal(preview.attachments.length, 1);
+  assert.equal(preview.attachments[0]?.private, true);
+});
+
+
+test('a Net 15 invoice arrangement must be approved before invoice generation', async () => {
+  const database = db();
+  const created = await createCommercialProposal(database, actor, proposalInput({
+    paymentArrangement: 'net_15',
+  }));
+  await publishCommercialProposal(database, actor, created.id);
+  await approveCommercialInvoiceArrangement(database, actor, created.id);
+  const proposal = await getCommercialProposal(database, actor, created.id);
+  assert.equal(String(proposal.invoice_arrangement_status), 'approved');
+
+  const input = proposalInput({ paymentArrangement: 'net_15' });
+  const totals = calculateProposalTotals({
+    scope: input.scope,
+    taxRateBps: input.taxRateBps,
+    discountCents: input.discountCents,
+  });
+  database.raw.prepare(
+    "INSERT INTO commercial_contracts (id, proposal_id, branch_id, customer_id, property_id, status, start_date, billing_frequency, payment_terms, recurring_total_cents, one_time_total_cents, discount_cents, first_invoice_total_cents, tax_rate_bps, next_invoice_date, scope_json, snapshot_json, invoice_arrangement_status, created_by_admin_user_id) VALUES ('contract_net15', ?, 'branch_pensacola', 'cust_commercial', 'prop_a', 'active', '2026-12-01', 'monthly', 'Net 15', ?, ?, ?, ?, 750, '2026-12-01', ?, ?, 'requested', 'admin_owner')",
+  ).run(
+    created.id,
+    totals.recurringTotalCents,
+    totals.oneTimeTotalCents,
+    totals.discountCents,
+    totals.firstInvoiceTotalCents,
+    JSON.stringify(input.scope),
+    JSON.stringify({ scope: input.scope, totals }),
+  );
+  await assert.rejects(
+    generateContractInvoice(database, actor, 'contract_net15'),
+    /invoice_arrangement_not_approved/,
+  );
+  database.raw.prepare("UPDATE commercial_contracts SET invoice_arrangement_status = 'approved' WHERE id = 'contract_net15'").run();
+  const invoice = await generateContractInvoice(database, actor, 'contract_net15');
+  assert.ok(invoice.invoiceId);
 });

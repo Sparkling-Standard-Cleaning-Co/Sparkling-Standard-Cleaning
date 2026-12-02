@@ -115,6 +115,7 @@ function makeEnv(ledger: FakeLedger) {
     ROUTES_PROVIDER: 'mapmap',
     ROUTES_API_KEY: 'routes_test',
     REFERENCE_GAS_PRICE: '3.10',
+    COMMERCIAL_CHECKOUT_ACTIVATED: 'true',
   };
 }
 
@@ -411,17 +412,17 @@ test('a second checkout attempt supersedes the first active session for the same
   const db = checkoutDb();
   const env = { ...makeEnv(ledger), DB: db };
   const provider = providerStub();
-  const { fields: baseFields } = validFacilityInput();
+  const { fields: baseFields } = validResidentialInput('standard');
   const fields = withHold(baseFields, ledger);
 
   const first = await withFetch(provider.stub, () =>
-    onRequestPost({ request: jsonRequest({ fields, returnPath: '/estimate/commercial/' }), env } as never),
+    onRequestPost({ request: jsonRequest({ fields, returnPath: '/estimate/' }), env } as never),
   );
   assert.equal(first.status, 200);
 
   const secondFields = { ...fields, email: 'updated@example.test' };
   const second = await withFetch(provider.stub, () =>
-    onRequestPost({ request: jsonRequest({ fields: secondFields, returnPath: '/estimate/commercial/' }), env } as never),
+    onRequestPost({ request: jsonRequest({ fields: secondFields, returnPath: '/estimate/' }), env } as never),
   );
   assert.equal(second.status, 200);
   assert.equal(provider.postCount(), 2);

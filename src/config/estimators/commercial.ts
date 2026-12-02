@@ -56,7 +56,7 @@ export const commercialTierConfig: CommercialTierConfig = {
   // facility-verify.ts (server). Set false for a scope-review-only experience
   // with no numeric prices anywhere.
   numericEstimatesEnabled: true,
-  facilityOnlinePaymentEnabled: false,
+  facilityOnlinePaymentEnabled: true,
   tierA_maxCleanableSqft: 2500,
   tierB_maxCleanableSqft: 6000,
   tierC_triggers: {
