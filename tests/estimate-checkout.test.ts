@@ -74,8 +74,9 @@ function checkoutDb(): TestD1 {
   return db;
 }
 
-// The enabled facility path remains covered even though production ships with
-// facility online payment disabled until its own acceptance run.
+// The dormant facility checkout code remains regression-covered, but production
+// ships with facilityOnlinePaymentEnabled: false and the public estimator no longer
+// offers commercial payment or booking.
 (commercialTierConfig as { facilityOnlinePaymentEnabled: boolean }).facilityOnlinePaymentEnabled = true;
 
 let ip = 0;
@@ -1495,7 +1496,7 @@ test('pre-payment signing blocks checkout, then the resume token completes the s
   assert.equal(provider.postCount(), 1, 'hold expiration is checked before any new Stripe session');
 });
 
-test('facility online payment fails closed until its activation gate is on', async () => {
+test('public commercial checkout fails closed when the owner policy flag is off', async () => {
   const ledger = new FakeLedger();
   const env = makeEnv(ledger);
   const provider = providerStub();
@@ -1513,7 +1514,7 @@ test('facility online payment fails closed until its activation gate is on', asy
     assert.equal(response.status, 409);
     assert.equal(
       ((await response.json()) as { error?: string }).error,
-      'facility_payment_not_activated',
+      'commercial_checkout_disabled',
     );
     assert.equal(provider.postCount(), 0, 'no Stripe session is created');
   } finally {

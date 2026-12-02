@@ -14,8 +14,15 @@ the cleaning request.
 
 - Residential `/estimate/residential/` when the estimate produces a proposed price.
 - STR `/estimate/str/` when the turnover estimate produces a proposed price.
-- Commercial `/estimate/commercial/` only for a single-price **Tier A** preliminary total.
-- Church `/estimate/church/` only for a single-price **Tier A** preliminary total.
+
+**Commercial, church and property-management checkout is withdrawn (owner decision
+2026-12-02).** The public facility forms are preliminary planning ranges and
+**Request My Personalized Proposal** submissions only. They do not create a booking, hold an
+appointment, execute an agreement or open Stripe Checkout. `facilityOnlinePaymentEnabled` is
+`false` in code and `/api/estimate-checkout` fails closed for `facility_estimate` requests even
+if the legacy `COMMERCIAL_CHECKOUT_ACTIVATED` variable is present. The owner confirms the scope,
+schedule, agreement and invoice personally; commercial payment then runs through the secure
+owner-issued invoice payment link (or an explicitly approved Net 15 arrangement).
 
 Tier B ranges, Tier C scope reviews and residential custom-confirmation jobs remain
 reservation-only. The site never charges a range, a custom quote or an unknown amount.
@@ -26,8 +33,8 @@ reservation-only. The site never charges a range, a custom quote or an unknown a
   the same shared estimator configuration used by the page.
 - Residential/STR quotes are re-resolved and re-routed server-side. A changed pin, changed
   scope, stale configuration or a client price that does not match the server total is rejected.
-- Facility payments require a server-generated route and an exact Tier A total. No client
-  `travel_one_way_miles` value is trusted.
+- Public facility checkout is rejected server-side. No commercial/church/property-management
+  estimate can create a Stripe session through the public form.
 - The Stripe amount is built from the server result only.
 - Stripe-hosted Checkout handles card data. No card number touches this site.
 - The success URL is display-only. Payment is confirmed by the `checkout.session.completed`

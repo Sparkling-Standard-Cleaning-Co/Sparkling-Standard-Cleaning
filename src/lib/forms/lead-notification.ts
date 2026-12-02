@@ -219,8 +219,8 @@ function requestType(fields: Record<string, string>): string {
   const explicit = text(fields, 'request_type');
   if (explicit === 'facility_estimate') {
     return text(fields, 'estimate_status') === 'estimated'
-      ? 'Facility estimate request — preliminary price, not a booking'
-      : 'Facility estimate request — scope review, not a booking';
+      ? 'Facility proposal request - preliminary range, not a booking'
+      : 'Facility proposal request - scope review, not a booking';
   }
   if (explicit && REQUEST_LABELS[explicit]) return REQUEST_LABELS[explicit] as string;
   if (text(fields, 'recipient_name')) {
@@ -588,6 +588,9 @@ export function buildLeadNotification(fields: Record<string, string>): Record<st
   if (text(fields, 'payment_choice') === 'pay_now') {
     actions.push('Pay Now selected - verify the separate Stripe paid notice before scheduling');
   }
+  if (text(fields, 'payment_choice') === 'proposal_request' || text(fields, 'proposal_request') === 'yes') {
+    actions.push('Send the personalized commercial proposal - this is not a booking or a charge');
+  }
   if (!text(fields, 'recipient_name') && (text(fields, 'facility_type') || text(fields, 'organization'))) {
     actions.push('Schedule the walkthrough');
   }
@@ -632,7 +635,9 @@ export function buildLeadNotification(fields: Record<string, string>): Record<st
       'Inquiry — Payment preference',
       paymentChoice === 'pay_now'
         ? 'Pay Now selected - await the separate Stripe paid notice before treating this as paid'
-        : 'Reserve without upfront payment',
+        : paymentChoice === 'proposal_request'
+          ? 'Requested a personalized proposal - no booking, agreement or charge has been created'
+          : 'Reserve without upfront payment',
       'payment_choice',
     );
   }

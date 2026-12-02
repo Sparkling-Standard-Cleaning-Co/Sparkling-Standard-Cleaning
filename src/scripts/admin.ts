@@ -6,7 +6,11 @@ import {
 } from '../lib/password-policy.ts';
 import { loadPricingView } from './pricing-admin';
 import { loadBranchView } from './admin-branches';
-import { loadCommercial, openCommercialProposalFromCustomer } from './admin-commercial';
+import {
+  loadCommercial,
+  openCommercialPacketForCustomer,
+  openCommercialProposalFromCustomer,
+} from './admin-commercial';
 import { loadEmployees } from './admin-employees';
 import { adminConfirm, adminPrompt } from './admin-dialog';
 import './admin-address-autocomplete';
@@ -2280,7 +2284,7 @@ async function openLead(leadId: string): Promise<void> {
   const property = [lead.line1, lead.city, lead.state, lead.postal_code].filter(Boolean).join(', ');
   target.hidden = false;
   target.innerHTML = `<div class="admin-card"><div class="admin-detail-head"><h2 class="admin-section-title">${esc(name)}</h2><div class="admin-actions"><span class="admin-status">${esc(leadClassificationLabel(lead))}</span><button class="btn btn--ghost btn--small" type="button" data-admin-action="lead-close">Close</button></div></div>
-    <dl class="admin-definition"><dt>Type</dt><dd>${esc(titleCase(String(lead.request_type ?? '').replaceAll('_', ' ')))}</dd><dt>Status</dt><dd>${esc(titleCase(lead.status))}</dd><dt>Classification</dt><dd>${esc(leadClassificationLabel(lead))}</dd><dt>Reference</dt><dd>${esc(lead.quote_reference || '—')}</dd><dt>Delivery</dt><dd>${esc(lead.delivery_status)}${lead.last_delivery_error ? ` · ${esc(lead.last_delivery_error)}` : ''}</dd><dt>Created</dt><dd>${esc(dateTime(lead.created_at))}</dd><dt>Property</dt><dd>${esc(property || 'Not linked')}</dd><dt>Customer</dt><dd>${lead.customer_id ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(lead.customer_id)}">Open linked customer</button>` : 'Unlinked inquiry'}</dd></dl>
+    <dl class="admin-definition"><dt>Type</dt><dd>${esc(titleCase(String(lead.request_type ?? '').replaceAll('_', ' ')))}</dd><dt>Status</dt><dd>${esc(titleCase(lead.status))}</dd><dt>Classification</dt><dd>${esc(leadClassificationLabel(lead))}</dd><dt>Reference</dt><dd>${esc(lead.quote_reference || '—')}</dd><dt>Delivery</dt><dd>${esc(lead.delivery_status)}${lead.last_delivery_error ? ` · ${esc(lead.last_delivery_error)}` : ''}</dd><dt>Created</dt><dd>${esc(dateTime(lead.created_at))}</dd><dt>Property</dt><dd>${esc(property || 'Not linked')}</dd><dt>Customer</dt><dd>${lead.customer_id ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(lead.customer_id)}">Open linked customer</button><button class="btn btn--secondary btn--small" type="button" data-admin-action="lead-commercial-packet" data-id="${esc(lead.customer_id)}" data-email="${esc(String(payload.email ?? ''))}">Send commercial sales packet</button></div>` : 'Unlinked inquiry'}</dd></dl>
     <h3>Request details</h3><dl class="admin-definition">${leadDetails(payload)}</dl>
     <h3>History</h3>${(data.audit ?? []).length ? `<ul class="admin-result-list">${(data.audit ?? []).map((entry) => `<li>${esc(dateTime(entry.created_at))} — ${esc(titleCase(String(entry.action ?? '').replaceAll('_', ' ')))}${entry.success ? '' : ' (failed)'}</li>`).join('')}</ul>` : '<p class="admin-muted">No recorded history.</p>'}
   </div>`;
@@ -2616,6 +2620,7 @@ async function openCustomer(customerId: string): Promise<void> {  const data = a
         <button class="btn btn--ghost btn--small" type="button" data-customer-quick="estimate">New Estimate</button>
         <button class="btn btn--ghost btn--small" type="button" data-customer-quick="invoice">Create Invoice</button>
         <button class="btn btn--ghost btn--small" type="button" data-customer-quick="agreement">Send Agreement</button>
+        <button class="btn btn--ghost btn--small" type="button" data-customer-quick="commercial-packet">Send Commercial Sales Packet</button>
         ${email ? `<a class="btn btn--ghost btn--small" href="mailto:${esc(email)}">Email Customer</a>` : ''}
         ${phone ? `<a class="btn btn--ghost btn--small" href="tel:${esc(String(phone).replace(/[^0-9+]/g, ''))}">Call Customer</a>` : ''}
       </div>`;
@@ -2753,6 +2758,16 @@ async function runCustomerQuickAction(customerId: string, action: string): Promi
     const detail = await api<Record<string, unknown>>(`/api/admin/customers?id=${encodeURIComponent(customerId)}`);
     applyCustomerToComposer(detail);
     document.querySelector<HTMLElement>('[data-document-send]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (action === 'commercial-packet') {
+    const detail = await api<Record<string, unknown>>(`/api/admin/customers?id=${encodeURIComponent(customerId)}`);
+    const contacts = (detail.contacts as Array<Record<string, unknown>>) ?? [];
+    const email = String(
+      contacts.find((contact) => contact.kind === 'email')?.value ?? '',
+    );
+    await loadView('commercial');
+    await openCommercialPacketForCustomer(customerId, email);
     return;
   }
   if (action === 'reviews') {
@@ -7013,7 +7028,16 @@ async function loadDocuments(): Promise<void> {
   }
   const bundleTarget = document.querySelector<HTMLElement>('[data-admin-documents-bundles]');
   if (bundleTarget) {
-    const serviceBundles = bundles.filter((bundle) => Number(bundle.is_system) !== 1);
+    const proposalBundles = bundles.filter((bundle) =>
+      String(bundle.code ?? '').startsWith('commercial-proposal-'),
+    );
+    const serviceBundles = bundles.filter(
+      (bundle) =>
+        Number(bundle.is_system) !== 1 &&
+        !String(bundle.code ?? '').startsWith('commercial-proposal-'),
+    );
+    const activeServiceBundles = serviceBundles.filter((bundle) => bundle.status === 'active');
+    const inactiveServiceBundles = serviceBundles.filter((bundle) => bundle.status !== 'active');
     const starterBundles = bundles.filter((bundle) => Number(bundle.is_system) === 1);
     const bundleRows = (rows: Array<Record<string, unknown>>) => rows.map((bundle) => {
       const approved = Number(bundle.approved_document_count ?? bundle.document_count ?? 0);
@@ -7026,23 +7050,53 @@ async function loadDocuments(): Promise<void> {
         esc(titleCase(bundle.packet_type ?? 'custom')),
         esc(`${approved} approved / ${required} required`),
         `<span class="admin-status">${esc(ready ? 'Ready' : bundle.status === 'inactive' ? 'Archived' : 'No approved documents')}</span>`,
-        `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-bundle-open" data-id="${esc(bundle.id)}">Manage documents</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-packet-preview" data-id="${esc(bundle.id)}">Preview</button>${actor?.role === 'owner' ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-packet-duplicate" data-id="${esc(bundle.id)}">Duplicate</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="${bundle.status === 'active' ? 'document-packet-archive' : 'document-packet-restore'}" data-id="${esc(bundle.id)}">${bundle.status === 'active' ? 'Archive' : 'Restore'}</button>` : ''}</div>`,
+        `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-bundle-open" data-id="${esc(bundle.id)}">Manage documents</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-packet-preview" data-id="${esc(bundle.id)}"${bundle.status === 'active' ? '' : ' disabled title="Restore this packet to preview it."'}>Preview</button>${actor?.role === 'owner' ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-packet-duplicate" data-id="${esc(bundle.id)}">Duplicate</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="${bundle.status === 'active' ? 'document-packet-archive' : 'document-packet-restore'}" data-id="${esc(bundle.id)}">${bundle.status === 'active' ? 'Archive' : 'Restore'}</button>` : ''}</div>`,
       ];
     });
     bundleTarget.innerHTML = `
       <h3 style="font-size:.95rem;margin:.3rem 0 .5rem;">Service packets</h3>
-      <p class="admin-muted" style="margin:0 0 .5rem;">Only an active packet with at least one owner-approved document can be sent or satisfy a gate.</p>
+      <p class="admin-muted" style="margin:0 0 .5rem;">One authoritative pathway per supported service. Only an active packet with at least one owner-approved document can be sent or satisfy a gate.</p>
       <div data-bundle-service></div>
-      <h3 style="font-size:.95rem;margin:1.2rem 0 .5rem;">Packet starters</h3>
-      <p class="admin-muted" style="margin:0 0 .5rem;">Reusable starters from the approved packet library. They remain visibly empty until approved documents are added, and they cannot be sent while empty.</p>
-      <div data-bundle-starters></div>`;
+      <details class="admin-detail-toggle" style="margin-top:1rem;"${inactiveServiceBundles.length ? '' : ' hidden'}>
+        <summary>Inactive and archived service packets (${inactiveServiceBundles.length})</summary>
+        <p class="admin-muted" style="margin:.5rem 0;">These are preserved for history or future use. They are not part of the daily sending workspace and cannot satisfy a document gate while inactive.</p>
+        <div data-bundle-inactive></div>
+      </details>
+      <details class="admin-detail-toggle" style="margin-top:1rem;"${proposalBundles.length ? '' : ' hidden'}>
+        <summary>Proposal-specific signing packet copies (${proposalBundles.length})</summary>
+        <p class="admin-muted" style="margin:.5rem 0;">Each commercial proposal receives its own approved packet copy with the transaction-specific facility schedule. These are created from the authoritative service packet and are not separate service pathways.</p>
+        <div data-bundle-proposal-copies></div>
+      </details>
+      <details class="admin-detail-toggle" style="margin-top:1rem;"${starterBundles.length ? '' : ' hidden'}>
+        <summary>Legacy packet starters (${starterBundles.length})</summary>
+        <p class="admin-muted" style="margin:.5rem 0;">Archived starter shells are retained for audit. They are empty by design and are not operational service packets.</p>
+        <div data-bundle-starters></div>
+      </details>`;
     const serviceTarget = bundleTarget.querySelector<HTMLElement>('[data-bundle-service]');
     if (serviceTarget) {
       renderTable(
         serviceTarget,
         ['Code', 'Name', 'Purpose', 'Type', 'Documents', 'Readiness', 'Actions'],
-        bundleRows(serviceBundles),
-        'No service packets are configured yet.',
+        bundleRows(activeServiceBundles),
+        'No active service packets are configured yet.',
+      );
+    }
+    const inactiveTarget = bundleTarget.querySelector<HTMLElement>('[data-bundle-inactive]');
+    if (inactiveTarget) {
+      renderTable(
+        inactiveTarget,
+        ['Code', 'Name', 'Purpose', 'Type', 'Documents', 'Readiness', 'Actions'],
+        bundleRows(inactiveServiceBundles),
+        'No inactive service packets.',
+      );
+    }
+    const proposalTarget = bundleTarget.querySelector<HTMLElement>('[data-bundle-proposal-copies]');
+    if (proposalTarget) {
+      renderTable(
+        proposalTarget,
+        ['Code', 'Name', 'Purpose', 'Type', 'Documents', 'Readiness', 'Actions'],
+        bundleRows(proposalBundles),
+        'No proposal-specific packet copies.',
       );
     }
     const starterTarget = bundleTarget.querySelector<HTMLElement>('[data-bundle-starters]');
@@ -7051,7 +7105,7 @@ async function loadDocuments(): Promise<void> {
         starterTarget,
         ['Code', 'Name', 'Purpose', 'Type', 'Documents', 'Readiness', 'Actions'],
         bundleRows(starterBundles),
-        'No packet starters remain in the library.',
+        'No legacy starters remain in the library.',
       );
     }
   }
@@ -7251,6 +7305,7 @@ async function renderDocumentOverview(
   const emptyPackets = bundles.filter(
     (bundle) =>
       bundle.status === 'active' &&
+      Number(bundle.is_system) !== 1 &&
       Number(bundle.approved_document_count ?? bundle.document_count ?? 0) === 0,
   ).length;
   const signingAttention = count('signed');
@@ -7262,7 +7317,7 @@ async function renderDocumentOverview(
       <button class="document-overview-card" type="button" data-document-tab="requests" style="text-align:left;cursor:pointer;"><strong>${count('expired')}</strong><span>Expired links</span></button>
       <button class="document-overview-card" type="button" data-document-tab="packets" style="text-align:left;cursor:pointer;"><strong>${readyPackets}</strong><span>Ready packets</span></button>
       <button class="document-overview-card" type="button" data-document-tab="packets" style="text-align:left;cursor:pointer;"><strong>${emptyPackets}</strong><span>Packets needing documents</span></button>
-      <button class="document-overview-card" type="button" data-document-tab="updates" style="text-align:left;cursor:pointer;"><strong data-document-overview-updates>-</strong><span>Updated agreements to review</span></button>
+      <button class="document-overview-card" type="button" data-document-tab="updates" style="text-align:left;cursor:pointer;"><strong data-document-overview-updates>-</strong><span>Agreements requiring action</span></button>
     </div>
     <div class="document-overview-actions">
       <button class="btn btn--primary btn--small" type="button" data-document-tab="send">Send for signature</button>
@@ -7285,7 +7340,10 @@ async function renderDocumentOverview(
     if (updateTarget) {
       try {
         const data = await api<{ updates?: Array<Record<string, unknown>> }>('/api/admin/documents?view=updates');
-        updateTarget.textContent = String(data.updates?.length ?? 0);
+        const actionable = (data.updates ?? []).filter(
+          (entry) => String(entry.status ?? '') !== 'reviewed',
+        ).length;
+        updateTarget.textContent = String(actionable);
       } catch {
         updateTarget.textContent = '—';
       }
@@ -7592,10 +7650,11 @@ async function loadDocumentUpdates(): Promise<void> {
     const data = await api<{ updates?: Array<Record<string, unknown>> }>(
       '/api/admin/documents?view=updates',
     );
-    const updates = data.updates ?? [];
+    const allUpdates = data.updates ?? [];
+    const updates = allUpdates.filter((entry) => String(entry.status ?? '') !== 'reviewed');
+    const reviewedCount = allUpdates.length - updates.length;
     if (!updates.length) {
-      target.innerHTML =
-        '<p class="admin-muted">No new document revisions are waiting for review.</p>';
+      target.innerHTML = `<p class="admin-muted">No document revisions require owner action.${reviewedCount ? ` ${reviewedCount} previously published revision${reviewedCount === 1 ? ' is' : 's are'} already reviewed and remain in the document history.` : ''}</p>`;
       return;
     }
     target.innerHTML = updates
@@ -7615,7 +7674,9 @@ async function loadDocumentUpdates(): Promise<void> {
                 : 'Reviewed';
         const queue = customers.filter((customer) => customer.needsResigning);
         const actions =
-          status === 'owner_review_required'
+          status === 'pending_approval'
+            ? `<div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-document-tab="library">Review this draft in the library</button></div>`
+            : status === 'owner_review_required'
             ? `<label class="admin-field--wide" style="display:block;margin:.65rem 0 .4rem;">Plain-English description of the changes
                  <textarea data-document-update-note="${esc(update.templateId)}" rows="2" maxlength="1000" placeholder="Example: Added the updated cancellation notice and corrected the payment timing. No pricing terms changed.">${esc(review.note ?? '')}</textarea>
                </label>
@@ -7648,7 +7709,10 @@ async function loadDocumentUpdates(): Promise<void> {
           ${actions}
         </div>`;
       })
-      .join('');
+      .join('') +
+      (reviewedCount
+        ? `<p class="admin-muted" style="margin-top:1rem;">${reviewedCount} previously published revision${reviewedCount === 1 ? ' is' : 's are'} already reviewed and preserved in the document history.</p>`
+        : '');
   } catch (error) {
     target.innerHTML = `<p class="admin-error">${esc(friendly(error))}</p>`;
   }
@@ -7810,6 +7874,135 @@ async function previewDocumentPacket(bundleId = ''): Promise<void> {
   } catch (error) {
     if (target) target.textContent = friendly(error);
   }
+}
+
+const PACKET_PREVIEW_SERVICE: Record<string, string> = {
+  'customer.residential': 'residential-cleaning',
+  'customer.recurring': 'recurring-residential',
+  'customer.deep': 'residential-deep',
+  'customer.move_in_out': 'move-in-move-out',
+  'customer.str': 'str-turnover',
+  'customer.commercial': 'commercial-cleaning',
+  'customer.church': 'church-cleaning',
+  'customer.property_management': 'property-management',
+  'customer.specialty_addons': 'specialty-addons',
+  'employee.onboarding': 'employee-onboarding',
+};
+
+function openPacketPreviewDialog(preview: Record<string, unknown>): void {
+  const dialog = document.querySelector<HTMLDialogElement>('[data-admin-packet-preview]');
+  const title = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-title]');
+  const meta = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-meta]');
+  const summary = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-summary]');
+  const list = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-list]');
+  const frame = dialog?.querySelector<HTMLIFrameElement>('[data-admin-packet-preview-frame]');
+  if (!dialog || !title || !meta || !summary || !list || !frame) return;
+  const requirements = (preview.requirements as Array<Record<string, unknown>>) ?? [];
+  const missing = (preview.missingVariables as string[]) ?? [];
+  const contentProblems = (preview.contentProblems as string[]) ?? [];
+  const customerSpecific = preview.customerSpecific === true;
+  title.textContent = String(preview.bundleName ?? 'Packet preview');
+  meta.textContent = `${String(preview.bundleCode ?? '')} v${String(preview.bundleVersion ?? 1)} - ${requirements.length} approved document${requirements.length === 1 ? '' : 's'}, ${String(preview.requiredDocuments ?? 0)} required`;
+  const readiness = contentProblems.length
+    ? `<p class="admin-error">Internal review wording blocks customer delivery: ${contentProblems.map((term) => esc(String(term))).join(', ')}</p>`
+    : preview.ready === false
+      ? '<p class="admin-error">This packet has no approved documents and cannot be sent.</p>'
+      : customerSpecific
+        ? '<p class="admin-status-message">Customer-specific preview. No signing request, email or record was created.</p>'
+        : '<p class="admin-status-message">Reusable packet template preview. Customer names, property details, dates and prices are added when a signing request is prepared. No signing request, email or record was created.</p>';
+  summary.innerHTML = `<p>${esc(String(preview.instructions ?? ''))}</p>${readiness}${missing.length && customerSpecific ? `<p class="admin-error">Unresolved values block sending: ${missing.map((key) => `<code>${esc(key)}</code>`).join(', ')}</p>` : ''}`;
+  list.innerHTML = requirements.length
+    ? requirements.map((item, index) => {
+        const conditional = item.conditionKey
+          ? `<span class="admin-status">Conditional: ${esc(String(item.conditionKey))} = ${esc(String(item.conditionValue ?? ''))}${item.conditionApplies === false ? ' (not applicable to this context)' : ''}</span>`
+          : '';
+        const required = Number(item.required) ? '<strong>Required</strong>' : 'Optional';
+        return `<article class="admin-packet-preview__doc">
+          <strong>${index + 1}. ${esc(String(item.title ?? 'Document'))}</strong>
+          <span class="admin-muted">Version ${esc(String(item.version ?? ''))} - ${required}</span>
+          ${conditional}
+          <div class="admin-actions">
+            <button class="btn btn--ghost btn--small" type="button" data-admin-packet-preview-jump="${index}">View</button>
+            <a class="btn btn--ghost btn--small" href="/api/admin/documents?view=template-download&id=${encodeURIComponent(String(item.templateId ?? ''))}">Download</a>
+          </div>
+        </article>`;
+      }).join('')
+    : '<p class="admin-muted">This packet has no approved documents.</p>';
+  const sections = requirements.map((item, index) => {
+    const text = String(item.contentText ?? '').trim();
+    const rendered = text
+      ? renderBrandedDocumentHtml(text, { variant: 'preview' })
+      : '<p><strong>PDF source document.</strong> Use the Download action in the packet list to review the approved PDF.</p>';
+    const labels = [
+      Number(item.required) ? 'Required' : 'Optional',
+      item.conditionKey ? `Conditional (${String(item.conditionKey)} = ${String(item.conditionValue ?? '')})` : '',
+    ].filter(Boolean);
+    return `<section class="doc" id="packet-preview-doc-${index}"><div class="doc-preview-label">Document ${index + 1} of ${requirements.length} - ${esc(String(item.title ?? 'Document'))} - ${esc(labels.join(' - '))}</div>${rendered}</section>`;
+  }).join('');
+  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>
+    @page{size:Letter;margin:.7in .75in}
+    body{margin:0;background:#f4ece3;padding:14px}
+    ${DOCUMENT_BRAND_CSS}
+    section.doc{margin:0 0 18px;break-after:page}
+    .doc-preview-label{max-width:50rem;margin:0 auto 6px;font-family:Segoe UI,Arial,sans-serif;font-size:8pt;letter-spacing:.08em;text-transform:uppercase;color:#8a6d38}
+    @media print{body{background:#fff;padding:0}section.doc{margin:0;break-after:page}}
+  </style></head><body>${sections || '<p>This packet has no approved documents.</p>'}</body></html>`;
+  if (!dialog.open) dialog.showModal();
+  list.scrollTop = 0;
+}
+
+document.querySelector<HTMLElement>('[data-admin-packet-preview]')?.addEventListener('click', (event) => {
+  const target = event.target as HTMLElement;
+  if (target.closest('[data-admin-packet-preview-close]')) {
+    document.querySelector<HTMLDialogElement>('[data-admin-packet-preview]')?.close();
+    return;
+  }
+  if (target.closest('[data-admin-packet-preview-print]')) {
+    const frame = document.querySelector<HTMLIFrameElement>('[data-admin-packet-preview-frame]');
+    frame?.contentWindow?.print();
+    return;
+  }
+  const jump = target.closest<HTMLElement>('[data-admin-packet-preview-jump]');
+  if (jump) {
+    const frame = document.querySelector<HTMLIFrameElement>('[data-admin-packet-preview-frame]');
+    const section = frame?.contentDocument?.getElementById(`packet-preview-doc-${jump.dataset.adminPacketPreviewJump ?? ''}`);
+    section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+});
+
+window.addEventListener('ss:packet-preview', (event) => {
+  const detail = (event as CustomEvent).detail;
+  if (detail && typeof detail === 'object') openPacketPreviewDialog(detail as Record<string, unknown>);
+});
+
+window.addEventListener('ss:document-request', (event) => {
+  const detail = (event as CustomEvent).detail as { id?: string } | undefined;
+  if (detail?.id) {
+    void loadView('documents')
+      .then(() => openDocumentRequest(String(detail.id)))
+      .catch((error) => setAppError(friendly(error)));
+  }
+});
+
+async function previewPacketById(bundleId: string): Promise<void> {
+  const bundles = (window as unknown as { __ssPackets?: Array<Record<string, unknown>> }).__ssPackets ?? [];
+  const bundle = bundles.find((entry) => String(entry.id) === bundleId);
+  if (!bundle) throw new Error('packet_not_found');
+  const subjectType = bundle.subject_type === 'employee' ? 'employee' : 'customer';
+  const serviceCode = PACKET_PREVIEW_SERVICE[String(bundle.code ?? '')] ?? '';
+  const result = await api<{ preview?: Record<string, unknown> }>('/api/admin/documents', {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'preview_packet',
+      bundleId,
+      subjectType,
+      ...(serviceCode ? { serviceCode } : {}),
+      ...(subjectType === 'employee' ? { role: 'cleaner' } : {}),
+      includeConditional: true,
+    }),
+  });
+  if (!result.preview) throw new Error('packet_not_found');
+  openPacketPreviewDialog({ ...result.preview, templatePreview: true, customerSpecific: false });
 }
 
 async function loadDocumentBundleItems(bundleId: string): Promise<void> {
@@ -10163,6 +10356,11 @@ document.addEventListener('click', (event) => {
   }
   if (actionName === 'lead-retry') void action('/api/admin/leads', { action: 'retry_notification', leadId: id });
   if (actionName === 'lead-open') void openLead(id).catch((error) => setAppError(friendly(error)));
+  if (actionName === 'lead-commercial-packet') {
+    void loadView('commercial')
+      .then(() => openCommercialPacketForCustomer(id, target.dataset.email ?? ''))
+      .catch((error) => setAppError(friendly(error)));
+  }
   if (actionName === 'lead-close') {
     const detail = document.querySelector<HTMLElement>('[data-admin-lead-detail]');
     if (detail) { detail.hidden = true; detail.innerHTML = ''; }
@@ -10392,7 +10590,7 @@ document.addEventListener('click', (event) => {
     });
   }
   if (actionName === 'document-bundle-open') void loadDocumentBundleItems(id).catch((error) => setAppError(friendly(error)));
-  if (actionName === 'document-packet-preview') void previewDocumentPacket(id).catch((error) => setAppError(friendly(error)));
+  if (actionName === 'document-packet-preview') void previewPacketById(id).catch((error) => setAppError(friendly(error)));
   if (actionName === 'document-packet-duplicate') {
     void api('/api/admin/documents', { method: 'POST', body: JSON.stringify({ action: 'duplicate_packet', bundleId: id }) })
       .then(() => { documentResult('Packet duplicated.'); return loadDocuments(); })

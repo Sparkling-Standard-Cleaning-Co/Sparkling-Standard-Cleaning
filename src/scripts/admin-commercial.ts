@@ -108,6 +108,44 @@ let commercialPacketLoaded = false;
 let commercialPacketLoading = false;
 let commercialPacketPreview: Record<string, unknown> | null = null;
 
+const COMMERCIAL_PACKET_PRESETS: Record<
+  string,
+  { label: string; kind: string; assetKinds: string[]; subject: string }
+> = {
+  company_introduction: {
+    label: 'Company Introduction',
+    kind: 'leave_behind',
+    assetKinds: ['leave_behind'],
+    subject: 'Sparkling Standard commercial cleaning introduction',
+  },
+  capability_statement: {
+    label: 'Capability Statement',
+    kind: 'capability_statement',
+    assetKinds: ['capability_statement'],
+    subject: 'Sparkling Standard commercial cleaning capability statement',
+  },
+  commercial_outreach: {
+    label: 'Commercial Outreach Packet',
+    kind: 'marketing',
+    assetKinds: [
+      'leave_behind',
+      'capability_statement',
+      'scope',
+      'quality',
+      'safety',
+      'onboarding',
+      'insurance_sheet',
+    ],
+    subject: 'Sparkling Standard commercial cleaning information',
+  },
+  vendor_qualification: {
+    label: 'Full Vendor Qualification Package',
+    kind: 'vendor_qualification',
+    assetKinds: ['vendor_packet', 'insurance_sheet'],
+    subject: 'Sparkling Standard commercial vendor qualification package',
+  },
+};
+
 let commercialState: CommercialState = {
   customers: [],
   properties: [],
@@ -224,14 +262,18 @@ function renderCommercial(): void {
       const status = String(proposal.status ?? 'draft');
       const actions = [
         `<button class="btn btn--ghost btn--small" type="button" data-commercial-action="edit" data-id="${escUi(proposal.id)}">Open</button>`,
+        `<button class="btn btn--ghost btn--small" type="button" data-commercial-action="proposal-preview" data-id="${escUi(proposal.id)}">Preview proposal</button>`,
         status === 'draft'
           ? `<button class="btn btn--secondary btn--small" type="button" data-commercial-action="publish" data-id="${escUi(proposal.id)}">Publish</button>`
           : '',
         status === 'published' || status === 'sent'
-          ? `<button class="btn btn--primary btn--small" type="button" data-commercial-action="send" data-id="${escUi(proposal.id)}">Send for signature</button>`
+          ? `<button class="btn btn--ghost btn--small" type="button" data-commercial-action="preview-signing-packet" data-id="${escUi(proposal.id)}">Preview signing packet</button><button class="btn btn--primary btn--small" type="button" data-commercial-action="send" data-id="${escUi(proposal.id)}">Send for signature</button>`
+          : '',
+        proposal.signing_request_id
+          ? `<button class="btn btn--ghost btn--small" type="button" data-commercial-action="signing-request" data-id="${escUi(proposal.signing_request_id)}">Review signing / executed copy</button>`
           : '',
         status === 'accepted' && !proposal.contract_id
-          ? `<button class="btn btn--secondary btn--small" type="button" data-commercial-action="contract" data-id="${escUi(proposal.id)}">Create contract</button>`
+          ? `<button class="btn btn--secondary btn--small" type="button" data-commercial-action="contract" data-id="${escUi(proposal.id)}">Activate contract</button>`
           : '',
         proposal.payment_arrangement === 'net_15' &&
         proposal.invoice_arrangement_status === 'requested'
@@ -432,8 +474,11 @@ function renderCommercialPacketTools(): void {
   const assetRows = commercialPacketAssets
     .map((asset) => {
       const id = String(asset.id ?? '');
-      const privateAsset = String(asset.visibility ?? '') === 'private' || String(asset.kind ?? '').startsWith('private_');
-      return `<label class="admin-check"><input type="checkbox" data-packet-asset value="${escUi(id)}"${privateAsset ? ' data-private="true"' : ''} /> <span>${escUi(asset.title)}${privateAsset ? ' <span class="admin-status">Private</span>' : ''}</span><br /><span class="admin-muted">${escUi(asset.kind)} ? ${escUi(asset.filename)}</span></label>`;
+      const privateAsset =
+        String(asset.visibility ?? '') === 'private' ||
+        String(asset.kind ?? '').startsWith('private_') ||
+        ['walkthrough_form', 'inspection_form'].includes(String(asset.kind ?? ''));
+      return `<label class="admin-check"><input type="checkbox" data-packet-asset value="${escUi(id)}"${privateAsset ? ' data-private="true"' : ''} /> <span>${escUi(asset.title)}${privateAsset ? ' <span class="admin-status">Private</span>' : ''}</span><br /><span class="admin-muted">${escUi(asset.kind)} - ${escUi(asset.filename)}</span></label>`;
     })
     .join('');
   const customerOptions = commercialState.customers
@@ -441,12 +486,26 @@ function renderCommercialPacketTools(): void {
     .join('');
   const deliveryRows = commercialPacketDeliveries
     .slice(0, 10)
-    .map((delivery) => `<div class="admin-record"><p><strong>${escUi(delivery.subject)}</strong> ? ${escUi(delivery.recipient_email)}</p><p class="admin-muted">${escUi(delivery.packet_kind)} ? ${escUi(delivery.status)} ? ${escUi(delivery.created_at)}${delivery.provider_status ? ` ? provider ${escUi(delivery.provider_status)}` : ''}</p></div>`)
+    .map((delivery) => `<div class="admin-record"><p><strong>${escUi(delivery.subject)}</strong> - ${escUi(delivery.recipient_email)}</p><p class="admin-muted">${escUi(delivery.packet_kind)} - ${escUi(delivery.status)} - ${escUi(delivery.created_at)}${delivery.provider_status ? ` - provider ${escUi(delivery.provider_status)}` : ''}</p></div>`)
     .join('');
   const preview = commercialPacketPreview
-    ? `<div class="admin-record"><p><strong>Preview: ${escUi(commercialPacketPreview.subject)}</strong></p><p class="admin-muted">${escUi(commercialPacketPreview.text)}</p><p class="admin-muted">Attachments: ${Array.isArray(commercialPacketPreview.attachments) ? commercialPacketPreview.attachments.map((item) => escUi((item as Record<string, unknown>).title)).join(', ') : 'none'}</p></div>`
+    ? `<div class="admin-record">
+        <div class="admin-detail-head"><div><p><strong>${escUi(commercialPacketPreview.subject)}</strong></p><p class="admin-muted">To: ${escUi((commercialPacketPreview as Record<string, unknown>).recipient ?? '')}</p></div><span class="admin-status">Preview only</span></div>
+        <p class="admin-muted">Attachments: ${Array.isArray(commercialPacketPreview.attachments) ? commercialPacketPreview.attachments.map((item) => escUi((item as Record<string, unknown>).title)).join(', ') : 'none'}</p>
+        <iframe class="admin-preview-frame" data-commercial-packet-preview-frame title="Commercial packet email preview" sandbox="allow-same-origin" style="height:24rem;"></iframe>
+      </div>`
     : '';
   target.innerHTML = `
+    <div class="admin-card" style="background:#fbf7f1;margin-bottom:.85rem;">
+      <h4 style="margin:0 0 .35rem;">Quick sales packets</h4>
+      <p class="admin-muted" style="margin:0 0 .55rem;">Choose the approved customer-facing material, then review the recipient, subject, personalized introduction, attachments and email preview before confirming the send. Internal inspection forms, safety checklists, owner field guides and reference registers are never added automatically.</p>
+      <div class="admin-actions">
+        <button class="btn btn--secondary btn--small" type="button" data-commercial-action="packet-preset" data-preset="company_introduction">Company Introduction</button>
+        <button class="btn btn--secondary btn--small" type="button" data-commercial-action="packet-preset" data-preset="capability_statement">Capability Statement</button>
+        <button class="btn btn--secondary btn--small" type="button" data-commercial-action="packet-preset" data-preset="commercial_outreach">Commercial Outreach Packet</button>
+        <button class="btn btn--secondary btn--small" type="button" data-commercial-action="packet-preset" data-preset="vendor_qualification">Full Vendor Qualification Package</button>
+      </div>
+    </div>
     <div class="admin-form admin-form--grid">
       <label>Customer / prospect <select data-packet-customer><option value="">Choose a customer</option>${customerOptions}</select></label>
       <label>Packet category <select data-packet-kind>
@@ -457,12 +516,13 @@ function renderCommercialPacketTools(): void {
         <option value="marketing">Other marketing packet</option>
       </select></label>
       <label>Recipient email <input type="email" data-packet-recipient placeholder="recipient@example.com" /></label>
+      <label class="admin-field--wide">Subject <input data-packet-subject maxlength="200" placeholder="Sparkling Standard commercial cleaning information" /></label>
       <label class="admin-field--wide">Personalized introduction <textarea rows="3" data-packet-introduction placeholder="A short, specific note for this business."></textarea></label>
     </div>
-    <div class="admin-form admin-form--grid"><div class="admin-field--wide"><strong>Select PDFs</strong><div class="admin-history">${assetRows}</div></div></div>
+    <div class="admin-form admin-form--grid"><div class="admin-field--wide"><strong>Attachments</strong><div class="admin-history">${assetRows}</div></div></div>
     <label class="admin-check"><input type="checkbox" data-packet-private /> I approve including private vendor documents (certificates, W-9, registration) in this send.</label>
     <div class="admin-actions">
-      <button class="btn btn--secondary btn--small" type="button" data-commercial-action="preview-packet">Preview packet</button>
+      <button class="btn btn--secondary btn--small" type="button" data-commercial-action="preview-packet">Preview recipient email and packet</button>
       <button class="btn btn--primary btn--small" type="button" data-commercial-action="send-packet">Confirm and send</button>
     </div>
     ${preview}
@@ -470,6 +530,10 @@ function renderCommercialPacketTools(): void {
     ${deliveryRows || '<p class="admin-muted">No packet deliveries recorded.</p>'}
     ${commercialPacketUploadForm()}
   `;
+  if (commercialPacketPreview?.html) {
+    const frame = target.querySelector<HTMLIFrameElement>('[data-commercial-packet-preview-frame]');
+    if (frame) frame.srcdoc = String(commercialPacketPreview.html);
+  }
 }
 
 function commercialPacketUploadForm(): string {
@@ -511,6 +575,7 @@ function packetFormValues(): Record<string, unknown> {
     customerName: selected?.dataset.name ?? '',
     recipient: document.querySelector<HTMLInputElement>('[data-packet-recipient]')?.value.trim() ?? '',
     packetKind: document.querySelector<HTMLSelectElement>('[data-packet-kind]')?.value ?? 'marketing',
+    subject: document.querySelector<HTMLInputElement>('[data-packet-subject]')?.value.trim() ?? '',
     introduction: document.querySelector<HTMLTextAreaElement>('[data-packet-introduction]')?.value.trim() ?? '',
     assetIds,
     includePrivate,
@@ -1292,13 +1357,59 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
     if (action === 'remove-addon') commercialState.scope.addOns.splice(Number(target?.dataset.addon ?? 0), 1);
     void renderCommercialEditor();
   }
+  if (action === 'packet-preset') {
+    const preset = COMMERCIAL_PACKET_PRESETS[target?.dataset.preset ?? ''];
+    if (!preset) return;
+    const selectedKinds = new Set(preset.assetKinds);
+    for (const input of document.querySelectorAll<HTMLInputElement>('[data-packet-asset]')) {
+      const asset = commercialPacketAssets.find((entry) => String(entry.id) === input.value);
+      const kind = String(asset?.kind ?? '');
+      const privateAsset =
+        String(asset?.visibility ?? '') === 'private' ||
+        kind.startsWith('private_') ||
+        ['walkthrough_form', 'inspection_form'].includes(kind);
+      input.checked = !privateAsset && selectedKinds.has(kind);
+    }
+    const kindSelect = document.querySelector<HTMLSelectElement>('[data-packet-kind]');
+    if (kindSelect) kindSelect.value = preset.kind;
+    const subject = document.querySelector<HTMLInputElement>('[data-packet-subject]');
+    if (subject) subject.value = preset.subject;
+    commercialPacketPreview = null;
+    commercialSetStatus(`${preset.label} prepared. Review the recipient, subject and attachments, then preview and confirm.`, 'info');
+    document.querySelector<HTMLElement>('[data-packet-recipient]')?.focus();
+  }
+  if (action === 'proposal-preview') {
+    window.open(
+      `/api/admin/commercial?view=proposal_preview&id=${encodeURIComponent(id)}`,
+      '_blank',
+      'noopener',
+    );
+  }
+  if (action === 'preview-signing-packet') {
+    run(
+      commercialPost({ action: 'preview_proposal_packet', id }).then((result) => {
+        if (!result.preview) throw new Error('packet_not_found');
+        window.dispatchEvent(
+          new CustomEvent('ss:packet-preview', {
+            detail: { ...(result.preview as Record<string, unknown>), customerSpecific: true },
+          }),
+        );
+        commercialSetStatus('Signing packet prepared for preview. No email or signing request was sent.', 'success');
+      }),
+    );
+  }
+  if (action === 'signing-request') {
+    window.dispatchEvent(new CustomEvent('ss:document-request', { detail: { id } }));
+  }
   if (action === 'preview-packet') {
     const values = packetFormValues();
     run(
       commercialPost({ action: 'preview_packet', ...values }).then((result) => {
-        commercialPacketPreview = (result.preview ?? null) as Record<string, unknown> | null;
+        commercialPacketPreview = result.preview
+          ? { ...(result.preview as Record<string, unknown>), recipient: values.recipient }
+          : null;
         renderCommercialPacketTools();
-        commercialSetStatus('Packet preview ready. Review the content and recipients before sending.', 'success');
+        commercialSetStatus('Packet preview ready. Review the recipient, subject and attachments before sending.', 'success');
       }),
     );
   }
@@ -1312,9 +1423,10 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
       commercialSetStatus('Select at least one PDF to send.', 'error');
       return;
     }
+    const attachmentCount = Array.isArray(values.assetIds) ? values.assetIds.length : 0;
     void adminConfirm({
       title: 'Send this commercial packet?',
-      body: `<p>The selected PDFs will be emailed to <strong>${escUi(values.recipient)}</strong>. Private vendor documents are included only if you checked the approval box.</p>`,
+      body: `<p>Send <strong>${escUi(String(values.subject || 'the selected packet'))}</strong> to <strong>${escUi(values.recipient)}</strong> with ${attachmentCount} approved attachment${attachmentCount === 1 ? '' : 's'}.</p><p>Private vendor documents are included only if you checked the approval box.</p>`,
       confirmLabel: 'Send packet',
     }).then((ok) => {
       if (!ok) return;
@@ -1567,4 +1679,22 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
 export async function openCommercialProposalFromCustomer(id: string): Promise<void> {
   await loadCommercial();
   await openCommercialProposal(id);
+}
+
+export async function openCommercialPacketForCustomer(
+  customerId: string,
+  email = '',
+): Promise<void> {
+  await loadCommercial();
+  await loadCommercialPacketTools(true).catch(() => undefined);
+  const select = document.querySelector<HTMLSelectElement>('[data-packet-customer]');
+  if (select) {
+    select.value = customerId;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+  const recipient = document.querySelector<HTMLInputElement>('[data-packet-recipient]');
+  if (recipient && email && !recipient.value.trim()) recipient.value = email;
+  document
+    .querySelector<HTMLElement>('[data-commercial-packet-tools]')
+    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }

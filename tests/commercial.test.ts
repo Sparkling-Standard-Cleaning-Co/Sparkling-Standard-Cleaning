@@ -594,6 +594,22 @@ test('private packet assets require explicit owner approval', async () => {
   assert.equal(preview.attachments[0]?.private, true);
 });
 
+test('internal inspection and walkthrough forms are private even when stored as marketing', async () => {
+  const database = db();
+  database.raw.prepare(
+    "INSERT INTO commercial_sales_assets (id, kind, title, r2_key, filename, size_bytes, sha256, visibility) VALUES ('asset_internal', 'inspection_form', 'Inspection form', 'commercial-assets/inspection.pdf', 'inspection.pdf', 1000, 'hash', 'marketing')",
+  ).run();
+  await assert.rejects(
+    previewCommercialPacket(database, {
+      packetKind: 'marketing',
+      assetIds: ['asset_internal'],
+      recipient: 'client@example.test',
+      includePrivate: false,
+    }),
+    /private_asset_requires_approval/,
+  );
+});
+
 
 test('a Net 15 invoice arrangement must be approved before invoice generation', async () => {
   const database = db();

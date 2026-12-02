@@ -18,8 +18,6 @@ import { saveSubmissionSummary } from '../lib/forms/submission-receipt';
 import { failureCopy, type FailureReason } from '../lib/forms/failure-copy';
 import { attributionFields } from '../lib/attribution';
 import { legalTerms } from '../config/legal';
-import { bookingConfig } from '../config/booking';
-import { initBookingPicker, type BookingPickerHandle } from './booking-picker';
 import { loadPublishedPricingOnce } from '../lib/pricing/client';
 import { track } from '../lib/analytics/events';
 import {
@@ -61,12 +59,6 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
   const numericEstimatesEnabled = commercialTierConfig.numericEstimatesEnabled;
   const status = host.querySelector<HTMLElement>('[data-form-status]');
   const submitButton = host.querySelector<HTMLButtonElement>('button[type="submit"]');
-  const payNowButton = host.querySelector<HTMLButtonElement>('[data-facility-pay-now]');
-  const giftField = host.querySelector<HTMLElement>('[data-facility-gift]');
-  const giftInput = host.querySelector<HTMLInputElement>('[data-facility-gift-code]');
-  const verifyAddressButton = host.querySelector<HTMLButtonElement>('[data-facility-verify-address]');
-  const paymentGuidance = host.querySelector<HTMLElement>('[data-facility-payment-guidance]');
-  const payNowNote = host.querySelector<HTMLElement>('[data-facility-pay-note]');
   const reviewLines = host.querySelector<HTMLElement>('[data-facility-review-lines]');
   const reviewNote = host.querySelector<HTMLElement>('[data-facility-review-note]');
   const result = host.querySelector<HTMLElement>('[data-facility-result]');
@@ -100,19 +92,10 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
   let latestWorkload: FacilityWorkload | null = null;
   let latestPrice: FacilityPrice | null = null;
   let latestTax: ServiceTaxResult | null = null;
-  let paymentEnabled = false;
-  let paymentBusy = false;
-  let paymentBlocked = false;
-  let pendingPaymentFields: Record<string, string> | null = null;
-  let acceptedPaymentAmount: number | null = null;
-  let paymentRetryAvailable = false;
   let startTracked = false;
   let travel: RoutedTravel | null = null;
   let travelKey = '';
   let revealKey = '';
-  let addressVerificationPending = false;
-  let addressReviewRequired = false;
-  let bookingPicker: BookingPickerHandle | null = null;
   let finder: ReturnType<typeof initAddressFinder> = null;
 
   const phone = contactPhone();
@@ -128,95 +111,16 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
     status.textContent = message;
   }
 
-  function payNowLabel(): string {
-    if (acceptedPaymentAmount !== null) return `Pay ${formatUsd(acceptedPaymentAmount)} Securely`;
-    return paymentRetryAvailable
-      ? 'Try Secure Payment Again'
-      : 'Pay Now and Reserve This Cleaning';
-  }
-
-  function setPayNowBusy(busy: boolean): void {
-    paymentBusy = busy;
-    if (!payNowButton) return;
-    payNowButton.disabled = busy;
-    payNowButton.setAttribute('aria-busy', busy ? 'true' : 'false');
-    payNowButton.textContent = busy ? 'Preparing Secure Checkout...' : payNowLabel();
-  }
-
-  function facilityAddressConfirmed(): boolean {
-    const submitted = finder?.getSubmission();
-    return (
-      Boolean(submitted?.location) &&
-      (submitted?.street.trim().length ?? 0) >= 5 &&
-      submitted?.location?.precision !== 'street' &&
-      submitted?.location?.precision !== 'approximate'
-    );
-  }
-
-  function facilityAddressReady(): boolean {
-    return travel?.verified === true && facilityAddressConfirmed();
-  }
-
+  /**
+   * The public facility form is a preliminary estimate and proposal request.
+   * It never unlocks payment, holds capacity or finalizes a booking. This hook
+   * only keeps the final request action styled consistently as the customer
+   * moves through the steps.
+   */
   function syncFacilityPayment(): void {
-    const addressReady = facilityAddressReady();
-    const priceReady =
-      numericEstimatesEnabled &&
-      latestPrice?.priced === true &&
-      latestPrice.tier === 'A';
-    const taxReady = latestTax === null || latestTax.canCharge;
-    const eligibleBase = priceReady && currentStep === stepPanels.length;
-    const holdReady = Boolean(bookingPicker?.holdFields());
-    const payable =
-      eligibleBase && paymentEnabled && holdReady && !paymentBlocked && addressReady && taxReady;
-    const canVerify =
-      eligibleBase &&
-      paymentEnabled &&
-      !paymentBlocked &&
-      !facilityAddressConfirmed() &&
-      !addressReviewRequired;
-    if (payNowButton) {
-      payNowButton.hidden = !payable;
-      if (!payable) {
-        payNowButton.setAttribute('aria-busy', 'false');
-        payNowButton.textContent = payNowLabel();
-      } else if (!paymentBusy) {
-        payNowButton.textContent = payNowLabel();
-      }
-    }
-    if (submitButton) {
-      submitButton.classList.toggle('btn--primary', !payable);
-      submitButton.classList.toggle('btn--secondary', payable);
-      submitButton.classList.toggle('btn--large', !payable);
-      submitButton.classList.toggle('btn--small', payable);
-    }
-    if (giftField) giftField.hidden = !payable;
-    if (verifyAddressButton) verifyAddressButton.hidden = !canVerify;
-    if (paymentGuidance) {
-      paymentGuidance.hidden = !eligibleBase || payable;
-      paymentGuidance.textContent = !taxReady
-        ? 'Sales tax for this service address needs personal confirmation before online payment. Send your request and Sparkling Standard will confirm the tax and payment options with you.'
-        : addressReviewRequired
-          ? "We couldn't verify the exact facility address online. Request the visit without paying online - we'll confirm the address and arrange payment personally."
-          : !commercialTierConfig.facilityOnlinePaymentEnabled
-            ? 'Facility visits are scheduled after personal review. Request the visit and Sparkling Standard will confirm the scope, time and price with you.'
-            : canVerify
-              ? 'Verify the service address to unlock secure payment. You can also request to reserve and pay later.'
-              : !holdReady
-              ? 'Select and hold an available time to unlock Pay Now, or request to reserve and pay later.'
-              : "Request to reserve and we'll confirm any outstanding detail with you.";
-    }
-    if (payNowNote) payNowNote.hidden = !payable;
-    if (bookingPicker) {
-      const submitted = finder?.getSubmission();
-      const key =
-        latestWorkload && submitted?.location
-          ? `${field('organization')}:${field('preferred_date')}:${submitted.street}:${submitted.location.lat.toFixed(
-              5,
-            )},${submitted.location.lng.toFixed(5)}`
-          : '';
-      bookingPicker.contextChanged(key);
-      if (currentStep === stepPanels.length && key) void bookingPicker.activate();
-    }
+    if (!submitButton) return;
+    submitButton.classList.add('btn--primary', 'btn--large');
+    submitButton.classList.remove('btn--secondary', 'btn--small');
   }
 
   function field(name: string): string {
@@ -585,25 +489,6 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
       if (confirmedTravel) confirmedTravel.textContent = '';
       renderSummary();
       if (location) void lookupTravel(location.lat, location.lng);
-      if (!addressVerificationPending) {
-        addressReviewRequired = Boolean(
-          location &&
-            (location.precision === 'approximate' || location.precision === 'street'),
-        );
-      }
-    },
-    onConfirm: () => {
-      if (!addressVerificationPending) return;
-      const exact = facilityAddressConfirmed();
-      addressVerificationPending = false;
-      addressReviewRequired = !exact;
-      setStatus(
-        'info',
-        exact
-          ? 'Address confirmed. Returning to your final facility estimate…'
-          : 'We confirmed the general area, but not the exact facility. Returning to your estimate so you can request the visit without online payment.',
-      );
-      window.setTimeout(() => showStep(stepPanels.length), 250);
     },
   });
 
@@ -611,76 +496,7 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
     void finder.verifyAddress();
   }
 
-  const bookingRoot = host.querySelector<HTMLElement>('[data-booking-picker]');
-  if (bookingRoot) {
-    bookingPicker = initBookingPicker(bookingRoot, () => {
-      if (!latestWorkload) return null;
-      const submitted = finder?.getSubmission();
-      if (
-        !submitted?.location ||
-        submitted.street.trim().length < 5 ||
-        submitted.location.precision === 'street' ||
-        submitted.location.precision === 'approximate'
-      ) {
-        return null;
-      }
-      const durationMinutes = Math.max(
-        bookingConfig.minimumJobMinutes,
-        Math.ceil((latestWorkload.laborHours * 60) / bookingConfig.defaultCrewSize),
-      );
-      const preferredDate = field('preferred_date');
-      return {
-        durationMinutes,
-        laborHours: latestWorkload.laborHours,
-        destination: { lat: submitted.location.lat, lng: submitted.location.lng },
-        reference: `FAC-${field('organization') || 'facility'}-${preferredDate}`.slice(0, 120),
-        location: [submitted.street, submitted.city, submitted.state, submitted.zip]
-          .filter(Boolean)
-          .join(', '),
-        preferredDate,
-      };
-    }, () => syncFacilityPayment());
-  }
-  verifyAddressButton?.addEventListener('click', async () => {
-    addressVerificationPending = true;
-    verifyAddressButton.disabled = true;
-    verifyAddressButton.setAttribute('aria-busy', 'true');
-    verifyAddressButton.textContent = 'Opening Address Verification…';
-    showStep(1);
-    setStatus(
-      'info',
-      'Verify the full facility address and confirm the map pin. We will return you to the final estimate automatically.',
-    );
-    if (!finder) {
-      addressVerificationPending = false;
-      verifyAddressButton.disabled = false;
-      verifyAddressButton.setAttribute('aria-busy', 'false');
-      verifyAddressButton.textContent = 'Verify Address & Finalize Price';
-      setStatus(
-        'error',
-        'Address verification could not start. Please enter the full facility address on step 1, then return to the final step.',
-      );
-      return;
-    }
-    try {
-      const outcome = await finder.verifyAddress();
-      if (outcome === 'resolved') return;
-      addressVerificationPending = false;
-      if (outcome === 'unresolved') {
-        addressReviewRequired = true;
-        setStatus(
-          'info',
-          'We could not verify that exact facility address online. Returning to your estimate so you can request the visit and have us confirm it personally.',
-        );
-        window.setTimeout(() => showStep(stepPanels.length), 250);
-      }
-    } finally {
-      verifyAddressButton.disabled = false;
-      verifyAddressButton.setAttribute('aria-busy', 'false');
-      verifyAddressButton.textContent = 'Verify Address & Finalize Price';
-      syncFacilityPayment();
-    }
-  });
+
 
   async function lookupTravel(lat: number, lng: number): Promise<void> {
     const key = `pin:${lat},${lng}`;
@@ -774,7 +590,7 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
       const tax = latestTax;
       estimateTax.textContent = tax
         ? tax.treatment === 'taxable'
-          ? `${tax.note} Tax at checkout: ${formatUsd(tax.taxAmount ?? 0, { forceCents: true })}; total ${formatUsd(tax.total ?? price.total, { forceCents: true })}.`
+          ? `${tax.note} Sales tax, if applicable, will be confirmed in your personalized proposal.`
           : tax.note
         : taxPresentationForService(
             facilityEngine === 'church' ? 'church_cleaning' : 'commercial_cleaning',
@@ -789,18 +605,21 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
         : 'Numeric facility pricing is currently handled as a personal scope review. Send the details and Sparkling Standard will confirm an exact quote.';
       return;
     }
-    estimateLabel.textContent = price.tier === 'B' ? 'Preliminary price range' : 'Preliminary per-visit estimate';
-    estimatePrice.textContent = formatUsd(price.total, { forceCents: true });
+    estimateLabel.textContent = 'Your Preliminary Cleaning Estimate';
+    const planning = price.planningRange;
+    estimatePrice.textContent = planning
+      ? `${formatUsd(planning.low, { forceCents: true })}-${formatUsd(planning.high, { forceCents: true })} per service`
+      : `${formatUsd(price.total, { forceCents: true })} per service`;
     if (estimateRange) {
-      if (price.range) {
+      if (price.planningMonthlyRange) {
         estimateRange.hidden = false;
-        estimateRange.textContent = `Typical range ${formatUsd(price.range.low, { forceCents: true })}–${formatUsd(price.range.high, { forceCents: true })} per visit`;
+        estimateRange.textContent = `Estimated monthly investment ${formatUsd(price.planningMonthlyRange.low, { forceCents: true })}-${formatUsd(price.planningMonthlyRange.high, { forceCents: true })} at the frequency you selected`;
       } else {
         estimateRange.hidden = true;
       }
     }
     estimateNote.textContent =
-      'Nonbinding preliminary estimate based on the scope you entered. Final details are confirmed personally before anything is booked.';
+      'Every facility has unique requirements. Our team will contact you to discuss your cleaning needs, confirm your service scope and prepare a personalized proposal. A complimentary walkthrough may be arranged when appropriate. Your final pricing and service arrangements will be confirmed before any agreement is signed.';
   }
 
   function renderSummary(): void {
@@ -852,21 +671,21 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
         if (latestPrice.monthly) {
           priceLines.push(`<li><span>Estimated monthly</span><strong>${formatUsd(latestPrice.monthly, { forceCents: true })}</strong></li>`);
         }
-        if (latestTax?.treatment === 'taxable') {
-          priceLines.push(
-            `<li><span>Sales tax (${latestTax.ratePercent}%${latestTax.jurisdictionLabel ? ` — ${escapeHtml(latestTax.jurisdictionLabel)}` : ''})</span><strong>${formatUsd(latestTax.taxAmount ?? 0, { forceCents: true })}</strong></li>`,
-          );
-          priceLines.push(
-            `<li><span>Total with tax</span><strong>${formatUsd(latestTax.total ?? latestPrice.total, { forceCents: true })} per visit</strong></li>`,
-          );
-        } else if (latestTax?.treatment === 'exempt') {
-          priceLines.push('<li><span>Sales tax</span><strong>Exempt — certificate on file</strong></li>');
+        if (latestTax?.treatment === 'exempt') {
+          priceLines.push('<li><span>Sales tax</span><strong>Exempt - certificate on file</strong></li>');
         } else if (latestTax?.treatment === 'not_taxable') {
           priceLines.push('<li><span>Sales tax</span><strong>No sales tax applicable</strong></li>');
         } else {
-          priceLines.push('<li><span>Sales tax</span><strong>To be confirmed for this address</strong></li>');
+          priceLines.push('<li><span>Sales tax</span><strong>Confirmed in your personalized proposal</strong></li>');
         }
-        lines.push(`<li><span>Preliminary estimate</span><strong>${formatUsd(latestPrice.total, { forceCents: true })} per visit${latestTax?.treatment === 'taxable' ? ' before tax' : ''}</strong></li>`);
+        const planning = latestPrice.planningRange;
+        lines.push(
+          `<li><span>Preliminary estimate</span><strong>${
+            planning
+              ? `${formatUsd(planning.low, { forceCents: true })}-${formatUsd(planning.high, { forceCents: true })} per service`
+              : `${formatUsd(latestPrice.total, { forceCents: true })} per service`
+          }</strong></li>`,
+        );
       } else {
         lines.push('<li><span>Estimate type</span><strong>Custom scope review</strong></li>');
       }
@@ -882,7 +701,7 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
       const percent = pricing.churchDiscount.percent.value;
       lines.push(`<li><span>Church discount</span><strong>${percent}% off eligible cleaning, applied to the cleaning subtotal</strong></li>`);
     }
-    lines.push('<li><span>Reservation</span><strong>Pay Now when offered, or request to reserve</strong></li>');
+    lines.push('<li><span>Next step</span><strong>Personalized proposal after a scope review</strong></li>');
     if (reviewLines) reviewLines.innerHTML = lines.join('');
     renderReviewNote();
     syncFacilityPayment();
@@ -898,8 +717,8 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
     }
     if (latestPrice?.priced) {
       reviewNote.textContent = facilityEngine === 'church'
-        ? `This is a preliminary estimate with the ${churchDiscountLabel()} applied. Facility visits are scheduled after personal review; request the visit and we will confirm the scope, time and price with you.`
-        : 'This is a preliminary estimate. Facility visits are scheduled after personal review; request the visit and we will confirm the scope, time and price with you.';
+        ? `This is a preliminary estimate with the ${churchDiscountLabel()} applied. Request your personalized proposal and we will confirm the scope, schedule, final price and payment arrangement with you.`
+        : 'This is a preliminary estimate. Request your personalized proposal and we will confirm the scope, schedule, final price and payment arrangement with you.';
       return;
     }
     if (latestPrice) {
@@ -956,9 +775,6 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
     }
   }
 
-  payNowButton?.addEventListener('click', () => {
-    void handleSubmit('pay_now');
-  });
   host.addEventListener('submit', (event) => {
     event.preventDefault();
     if (currentStep < stepPanels.length) {
@@ -968,203 +784,7 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
     void handleSubmit();
   });
 
-  interface StartPaymentResult {
-    ok: boolean;
-    error?: string;
-    reason?: string;
-    amount?: number;
-    cleaningAmount?: number;
-    quotedAmount?: number;
-    tax?: ServiceTaxResult;
-    reference?: string;
-    signingUrl?: string;
-  }
-
-  async function startSecurePayment(
-    fields: Record<string, string>,
-    acceptedAmount: number | null = null,
-  ): Promise<StartPaymentResult> {
-    try {
-      const response = await fetch('/api/estimate-checkout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          fields,
-          returnPath:
-            facilityEngine === 'church' ? '/estimate/church/' : '/estimate/commercial/',
-          ...(acceptedAmount !== null ? { acceptRecalculated: true, acceptedAmount } : {}),
-        }),
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        ok?: boolean;
-        url?: string;
-        error?: string;
-        reason?: string;
-        amount?: number;
-        cleaningAmount?: number;
-        quotedAmount?: number;
-        tax?: ServiceTaxResult;
-        reference?: string;
-        signingUrl?: string;
-      };
-      if (response.ok && data.ok && data.url) {
-        window.location.assign(data.url);
-        return { ok: true };
-      }
-      if (data.error === 'documents_required' && data.signingUrl) {
-        window.location.assign(data.signingUrl);
-        return { ok: true };
-      }
-      if (data.error) console.warn('[secure-checkout]', data.error, data.reason ?? '');
-      return {
-        ok: false,
-        ...(data.error ? { error: data.error } : {}),
-        ...(data.reason ? { reason: data.reason } : {}),
-        ...(typeof data.amount === 'number' ? { amount: data.amount } : {}),
-        ...(typeof data.cleaningAmount === 'number' ? { cleaningAmount: data.cleaningAmount } : {}),
-        ...(typeof data.quotedAmount === 'number' ? { quotedAmount: data.quotedAmount } : {}),
-        ...(data.tax ? { tax: data.tax } : {}),
-        ...(data.reference ? { reference: data.reference } : {}),
-      };
-    } catch {
-      console.warn('[secure-checkout] network_unavailable');
-      return { ok: false, error: 'network_unavailable' };
-    }
-  }
-
-  function markRequestReceived(): void {
-    if (submitButton) {
-      submitButton.disabled = true;
-      submitButton.textContent = 'Request Received';
-    }
-  }
-
-  function handlePaymentFailure(failure: StartPaymentResult): void {
-    if (failure.error === 'demo_session_expired') {
-      paymentBlocked = true;
-      acceptedPaymentAmount = null;
-      paymentRetryAvailable = false;
-      setPayNowBusy(false);
-      syncFacilityPayment();
-      setStatus('error', 'Your demonstration session expired. Restart the demonstration from the admin workspace. No real request, booking, payment or agreement was created.');
-      return;
-    }
-    if (failure.error === 'online_booking_unavailable') {
-      paymentBlocked = true;
-      acceptedPaymentAmount = null;
-      paymentRetryAvailable = false;
-      setPayNowBusy(false);
-      syncFacilityPayment();
-      setStatus('error', "We're unable to process this request online at this time. Please contact our team directly for assistance.");
-      return;
-    }
-    if (
-      failure.error === 'quote_changed' &&
-      typeof failure.amount === 'number' &&
-      Number.isFinite(failure.amount) &&
-      failure.amount > 0
-    ) {
-      acceptedPaymentAmount = failure.amount;
-      paymentRetryAvailable = false;
-      markRequestReceived();
-      setPayNowBusy(false);
-      syncFacilityPayment();
-      const taxDetail =
-        failure.tax?.treatment === 'taxable'
-          ? ` This total includes ${formatUsd(failure.tax.taxAmount ?? 0, { forceCents: true })} in verified sales tax.`
-          : '';
-      setStatus(
-        'info',
-        'The secure total is now ' +
-          formatUsd(failure.amount) +
-          '.' +
-          taxDetail +
-          ' Click Pay ' +
-          formatUsd(failure.amount) +
-          ' Securely to approve the recalculated total. No charge has been made.',
-      );
-      return;
-    }
-    if (failure.reason?.startsWith('tax_')) {
-      paymentBlocked = true;
-      acceptedPaymentAmount = null;
-      paymentRetryAvailable = false;
-      markRequestReceived();
-      setPayNowBusy(false);
-      syncFacilityPayment();
-      setStatus(
-        'error',
-        'Your request was received. Sales tax for this service address must be confirmed personally before online payment, so no payment has been taken. Sparkling Standard will confirm the tax and payment options with you.',
-      );
-      return;
-    }
-    if (failure.error?.startsWith('gift_')) {
-      paymentRetryAvailable = true;
-      markRequestReceived();
-      setPayNowBusy(false);
-      syncFacilityPayment();
-      const giftMessages: Record<string, string> = {
-        gift_invalid_code: 'That gift certificate code does not look right. Use the format SSGC-XXXX-XXXX.',
-        gift_not_found: 'We could not find that gift certificate. Check the code and try again.',
-        gift_inactive: 'That gift certificate is not active yet. It can be used once its start date arrives.',
-        gift_not_active_yet: 'That gift certificate is not active yet. It can be used once its start date arrives.',
-        gift_no_balance: 'That gift certificate has no remaining balance.',
-        gift_insufficient_balance: 'That gift certificate does not have enough remaining balance.',
-        gift_conflict: 'That gift certificate is already being used by another checkout. Try again shortly.',
-        gift_ledger_not_configured: 'Gift certificate redemption is not available right now.',
-        gift_commit_failed: 'The gift certificate could not be applied. No charge has been made; please try again.',
-      };
-      setStatus(
-        'error',
-        (giftMessages[failure.error] ?? 'That gift certificate could not be applied.') +
-          ' No charge has been made.',
-      );
-      giftInput?.focus();
-      return;
-    }
-
-    if (
-      failure.error === 'quote_not_payable' ||
-      failure.error === 'payment_not_ready' ||
-      failure.error === 'recurring_scheduling_gated' ||
-      failure.error === 'email_required' ||
-      failure.error === 'email_invalid'
-    ) {
-      paymentBlocked = true;
-      acceptedPaymentAmount = null;
-      paymentRetryAvailable = false;
-      markRequestReceived();
-      setPayNowBusy(false);
-      syncFacilityPayment();
-      setStatus(
-        'error',
-        'Your request was received, but secure payment is not available for this estimate. Sparkling Standard will confirm the price and payment options with you. No payment has been taken by this website.',
-      );
-      return;
-    }
-    paymentRetryAvailable = true;
-    markRequestReceived();
-    setPayNowBusy(false);
-    syncFacilityPayment();
-    setStatus(
-      'error',
-      'Your request was received, but secure checkout could not start right now. You can try payment again, or arrange payment when we confirm your appointment. No payment has been taken by this website.',
-    );
-  }
-
-  async function retryPendingPayment(): Promise<void> {
-    if (!pendingPaymentFields || paymentBusy) return;
-    setPayNowBusy(true);
-    setStatus('info', 'Opening secure checkout...');
-    const started = await startSecurePayment(pendingPaymentFields, acceptedPaymentAmount);
-    if (!started.ok) handlePaymentFailure(started);
-  }
-
-  async function handleSubmit(paymentChoice: 'reserve' | 'pay_now' = 'reserve'): Promise<void> {
-    if (paymentChoice === 'pay_now' && pendingPaymentFields) {
-      await retryPendingPayment();
-      return;
-    }
+  async function handleSubmit(): Promise<void> {
     const invalid = validateAllSteps();
     if (invalid) {
       maxVisitedStep = Math.max(maxVisitedStep, invalid.step);
@@ -1207,7 +827,8 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
     const organization = field('organization');
     const fields: Record<string, string> = {
       engine_type: facilityEngine,
-      payment_choice: paymentChoice === 'pay_now' ? 'pay_now' : 'reserve',
+      payment_choice: 'proposal_request',
+      proposal_request: 'yes',
       request_type: 'facility_estimate',
       estimate_status: 'custom_confirmation_required',
       service_type: facilityEngine === 'church' ? 'church_cleaning' : 'commercial_cleaning',
@@ -1216,10 +837,6 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
       contact_role: field('contact_role'),
       authorized_representative_title: field('authorized_representative_title'),
       authorized_ack: host.querySelector<HTMLInputElement>('input[name="authorized_ack"]')?.checked ? 'yes' : 'no',
-      access_authorization: host.querySelector<HTMLInputElement>('input[name="access_authorization"]')?.checked ? 'yes' : 'no',
-      billing_contact_name: field('name'),
-      billing_contact_email: field('billing_contact_email') || field('email'),
-      responsible_payer: organization,
       facility_contact_name: field('name'),
       facility_contact_email: field('email'),
       facility_contact_phone: field('phone'),
@@ -1229,9 +846,6 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
         ? 'yes'
         : 'no',
       terms_version: legalTerms.termsVersion,
-      ...(giftInput?.value.trim()
-        ? { gift_code: giftInput.value.trim().toUpperCase() }
-        : {}),
       facility_type: field('facility_type') || (facilityEngine === 'church' ? 'church' : ''),
       cleanable_sqft: field('cleanable_sqft'),
       restroom_fixtures: field('restroom_fixtures'),
@@ -1283,9 +897,6 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
       ...attributionFields(),
     };
 
-    const selectedHold = bookingPicker?.holdFields() ?? null;
-    if (selectedHold) Object.assign(fields, selectedHold);
-
     if (facilityEngine === 'church') {
       if (pricing.churchDiscount.enabled.value) {
         fields.church_discount_percent = String(pricing.churchDiscount.percent.value);
@@ -1305,8 +916,8 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
         if (latestTax?.canCharge && latestTax.total !== null) {
           fields.quoted_total = String(latestTax.total);
         }
-        fields.quoted_range = latestPrice.range
-          ? `$${latestPrice.range.low}-$${latestPrice.range.high}`
+        fields.quoted_range = latestPrice.planningRange
+          ? `$${latestPrice.planningRange.low}-$${latestPrice.planningRange.high}`
           : '';
         if (latestPrice.monthly) fields.monthly_price = String(latestPrice.monthly);
         if (latestPrice.discount?.applied) {
@@ -1320,8 +931,7 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
     }
 
     if (submitButton) submitButton.disabled = true;
-    if (paymentChoice === 'pay_now') setPayNowBusy(true);
-    setStatus('info', paymentChoice === 'pay_now' ? 'Saving your request and preparing secure checkout…' : 'Sending your request…');
+    setStatus('info', 'Sending your personalized proposal request...');
 
     const subject =
       facilityEngine === 'church'
@@ -1331,22 +941,12 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
     const outcome = await submitLead(fields, subject);
 
     if (outcome.ok) {
-      if (paymentChoice === 'pay_now') {
-        pendingPaymentFields = { ...fields };
-        markRequestReceived();
-      }
       fields.photo_count = String(outcome.photoCount ?? 0);
       if ((outcome.photoCount ?? 0) === 0) {
         delete fields.photo_keys;
         delete fields.photo_request_ref;
       }
       saveSubmissionSummary(fields);
-      if (paymentChoice === 'pay_now') {
-        setStatus('info', 'Request received. Opening secure checkout...');
-        const started = await startSecurePayment(pendingPaymentFields!, acceptedPaymentAmount);
-        if (!started.ok) handlePaymentFailure(started);
-        return;
-      }
       if (!outcome.demo) {
         const event = facilityEngine === 'church' ? 'church_request_submit' : 'commercial_quote_submit';
         recordConversion(event, { ...(fields.facility_type ? { facility_type: fields.facility_type } : {}) });
@@ -1367,8 +967,6 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
         'success',
         'Request received — not booked yet. Sparkling Standard reviews every request personally and will confirm scope, date and price with you before anything is scheduled.',
       );
-      addressVerificationPending = false;
-      addressReviewRequired = false;
       host.reset();
       renderSummary();
       window.setTimeout(() => {
@@ -1378,8 +976,6 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
     }
 
     if (submitButton) submitButton.disabled = false;
-    if (paymentChoice === 'pay_now') setPayNowBusy(false);
-    else if (payNowButton) payNowButton.disabled = false;
     const reason = (outcome.reason ?? 'unknown') as FailureReason;
     setStatus('error', failureCopy(reason, contact));
   }
@@ -1390,18 +986,4 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
   });
   renderSummary();
   updateSummary();
-  void (async () => {
-    try {
-      const response = await fetch('/api/estimate-checkout?facility=1', { headers: { Accept: 'application/json' } });
-      const data = (await response.json().catch(() => ({}))) as { ok?: boolean; enabled?: boolean };
-      paymentEnabled =
-        commercialTierConfig.facilityOnlinePaymentEnabled &&
-        response.ok &&
-        data.ok === true &&
-        data.enabled === true;
-    } catch {
-      paymentEnabled = false;
-    }
-    syncFacilityPayment();
-  })();
 }

@@ -55,6 +55,7 @@ export async function previewCommercialPacket(
     customerName?: string;
     introduction?: string;
     includePrivate?: boolean;
+    subject?: string;
   },
 ): Promise<CommercialPacketPreview> {
   const ids = [...new Set(input.assetIds.map((id) => id.trim()).filter(Boolean))].slice(0, 20);
@@ -63,7 +64,9 @@ export async function previewCommercialPacket(
   for (const id of ids) {
     const asset = await getCommercialAsset(db, id);
     if (!asset || String(asset.status) !== 'active') throw new AdminAuthError(404, 'asset_not_found');
-    if (isPrivateAssetKind(String(asset.kind)) && input.includePrivate !== true) {
+    const privateAsset =
+      isPrivateAssetKind(String(asset.kind)) || String(asset.visibility ?? '') === 'private';
+    if (privateAsset && input.includePrivate !== true) {
       throw new AdminAuthError(403, 'private_asset_requires_approval');
     }
     assets.push(asset);
@@ -82,7 +85,8 @@ export async function previewCommercialPacket(
   const customerName = String(input.customerName ?? '').trim();
   const introduction = String(input.introduction ?? '').trim();
   const subject =
-    input.packetKind === 'vendor_qualification'
+    String(input.subject ?? '').trim().slice(0, 200) ||
+    (input.packetKind === 'vendor_qualification'
       ? 'Sparkling Standard commercial vendor qualification package'
       : input.packetKind === 'capability_statement'
         ? 'Sparkling Standard commercial cleaning capability statement'
@@ -90,7 +94,7 @@ export async function previewCommercialPacket(
           ? 'Sparkling Standard commercial cleaning introduction'
           : input.packetKind === 'private_vendor_documents'
             ? 'Sparkling Standard vendor qualification documents'
-            : 'Sparkling Standard commercial cleaning information';
+            : 'Sparkling Standard commercial cleaning information');
   const assetList = attachments
     .map((asset) => `<li><strong>${escapeHtml(asset.title)}</strong> (${escapeHtml(asset.filename)})</li>`)
     .join('');

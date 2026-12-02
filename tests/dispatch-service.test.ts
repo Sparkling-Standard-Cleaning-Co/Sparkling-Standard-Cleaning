@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { D1Database, D1PreparedStatement, D1Result } from '../src/lib/admin/d1.ts';
 import type { AdminActor } from '../src/lib/admin/operations.ts';
 import { loadDispatchSettings, saveDispatchSettings } from '../src/lib/dispatch/repository.ts';
+import { zonedTimeToUtc } from '../src/lib/booking/time.ts';
 import { runDispatch, dispatchDashboard, approveDispatchRecommendation, addDispatchTimeOff } from '../src/lib/dispatch/service.ts';
 
 class SqlStatement implements D1PreparedStatement {
@@ -129,9 +130,11 @@ function addTeam(db: TestD1, input: { id: string; name: string; branch?: string;
   );
 }
 
+const FUTURE_DAY = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+
 function addJob(db: TestD1, input: { id: string; reference?: string; start?: string; end?: string; crewSize?: number; assigned?: string[]; status?: string }): void {
-  const start = input.start ?? '2026-12-02T14:00:00.000Z';
-  const end = input.end ?? '2026-12-02T16:00:00.000Z';
+  const start = input.start ?? `${FUTURE_DAY}T14:00:00.000Z`;
+  const end = input.end ?? `${FUTURE_DAY}T16:00:00.000Z`;
   db.raw.prepare(
     `INSERT INTO customers (id, primary_branch_id, first_name, last_name, status, source)
      VALUES ('cust_dispatch', 'branch_pensacola', 'Test', 'Customer', 'active', 'test')
@@ -172,8 +175,8 @@ test('automatic dispatch staffs an unassigned job and records an applied decisio
   const assigned = db.raw.prepare('SELECT team_member_id FROM appointment_resources WHERE appointment_id = ?').all('appt_auto');
   assert.deepEqual(assigned.map((row) => row.team_member_id), ['team_a']);
   const appointment = db.raw.prepare('SELECT start_at, end_at FROM appointments WHERE id = ?').get('appt_auto');
-  assert.equal(appointment?.start_at, '2026-12-02T14:00:00.000Z');
-  assert.equal(appointment?.end_at, '2026-12-02T16:00:00.000Z');
+  assert.equal(appointment?.start_at, `${FUTURE_DAY}T14:00:00.000Z`);
+  assert.equal(appointment?.end_at, `${FUTURE_DAY}T16:00:00.000Z`);
   const decision = db.raw.prepare('SELECT status, calendar_status FROM dispatch_decisions WHERE appointment_id = ?').get('appt_auto');
   assert.equal(decision?.status, 'applied');
   assert.equal(decision?.calendar_status, 'synced');
@@ -268,13 +271,19 @@ test('temporary time off is stored in the branch timezone and blocks automatic s
   await enableAuto(db);
   await addDispatchTimeOff(db, owner, {
     memberId: 'team_a',
-    from: '2026-12-02T07:00',
-    to: '2026-12-02T18:00',
+    from: `${FUTURE_DAY}T07:00`,
+    to: `${FUTURE_DAY}T18:00`,
     reason: 'Synthetic absence',
   });
   const stored = db.raw.prepare('SELECT start_at, end_at FROM team_time_off WHERE team_member_id = ?').get('team_a');
-  assert.equal(stored?.start_at, '2026-12-02T13:00:00.000Z');
-  assert.equal(stored?.end_at, '2026-12-03T00:00:00.000Z');
+  assert.equal(
+    stored?.start_at,
+    zonedTimeToUtc(FUTURE_DAY, '07:00', 'America/Chicago').toISOString(),
+  );
+  assert.equal(
+    stored?.end_at,
+    zonedTimeToUtc(FUTURE_DAY, '18:00', 'America/Chicago').toISOString(),
+  );
   const summary = await withMapmap(() => runDispatch({ ...env(), DB: db } as never, db, owner, { branchId: 'branch_pensacola', apply: true }));
   assert.equal(summary.assigned, 0);
   assert.equal(summary.exceptions, 1);

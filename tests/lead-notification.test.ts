@@ -218,7 +218,7 @@ test('a priced facility request is labeled as an estimate, while a disabled swit
     facility_quote_verified: 'verified',
     verified_cleaning_price: '155',
   });
-  assert.match(priced['Inquiry — Type'] ?? '', /preliminary price/i);
+  assert.match(priced['Inquiry — Type'] ?? '', /preliminary range/i);
   assert.match(priced['Summary — Request'] ?? '', /Facility estimate request/i);
   assert.equal(priced['Facility — Quote check'], 'Verified server calculation');
 

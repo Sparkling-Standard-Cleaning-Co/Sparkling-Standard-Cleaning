@@ -220,11 +220,12 @@ test('the commercial engine shows a preliminary per-visit price for an ordinary 
     await reachFacilityReview(page);
     await page.waitForSelector('[data-facility-estimate]:not([hidden])');
     const price = (await page.locator('[data-facility-estimate-price]').textContent()) ?? '';
-    assert.match(price, /^\$\d+/);
-    const value = Number(price.replace(/[^0-9]/g, ''));
-    assert.ok(value >= pricingValue(pricing.minimumJob), `preliminary per-visit price is at least the minimum (${price})`);
+    assert.match(price, /^\$[\d,]+(?:\.\d{2})?-\$[\d,]+(?:\.\d{2})? per service$/);
+    const value = Number(price.replace(/[^0-9.]/g, '').split('.')[0]);
+    assert.ok(value >= pricingValue(pricing.minimumJob), `preliminary per-service price is at least the minimum (${price})`);
     const note = (await page.locator('[data-facility-estimate-note]').textContent()) ?? '';
-    assert.match(note, /Nonbinding preliminary estimate/i);
+    assert.match(note, /personalized proposal/i);
+    assert.match(note, /final pricing and service arrangements will be confirmed/i);
     const tax = (await page.locator('[data-facility-estimate-tax]').textContent()) ?? '';
     assert.match(tax, /sales tax of 7\.5% applies|taxable at 7\.5%/i);
     const reviewNote = (await page.locator('[data-facility-review-note]').textContent()) ?? '';
@@ -258,7 +259,13 @@ test('the church engine reconciles the configured discount and routes very large
       assert.ok(expected.price.discount);
       assert.ok(lines.includes(formatUsd(expected.price.discount.amount, { forceCents: true })));
       const priceText = (await page.locator('[data-facility-estimate-price]').textContent()) ?? '';
-      assert.equal(priceText, formatUsd(expected.price.total, { forceCents: true }), 'the exact discounted price reconciles');
+      const planning = expected.price.planningRange;
+      assert.ok(planning, 'a priced church estimate carries a planning range');
+      assert.equal(
+        priceText,
+        `${formatUsd(planning.low, { forceCents: true })}-${formatUsd(planning.high, { forceCents: true })} per service`,
+        'the discounted planning range reconciles',
+      );
     }
     const tax = (await page.locator('[data-facility-estimate-tax]').textContent()) ?? '';
     assert.match(tax, /unless a current Florida exemption certificate is on file/i);

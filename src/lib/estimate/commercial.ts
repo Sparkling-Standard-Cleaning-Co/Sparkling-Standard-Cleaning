@@ -136,6 +136,14 @@ export interface FacilityPrice {
   perVisit: number;
   /** Tier B low/high band; null for Tier A. */
   range: { low: number; high: number } | null;
+  /**
+   * Customer-facing planning range for every priced facility estimate. Uses
+   * the owner-configured range spread; it is not a negotiated or guaranteed
+   * price. Tier C remains a personal scope review.
+   */
+  planningRange: { low: number; high: number } | null;
+  /** Planning monthly range when the requested frequency has a known cadence. */
+  planningMonthlyRange: { low: number; high: number } | null;
   /** Travel adjustment included in totals when a route is known. */
   travelAdjustment: number;
   travelIncluded: boolean;
@@ -194,6 +202,8 @@ export function calculateFacilityPrice(
       cleaningSubtotal: 0,
       perVisit: 0,
       range: null,
+      planningRange: null,
+      planningMonthlyRange: null,
       travelAdjustment: 0,
       travelIncluded: false,
       total: 0,
@@ -225,19 +235,34 @@ export function calculateFacilityPrice(
   const total = round2(perVisitCore + travelAdjustment);
 
   const spread = config.commercialPricing.rangeSpreadPercent.value / 100;
-  const range =
-    workload.tier === 'B'
-      ? {
-          low: round2(total * (1 - spread)),
-          high: round2(total * (1 + spread)),
-        }
-      : null;
+  const priced = workload.tier !== 'C';
+  // The low end of a planning range never undercuts the owner's minimum job
+  // floor when the calculated per-visit total is already at or above it.
+  const planningFloor = total >= config.minimumJob.value ? config.minimumJob.value : total;
+  const planningRange = priced
+    ? {
+        low: Math.max(round2(total * (1 - spread)), planningFloor),
+        high: round2(total * (1 + spread)),
+      }
+    : null;
+  // The Tier B band remains available to the existing server verification and
+  // historical callers. The customer-facing planning range applies to every
+  // priced facility estimate.
+  const range = workload.tier === 'B' ? planningRange : null;
 
   const visitsPerMonth = VISITS_PER_MONTH[frequency] ?? null;
   return {
     cleaningSubtotal,
     perVisit: perVisitCore,
     range,
+    planningRange,
+    planningMonthlyRange:
+      planningRange && visitsPerMonth
+        ? {
+            low: round2(planningRange.low * visitsPerMonth),
+            high: round2(planningRange.high * visitsPerMonth),
+          }
+        : null,
     travelAdjustment,
     travelIncluded: travelAdjustment > 0,
     total,
@@ -247,7 +272,7 @@ export function calculateFacilityPrice(
     globalFactor,
     globalAdjustment,
     tier: workload.tier,
-    priced: workload.tier !== 'C',
+    priced,
   };
 }
 

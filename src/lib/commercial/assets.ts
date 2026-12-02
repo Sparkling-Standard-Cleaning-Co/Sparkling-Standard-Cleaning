@@ -49,8 +49,10 @@ export const COMMERCIAL_ASSET_KINDS = [
 
 export type CommercialAssetKind = (typeof COMMERCIAL_ASSET_KINDS)[number];
 
+const INTERNAL_ASSET_KINDS = new Set(['walkthrough_form', 'inspection_form']);
+
 export function isPrivateAssetKind(kind: string): boolean {
-  return kind.startsWith('private_');
+  return kind.startsWith('private_') || INTERNAL_ASSET_KINDS.has(kind);
 }
 
 export function normalizedAssetKind(value: unknown): CommercialAssetKind {

@@ -1,5 +1,26 @@
 # Verification status
 
+## Operational closeout, document reconciliation and commercial sales correction - 2026-12-02
+
+Application code from starting HEAD **`69de54f`** on `production-safe` is reconciled with
+`main` and prepared for the GitHub-connected production deployment. The owner withdrew public
+commercial checkout: `facilityOnlinePaymentEnabled` is `false`, the server rejects facility
+checkout attempts, and the public commercial/church estimator now shows a preliminary per-service
+planning range + monthly planning range and submits **Request My Personalized Proposal** only. No
+public facility submission holds an appointment, executes an agreement or creates a Stripe session.
+Migration **77** archived five empty legacy packet starters, activated the completed
+`customer.str`, `employee.onboarding` and `customer.specialty_addons` packets, and left 10 active
+service packets with 0 empty active packets. Packet Preview now opens a real branded document
+dialog from the Packets workspace; the Legal Approval Register panel and stray sidebar text were
+removed; Demonstration Mode moved to Settings & Audit; commercial quick packets and private-asset
+enforcement were added. Production D1 is at **77 migrations / 139 tables / 0 foreign-key
+violations**; the pre-migration export SHA-256 is
+`76CAB902E565AA8C3705BBD2DF92BA9BC1D63A94843FDA2FECAEB961A990BB71`. Verified: unit **1,288**
+(1,287 pass, 1 pre-existing skip), `astro check` 0 errors, 45 pages, 2,717 links, targeted browser
+regressions for packet preview, estimate engines, documents, commercial and demonstration mode.
+No live customer email, charge, signature or real commercial transaction was created. Evidence:
+[`2026-12-02-OPERATIONAL-CLOSEOUT.md`](2026-12-02-OPERATIONAL-CLOSEOUT.md).
+
 ## Commercial sales lifecycle and packet delivery - 2026-12-02
 
 Application code **`e6eb93c`** is live on `production-safe` and deployed with Wrangler to Cloudflare

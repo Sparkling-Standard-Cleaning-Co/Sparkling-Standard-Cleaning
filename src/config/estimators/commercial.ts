@@ -26,10 +26,11 @@ export interface CommercialTierConfig {
    */
   numericEstimatesEnabled: boolean;
   /**
-   * Automated Stripe checkout for facility services. Remains FALSE until the
-   * commercial/church document packets and their payment workflows pass a
-   * dedicated acceptance run. FALSE keeps the working request/invoice path and
-   * hides Pay Now; the server rejects direct facility checkout attempts.
+   * Automated public Stripe checkout for facility services. Owner decision
+   * (2026-12-02): commercial, church and property-management customers never
+   * pay or finalize a booking from the public estimator. The public form is a
+   * preliminary estimate and proposal request only. FALSE is enforced in the
+   * browser and in the checkout Function, independent of deployment flags.
    */
   facilityOnlinePaymentEnabled: boolean;
   /**
@@ -56,7 +57,7 @@ export const commercialTierConfig: CommercialTierConfig = {
   // facility-verify.ts (server). Set false for a scope-review-only experience
   // with no numeric prices anywhere.
   numericEstimatesEnabled: true,
-  facilityOnlinePaymentEnabled: true,
+  facilityOnlinePaymentEnabled: false,
   tierA_maxCleanableSqft: 2500,
   tierB_maxCleanableSqft: 6000,
   tierC_triggers: {

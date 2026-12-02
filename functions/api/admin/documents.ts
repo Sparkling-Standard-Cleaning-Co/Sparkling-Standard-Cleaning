@@ -625,6 +625,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         ...(text(body.bundleId, 100) ? { bundleId: text(body.bundleId, 100) } : {}),
         ...(text(body.instructions, 2000) ? { instructions: text(body.instructions, 2000) } : {}),
         ...(Object.keys(adminVariables(body)).length ? { variables: adminVariables(body) } : {}),
+        ...(body.includeConditional === true ? { includeConditional: true } : {}),
       });
       if (!preview) return json({ ok: false, error: 'packet_not_found' }, 404);
       return json({ ok: true, preview });

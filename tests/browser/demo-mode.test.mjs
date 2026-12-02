@@ -53,6 +53,8 @@ test('authenticated owner launch, active banner and exit are functional and isol
   const page = await context.newPage();
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
+    assert.equal(await page.locator('.admin-sidebar [data-admin-demo-launch]').count(), 0);
+    await page.locator('[data-admin-nav="settings"]').click();
     const launch = page.locator('[data-admin-demo-launch]');
     await launch.waitFor({ state: 'visible' });
     const popupPromise = page.waitForEvent('popup');

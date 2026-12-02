@@ -346,6 +346,30 @@ test('commercial and church services resolve their own bundles, not the resident
     frequency: 'one_time',
   });
   assert.equal(church.bundle, null);
+
+  const strDoc = await approvedTemplate(f.db, f.owner.id, 'STR Turnover Agreement', {
+    category: 'str',
+  });
+  const strBundle = await createBundle(f.db, f.owner.id, {
+    code: 'customer.str',
+    name: 'STR documents',
+    serviceCategory: 'str',
+    subjectType: 'customer',
+  });
+  await addBundleItem(f.db, f.owner.id, {
+    bundleId: strBundle.id,
+    templateId: strDoc,
+    required: true,
+    enforcementStage: 'before_confirmation',
+  });
+  const strResolved = await activeRequirements(f.db, {
+    subjectType: 'customer',
+    customerId: f.customerId,
+    serviceCode: 'str-turnover',
+    frequency: 'one_time',
+  });
+  assert.equal(strResolved.bundle?.code, 'customer.str');
+  assert.deepEqual(strResolved.requirements.map((item) => item.templateId), [strDoc]);
 });
 
 test('recurring-only requirements apply only to recurring arrangements', async () => {
@@ -1126,6 +1150,77 @@ test('document revisions surface owner review, affected packets and a re-signing
   assert.equal(material?.status, 'resigning_recommended');
   assert.equal(material?.review.materialChange, true);
   assert.equal(material?.review.note, 'Synthetic material revision review.');
+});
+
+test('an approved revision with no signed predecessor is already reviewed', async () => {
+  const f = await fixture();
+  const original = await createTemplate(f.db, f.owner.id, {
+    title: 'Pack-Ready Agreement',
+    category: 'residential',
+    version: '1.0',
+    contentText: 'Original pack agreement for {{customer.legal_name}}.',
+    familyKey: 'reviewed-revision-test',
+  });
+  await approveTemplate(f.db, f.owner.id, original.id);
+  const revision = await createTemplate(f.db, f.owner.id, {
+    title: 'Pack-Ready Agreement',
+    category: 'residential',
+    version: '1.1',
+    contentText: 'Corrected pack agreement for {{customer.legal_name}}.',
+    familyKey: 'reviewed-revision-test',
+    supersedesTemplateId: original.id,
+  });
+  await approveTemplate(f.db, f.owner.id, revision.id);
+  const entry = (await listDocumentUpdates(f.db)).find(
+    (item) => item.templateId === revision.id,
+  );
+  assert.equal(entry?.status, 'reviewed');
+  assert.equal(entry?.counts.needingResigning, 0);
+});
+
+test('template preview can show a conditional document without activating it', async () => {
+  const f = await fixture();
+  const base = await approvedTemplate(f.db, f.owner.id, 'Preview Base Agreement');
+  const conditional = await approvedTemplate(f.db, f.owner.id, 'Preview Key Custody');
+  const bundle = await createBundle(f.db, f.owner.id, {
+    code: 'preview.conditional',
+    name: 'Conditional preview packet',
+    serviceCategory: 'commercial',
+    subjectType: 'customer',
+  });
+  await addBundleItem(f.db, f.owner.id, {
+    bundleId: bundle.id,
+    templateId: base,
+    required: true,
+    enforcementStage: 'before_payment',
+    perBooking: true,
+  });
+  await addBundleItem(f.db, f.owner.id, {
+    bundleId: bundle.id,
+    templateId: conditional,
+    required: true,
+    enforcementStage: 'before_payment',
+    perBooking: true,
+    conditionKey: 'access_authorization',
+    conditionValue: 'yes',
+  });
+  const context = {
+    subjectType: 'customer' as const,
+    customerId: f.customerId,
+    propertyId: f.propertyId,
+    serviceCode: 'commercial-cleaning',
+  };
+  const normal = await previewPacket(f.db, context, { bundleId: bundle.id });
+  assert.equal(normal?.requirements.some((item) => item.templateId === conditional), false);
+  const previewOnly = await previewPacket(f.db, context, {
+    bundleId: bundle.id,
+    includeConditional: true,
+  });
+  const conditionalRequirement = previewOnly?.requirements.find(
+    (item) => item.templateId === conditional,
+  );
+  assert.equal(conditionalRequirement?.conditionApplies, false);
+  assert.equal(conditionalRequirement?.conditionKey, 'access_authorization');
 });
 
 test('a pending signing request can be revoked and still loads when its packet is missing or renamed', async () => {

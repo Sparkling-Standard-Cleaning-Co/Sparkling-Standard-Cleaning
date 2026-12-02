@@ -125,7 +125,7 @@ const TITLES: Record<RequestKind, string> = {
   reservation: 'Reservation request',
   estimate: 'Estimate request',
   commercial: 'Commercial walkthrough request',
-  facility_estimate: 'Facility estimate request',
+  facility_estimate: 'Facility proposal request',
   str: 'Short-term rental turnover request',
   gift: 'Gift certificate request',
   contact: 'Website message',
@@ -166,20 +166,18 @@ function estimateFor(fields: Record<string, string>, kind: RequestKind): Estimat
     if (text(fields, 'estimate_status') !== 'estimated') return null;
     const facilityQuote = text(fields, 'quoted_price');
     const facilityRange = text(fields, 'quoted_range');
-    if (facilityQuote) {
-      return {
-        label: 'Preliminary per-visit estimate',
-        value: `${money(facilityQuote)} per visit`,
-        note: facilityRange
-          ? `Nonbinding preliminary estimate (typical range ${facilityRange}) — final scope and price are confirmed personally before anything is scheduled.`
-          : 'Nonbinding preliminary estimate — final scope and price are confirmed personally before anything is scheduled.',
-      };
-    }
     if (facilityRange) {
       return {
-        label: 'Preliminary per-visit range',
-        value: facilityRange,
-        note: 'Nonbinding preliminary estimate — final scope and price are confirmed personally before anything is scheduled.',
+        label: 'Your Preliminary Cleaning Estimate',
+        value: `${facilityRange} per service`,
+        note: 'Every facility has unique requirements. Our team will confirm the service scope and prepare a personalized proposal. Your final pricing and service arrangements will be confirmed before any agreement is signed.',
+      };
+    }
+    if (facilityQuote) {
+      return {
+        label: 'Your Preliminary Cleaning Estimate',
+        value: `${money(facilityQuote)} per service`,
+        note: 'Every facility has unique requirements. Our team will confirm the service scope and prepare a personalized proposal. Your final pricing and service arrangements will be confirmed before any agreement is signed.',
       };
     }
     return null;
@@ -330,7 +328,7 @@ export function buildRequestSummary(fields: Record<string, string>): RequestSumm
   const estimate = estimateFor(fields, kind);
   const title =
     kind === 'facility_estimate' && !estimate
-      ? 'Facility scope review request'
+      ? 'Facility proposal request'
       : TITLES[kind];
 
   return {

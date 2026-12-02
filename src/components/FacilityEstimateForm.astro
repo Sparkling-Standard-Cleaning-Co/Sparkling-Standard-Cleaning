@@ -32,7 +32,6 @@ import TurnstileWidget from './TurnstileWidget.astro';
 import PhotoUploadSection from './PhotoUploadSection.astro';
 import EstimateReveal from './EstimateReveal.astro';
 import TermsAcceptance from './TermsAcceptance.astro';
-import BookingPicker from './BookingPicker.astro';
 
 type FacilityEngine = 'commercial' | 'church';
 
@@ -51,13 +50,13 @@ const facilityStepDescriptions = church
       'Tell us about your church or ministry and confirm the facility location.',
       'A few facts about the spaces you need cleaned and how often.',
       'When should we clean, and how should we access the building?',
-      'Review the preliminary estimate and send your request.',
+      'Review the preliminary estimate and request your personalized proposal.',
     ]
   : [
       'Tell us about your business and confirm the facility location.',
       'A few facts about the space and the cleaning workload.',
       'When should we clean, and how should we access the facility?',
-      'Review the preliminary estimate and send your request.',
+      'Review the preliminary estimate and request your personalized proposal.',
     ];
 
 ---
@@ -431,9 +430,9 @@ const facilityStepDescriptions = church
     </div>
   </section>
 
-  <!-- 4. Contact & review -->
+  <!-- 4. Contact & proposal request -->
   <section class="facility-form__section" data-facility-section="4" data-facility-step-panel="4" hidden>
-    <h2 class="wizard__step-heading" tabindex="-1" data-facility-step-title>Contact & review</h2>
+    <h2 class="wizard__step-heading" tabindex="-1" data-facility-step-title>Your contact &amp; proposal request</h2>
     <p class="small text-muted facility-step-description">{facilityStepDescriptions[3]}</p>
 
     <EstimateReveal />
@@ -499,25 +498,14 @@ const facilityStepDescriptions = church
       </div>
     </div>
 
-    <div class="field-row field-row--2">
-      <div class="field">
-        <label for="fac-authorized-title">Your title <span class="text-muted">(authorized representative)</span></label>
-        <input class="input" id="fac-authorized-title" name="authorized_representative_title" type="text" autocomplete="organization-title" placeholder="Facilities Director" />
-      </div>
-      <div class="field">
-        <label for="fac-billing-email">Billing email <span class="text-muted">(if different)</span></label>
-        <input class="input" id="fac-billing-email" name="billing_contact_email" type="email" autocomplete="email" placeholder="billing@example.com" />
-      </div>
+    <div class="field">
+      <label for="fac-authorized-title">Your title <span class="text-muted">(optional)</span></label>
+      <input class="input" id="fac-authorized-title" name="authorized_representative_title" type="text" autocomplete="organization-title" placeholder="Facilities Director" />
     </div>
 
     <label class="checkbox">
       <input type="checkbox" name="authorized_ack" value="yes" required />
-      I am authorized to request cleaning service for this facility and to receive the proposal and agreement.
-    </label>
-
-    <label class="checkbox">
-      <input type="checkbox" name="access_authorization" value="yes" />
-      Sparkling Standard will retain keys, fobs, badges or access cards for this facility (requires the key custody authorization).
+      I am authorized to request cleaning service for this facility and to receive a personalized proposal.
     </label>
 
     <div class="facility-review" data-facility-review aria-live="polite">
@@ -527,12 +515,11 @@ const facilityStepDescriptions = church
       </ul>
       <p class="facility-review__note" data-facility-review-note>
         {numericEstimatesEnabled
-          ? 'A preliminary estimate based on the scope you entered. Facility visits are scheduled after personal review; request the visit and we will confirm the scope, time and price with you.'
-          : 'This is a scope-review request. We will confirm the scope and price with you.'}
+          ? 'Your preliminary cleaning estimate is based on the information provided. Every facility has unique requirements. Our team will contact you to discuss your needs, confirm the service scope and prepare a personalized proposal. A complimentary walkthrough may be arranged when appropriate.'
+          : 'This is a scope-review request. Our team will confirm the scope and prepare a personalized proposal.'}
       </p>
     </div>
 
-    <BookingPicker id={`${engine}-booking`} />
     <PhotoUploadSection engine={engine} />
     <TermsAcceptance id={`${engine}-terms`} />
     <TurnstileWidget />
@@ -559,36 +546,13 @@ const facilityStepDescriptions = church
     <button class="btn btn--primary" type="button" data-facility-next>
       Continue <Icon name="arrow-right" size={18} />
     </button>
-    <button class="btn btn--secondary btn--small" type="submit" data-facility-submit data-cta={church ? 'church-submit' : 'commercial-submit'} hidden>
-      Request to Reserve This Cleaning (Pay Later)
+    <button class="btn btn--primary btn--large" type="submit" data-facility-submit data-cta={church ? 'church-submit' : 'commercial-submit'} hidden>
+      Request My Personalized Proposal
     </button>
-    <button class="btn btn--success btn--large" type="button" data-facility-pay-now hidden>
-      Pay Now and Reserve This Cleaning
-    </button>
-    <button class="btn btn--secondary btn--large btn--block" type="button" data-facility-verify-address hidden>
-      Verify Address &amp; Finalize Price
-    </button>
-    <div class="field" data-facility-gift hidden>
-      <label for={`${engine}-gift-code`}>
-        Gift certificate code <span class="text-muted">(optional)</span>
-      </label>
-      <input
-        class="input"
-        id={`${engine}-gift-code`}
-        name="gift_code"
-        type="text"
-        autocomplete="off"
-        autocapitalize="characters"
-        spellcheck="false"
-        maxlength="20"
-        placeholder="SSGC-XXXX-XXXX"
-        data-facility-gift-code
-      />
-    </div>
-
-    <p class="small text-muted" data-facility-payment-guidance hidden>
-      Facility visits are scheduled after personal review. Request the visit and we will confirm the
-      scope, time and price with you.
+    <p class="small text-muted">
+      Submitting this request does not create a booking, charge a card or activate an agreement.
+      Sparkling Standard will confirm the scope, schedule, final price and payment arrangement with
+      you before anything is signed or scheduled.
     </p>
   </div>
   <p class="form-status" data-form-status role="status" aria-live="polite"></p>

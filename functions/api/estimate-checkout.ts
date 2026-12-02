@@ -1440,6 +1440,12 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
   if (fields.terms_accepted !== 'yes' || fields.terms_version !== legalTerms.termsVersion) {
     return json({ ok: false, error: 'terms_required' }, 400);
   }
+  // Owner decision (2026-12-02): public commercial/church/property-management
+  // checkout is withdrawn. `facilityOnlinePaymentEnabled` is false in the
+  // shipped configuration, so this server gate fails closed even if the old
+  // Cloudflare activation variable is still present. The estimator is a
+  // preliminary range and proposal request; the owner confirms scope, agreement
+  // and invoice personally.
   if (
     fields.request_type === 'facility_estimate' &&
     (!commercialTierConfig.facilityOnlinePaymentEnabled ||
@@ -1448,15 +1454,15 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     await recordCheckoutFailure(
       env,
       fields,
-      'facility_payment_not_activated',
-      'Facility online payment is not activated until its document and payment workflow passes acceptance.',
+      'commercial_checkout_disabled',
+      'Public commercial checkout is disabled by owner policy.',
     );
     return json(
       {
         ok: false,
-        error: 'facility_payment_not_activated',
+        error: 'commercial_checkout_disabled',
         reason:
-          'Facility visits are scheduled after personal review. Request the visit and Sparkling Standard will confirm the scope, time and payment options with you.',
+          'Commercial service is arranged personally. Submit the facility request and Sparkling Standard will confirm the scope, agreement and payment options with you.',
       },
       409,
     );
@@ -2187,13 +2193,11 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     const facilityView = url.searchParams.get('facility') === '1';
     return json({
       ok: true,
-      enabled:
-        facilityView
-          ? ready.enabled && env.COMMERCIAL_CHECKOUT_ACTIVATED === 'true'
-          : ready.enabled,
+      enabled: facilityView ? false : ready.enabled,
       facilityEnabled:
         commercialTierConfig.facilityOnlinePaymentEnabled &&
         env.COMMERCIAL_CHECKOUT_ACTIVATED === 'true',
+      facilityCheckoutPolicy: 'owner_confirmed_only',
       recurringScheduling: recurringSchedulingEnabled(env),
       mode: ready.mode,
       checks: ready.checks,

@@ -49,6 +49,7 @@ export async function persistLeadSubmission(
 ): Promise<PersistedLead | null> {
   if (!db) return null;
   const requestType = (fields.request_type ?? 'residential_estimate').trim();
+  const facilityRequest = requestType === 'facility_estimate';
   const email = (fields.email ?? '').trim().toLowerCase();
   const phone = normalizedPhone(fields.phone ?? '');
   const name = (fields.name ?? '').trim();
@@ -138,17 +139,20 @@ export async function persistLeadSubmission(
     propertyId = existingProperty?.id ?? `prop_${crypto.randomUUID()}`;
     if (!existingProperty) {
       const coordinates = storedCoordinates(fields.pin_latitude, fields.pin_longitude);
-      await db
-        .prepare(
-          `INSERT INTO properties
-           (id, customer_id, branch_id, label, line1, line2, city, state, postal_code,
-            latitude, longitude, precision, is_primary, status)
-           VALUES (?, ?, ?, 'Service property', ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active')`,
-        )
-        .bind(
+      const insertProperty = async (includeUsageType: boolean): Promise<void> => {
+        const columns = includeUsageType
+          ? `(id, customer_id, branch_id, label, line1, line2, city, state, postal_code,
+             latitude, longitude, precision, is_primary, status, usage_type)`
+          : `(id, customer_id, branch_id, label, line1, line2, city, state, postal_code,
+             latitude, longitude, precision, is_primary, status)`;
+        const values = includeUsageType
+          ? `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', ?)`
+          : `(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'active')`;
+        const binds: unknown[] = [
           propertyId,
           customerId,
           branchId,
+          facilityRequest ? 'Facility' : 'Service property',
           line1,
           fields.address_unit ?? '',
           fields.address_city ?? '',
@@ -157,8 +161,31 @@ export async function persistLeadSubmission(
           coordinates?.lat ?? null,
           coordinates?.lng ?? null,
           fields.pin_precision ?? 'exact',
-        )
-        .run();
+        ];
+        if (includeUsageType) binds.push(facilityRequest ? 'facility' : 'residential');
+        await db.prepare(`INSERT INTO properties ${columns} VALUES ${values}`).bind(...binds).run();
+      };
+      try {
+        await insertProperty(true);
+      } catch (error) {
+        if (!(error instanceof Error) || !/no column named usage_type/i.test(error.message)) {
+          throw error;
+        }
+        await insertProperty(false);
+      }
+    } else if (facilityRequest) {
+      try {
+        await db
+          .prepare(
+            "UPDATE properties SET usage_type = 'facility', label = CASE WHEN label = 'Service property' THEN 'Facility' ELSE label END, updated_at = ? WHERE id = ?",
+          )
+          .bind(new Date().toISOString(), propertyId)
+          .run();
+      } catch (error) {
+        if (!(error instanceof Error) || !/no column named usage_type/i.test(error.message)) {
+          throw error;
+        }
+      }
     }
   }
 

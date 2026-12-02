@@ -116,7 +116,8 @@ import {
             </div>
             <div class="admin-nav__group"><span class="admin-nav__label">Operations</span>
               <button type="button" data-admin-nav="calendar">Calendar &amp; Requests</button>
-              <button type="button" data-admin-nav="customers">Customers</button>`n              <button type="button" data-admin-nav="restrictions">Restrictions</button>
+              <button type="button" data-admin-nav="customers">Customers</button>
+              <button type="button" data-admin-nav="restrictions">Restrictions</button>
               <button type="button" data-admin-nav="commercial">Commercial Accounts</button>
               <button type="button" data-admin-nav="new-booking">New Booking</button>
               <button type="button" data-admin-nav="quick-estimate">Quick Estimate</button>
@@ -150,7 +151,6 @@ import {
           </nav>
           <div class="admin-sidebar__meta">
             <p data-admin-user></p>
-            <button class="btn btn--primary btn--small" type="button" data-admin-demo-launch hidden>Launch Demonstration</button>
             <button class="btn btn--ghost btn--small" type="button" data-admin-logout>Sign out</button>
           </div>
         </aside>
@@ -997,22 +997,6 @@ import {
                   <button class="btn btn--secondary btn--small" type="button" data-document-tab="send">Send for signature</button>
                 </div>
                 <div data-document-overview></div>
-              </div>
-              <div class="admin-card" style="margin-top:1rem;">
-                <h2 class="admin-section-title">Legal Approval Register</h2>
-                <p class="admin-muted">
-                  Company records and draft agreements live in the owner master workspace, not in the public repository.
-                  Open <strong>00 START HERE → START-HERE.html</strong> and then
-                  <strong>01 COMPANY &amp; LEGAL → LEGAL-APPROVAL-REGISTER.md</strong>.
-                </p>
-                <p class="small text-muted">
-                  Exact local path: <code>C:\Users\thoma\Downloads\SPARKLING STANDARD - MASTER\00 START HERE\START-HERE.html</code>
-                </p>
-                <p class="small text-muted">
-                  Company documents, customer agreements, employee documents, policies and pending owner review are
-                  separated there. Approved templates are the only documents this admin may send for signature; drafts
-                  must never be sent to customers or employees.
-                </p>
               </div>
             </section>
             <section class="document-panel" data-document-panel="settings" hidden>
@@ -2135,6 +2119,15 @@ import {
           </section>
 
           <section class="admin-view" data-admin-view="settings" hidden>
+            <div class="admin-card" data-admin-owner-section>
+              <h2 class="admin-section-title">Demonstration Mode</h2>
+              <p class="admin-muted">
+                Launch a private, server-validated walkthrough of the public customer journey. Demonstration
+                activity is isolated: it does not create customers, appointments, signatures, payment sessions,
+                charges, emails, calendar events, financial records, promotional redemptions or conversion analytics.
+              </p>
+              <button class="btn btn--primary btn--small" type="button" data-admin-demo-launch hidden>Launch Demonstration</button>
+            </div>
             <div class="admin-card">
               <h2 class="admin-section-title">Your security</h2>
               <div data-admin-mfa-status></div>
@@ -2176,6 +2169,26 @@ import {
         </div>
       </div>
     </main>
+    <dialog class="admin-dialog admin-dialog--packet-preview" data-admin-packet-preview aria-labelledby="admin-packet-preview-title">
+      <div class="admin-packet-preview">
+        <div class="admin-detail-head">
+          <div>
+            <p class="admin-muted" style="margin:0 0 .2rem;font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;">Packet preview</p>
+            <h2 id="admin-packet-preview-title" data-admin-packet-preview-title>Packet preview</h2>
+            <p class="admin-muted" data-admin-packet-preview-meta></p>
+          </div>
+          <div class="admin-actions">
+            <button class="btn btn--ghost btn--small" type="button" data-admin-packet-preview-print>Print / Save PDF</button>
+            <button class="btn btn--secondary btn--small" type="button" data-admin-packet-preview-close>Close</button>
+          </div>
+        </div>
+        <div data-admin-packet-preview-summary></div>
+        <div class="admin-packet-preview__layout">
+          <div class="admin-packet-preview__list" data-admin-packet-preview-list></div>
+          <iframe class="admin-preview-frame" data-admin-packet-preview-frame title="Packet document preview" sandbox="allow-same-origin"></iframe>
+        </div>
+      </div>
+    </dialog>
     <dialog class="admin-dialog" data-admin-dialog aria-labelledby="admin-dialog-title">
       <form method="dialog">
         <h2 id="admin-dialog-title" data-admin-dialog-title>Confirm action</h2>

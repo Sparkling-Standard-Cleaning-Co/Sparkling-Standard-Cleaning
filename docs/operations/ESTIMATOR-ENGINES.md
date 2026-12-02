@@ -240,13 +240,14 @@ fee and no invented availability.
   or client path invents a numeric tax rate or amount.
 - Pay Now uses the same server-recalculated quote and is available only when the exact amount is
   known. Residential/STR quotes are re-verified and re-routed.
-- **Facility online payment is disabled** by
-  `commercialTierConfig.facilityOnlinePaymentEnabled = false` until the commercial/church document
-  packets and their payment workflows pass a dedicated acceptance run. The facility forms still
-  show preliminary Tier A/B numbers and the working **Request to Reserve (Pay Later)** path; Pay
-  Now is hidden and the server rejects direct facility checkout attempts with
-  `facility_payment_not_activated`. See `ESTIMATE-PAYMENTS.md`. Custom/range quotes remain
-  reservation-only.
+- **Public commercial/church/property-management checkout is withdrawn by owner decision
+  (2026-12-02).** `commercialTierConfig.facilityOnlinePaymentEnabled` is permanently `false` and
+  the server rejects direct facility checkout attempts regardless of the old
+  `COMMERCIAL_CHECKOUT_ACTIVATED` variable. The facility forms now present a preliminary
+  per-service planning range and estimated monthly investment, then **Request My Personalized
+  Proposal**. They do not hold an appointment, create a checkout session, execute an agreement or
+  charge a card. The owner confirms scope, schedule, agreement and invoice personally. See
+  `ESTIMATE-PAYMENTS.md` and the 2026-12-02 operational closeout verification.
 
 ## 9. Owner controls
 
@@ -270,7 +271,9 @@ fee and no invented availability.
   `STRIPE_SECRET_KEY` and a configured `STRIPE_WEBHOOK_SECRET`.
 - **Facility Pay Now switch**: `src/config/estimators/commercial.ts`
   (`facilityOnlinePaymentEnabled`), enforced in both the browser form and
-  `/api/estimate-checkout`. Keep false until the facility acceptance run passes.
+  `/api/estimate-checkout`. Owner decision 2026-12-02: this remains `false`; public
+  commercial checkout is not an active product path. Owner-issued invoice payment links remain
+  the supported commercial payment route.
 - **Calibration**: `npm run commercial:calibration` (hypothetical scenarios;
 - **Calibration report**: `npm run calibration:report` regenerates `FACILITY-CALIBRATION.md` and the full-field CSV; 26 commercial + 20 church scenarios completed (`FACILITY-CALIBRATION.md`).
   intended for internal financial review, never published to customers).

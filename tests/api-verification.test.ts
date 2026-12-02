@@ -372,13 +372,14 @@ test('lead: a preferred date beyond the 60-day window is discarded with a note',
 
 test('lead: a client-forged preferred_date_note never reaches the owner', async () => {
   const { stub, forwarded } = verificationStub();
+  const preferredDate = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
   await withFetch(stub, () =>
     leadPost({
       request: jsonRequest({
         subject: 'Reservation',
         fields: reservationFields({
           quoted_price: '1',
-          preferred_date: '2026-12-01',
+          preferred_date: preferredDate,
           preferred_date_note: 'forged note from the client',
         }),
       }),
@@ -387,7 +388,7 @@ test('lead: a client-forged preferred_date_note never reaches the owner', async 
   );
   const sent = forwarded[0] as Record<string, string>;
   assert.equal(sent['Scheduling — Date note'], undefined);
-  assert.equal(sent['Inquiry — Preferred date'], '2026-12-01');
+  assert.equal(sent['Inquiry — Preferred date'], preferredDate);
 });
 
 test('lead: a mis-formatted quote reference is flagged to the owner but never blocks the lead', async () => {

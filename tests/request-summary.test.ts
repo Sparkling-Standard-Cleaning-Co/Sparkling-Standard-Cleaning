@@ -112,7 +112,7 @@ test('a commercial request is titled as a walkthrough request', () => {
   assert.equal(byLabel['Service'], 'Commercial — Church');
 });
 
-test('a facility request with a preliminary price is titled as an estimate, with the number', () => {
+test('a facility request with a preliminary range is presented as a proposal request', () => {
   const summary = buildRequestSummary({
     request_type: 'facility_estimate',
     estimate_status: 'estimated',
@@ -124,11 +124,11 @@ test('a facility request with a preliminary price is titled as an estimate, with
     quoted_range: '$140-$175',
   });
   assert.equal(summary.kind, 'facility_estimate');
-  assert.equal(summary.title, 'Facility estimate request');
-  assert.equal(summary.estimate?.label, 'Preliminary per-visit estimate');
-  assert.equal(summary.estimate?.value, '$155 per visit');
-  assert.match(summary.estimate?.note ?? '', /\$140-\$175/);
-  assert.match(summary.estimate?.note ?? '', /Nonbinding preliminary estimate/i);
+  assert.equal(summary.title, 'Facility proposal request');
+  assert.equal(summary.estimate?.label, 'Your Preliminary Cleaning Estimate');
+  assert.equal(summary.estimate?.value, '$140-$175 per service');
+  assert.match(summary.estimate?.note ?? '', /personalized proposal/i);
+  assert.match(summary.estimate?.note ?? '', /confirmed before any agreement is signed/i);
 });
 
 test('the customer summary carries the discount and tax disclosure', () => {
@@ -150,7 +150,7 @@ test('the customer summary carries the discount and tax disclosure', () => {
   assert.match(byLabel['Sales tax'] ?? '', /DR-14/);
 });
 
-test('a facility request without a price is titled as a scope review', () => {
+test('a facility request without a price is presented as a proposal request', () => {
   const summary = buildRequestSummary({
     request_type: 'facility_estimate',
     estimate_status: 'custom_confirmation_required',
@@ -160,7 +160,7 @@ test('a facility request without a price is titled as a scope review', () => {
     phone: '8500000000',
   });
   assert.equal(summary.kind, 'facility_estimate');
-  assert.equal(summary.title, 'Facility scope review request');
+  assert.equal(summary.title, 'Facility proposal request');
   assert.equal(summary.estimate, null);
 });
 
@@ -175,7 +175,7 @@ test('a facility scope review never surfaces a stale price', () => {
     quoted_price: '9999',
     quoted_range: '$9,000-$10,000',
   });
-  assert.equal(summary.title, 'Facility scope review request');
+  assert.equal(summary.title, 'Facility proposal request');
   assert.equal(summary.estimate, null);
 });
 

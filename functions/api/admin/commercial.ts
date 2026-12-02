@@ -6,6 +6,7 @@ import {
   addWalkthrough,
   createCommercialContract,
   createCommercialProposal,
+  createCommercialSigningBundle,
   createProposalRevision,
   generateContractInvoice,
   getCommercialProposal,
@@ -21,6 +22,8 @@ import {
   updateCommercialProposal,
   approveCommercialInvoiceArrangement,
 } from '../../../src/lib/commercial/service.ts';
+import { serviceCodeFor, type CommercialServiceType } from '../../../src/config/commercial-terms.ts';
+import { previewPacket } from '../../../src/lib/documents/service.ts';
 import {
   approveCommercialSchedule,
   contractSchedulingContext,
@@ -312,6 +315,87 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         subject: text(body.subject, 200),
       });
       return json({ ok: result.status === 'sent', ...result }, result.status === 'sent' ? 200 : result.status === 'not_configured' ? 503 : 502);
+    }
+    if (action === 'preview_proposal_packet') {
+      const id = text(body.id, 100);
+      const proposal = await getCommercialProposal(db, actor, id);
+      const serviceType = (String(proposal.service_type ?? 'commercial') as CommercialServiceType);
+      const scope = (proposal.scope ?? {}) as never;
+      const totals = calculateProposalTotals({
+        scope,
+        taxRateBps: Number(proposal.tax_rate_bps) || 0,
+        discountCents: Number(proposal.discount_cents) || 0,
+      });
+      const propertyLine = [
+        proposal.property_label,
+        proposal.line1,
+        proposal.city,
+        proposal.state,
+        proposal.postal_code,
+      ]
+        .filter(Boolean)
+        .join(', ');
+      const customerName =
+        String(proposal.legal_business_name ?? '').trim() ||
+        String(proposal.company_name ?? '').trim() ||
+        [proposal.first_name, proposal.last_name].filter(Boolean).join(' ');
+      const html = renderProposalHtml({
+        proposalNumber: String(proposal.proposal_number),
+        title: String(proposal.title),
+        customerName,
+        propertyLine,
+        serviceType,
+        billingFrequency: String(proposal.billing_frequency) as never,
+        paymentTerms: String(proposal.payment_terms),
+        paymentArrangement: (String(proposal.payment_arrangement ?? 'pay_now') as never),
+        expirationDate: String(proposal.expiration_date ?? ''),
+        notes: String(proposal.notes ?? ''),
+        terms: String(proposal.terms ?? ''),
+        legalBusinessName: String(proposal.legal_business_name ?? ''),
+        signerName: String(proposal.signer_name ?? ''),
+        signerTitle: String(proposal.signer_title ?? ''),
+        billingContactName: String(proposal.billing_contact_name ?? ''),
+        billingContactEmail: String(proposal.billing_contact_email ?? ''),
+        responsiblePayer: String(proposal.responsible_payer ?? ''),
+        facilityContactName: String(proposal.facility_contact_name ?? ''),
+        facilityContactEmail: String(proposal.facility_contact_email ?? ''),
+        facilityContactPhone: String(proposal.facility_contact_phone ?? ''),
+        accessCustody: Number(proposal.access_custody ?? 0) === 1,
+        scope,
+        totals,
+      });
+      const { bundleId } = await createCommercialSigningBundle(
+        db,
+        actor.id,
+        serviceType,
+        String(proposal.proposal_number),
+        Number(proposal.version) || 1,
+        html,
+      );
+      const preview = await previewPacket(
+        db,
+        {
+          subjectType: 'customer',
+          customerId: String(proposal.customer_id),
+          ...(proposal.property_id ? { propertyId: String(proposal.property_id) } : {}),
+          serviceCode: serviceCodeFor(serviceType),
+          frequency: String(proposal.billing_frequency ?? ''),
+          bookingReference: String(proposal.proposal_number),
+          customerLegalName: customerName,
+          signerTitle: String(proposal.signer_title ?? ''),
+          accessAuthorization: Number(proposal.access_custody ?? 0) === 1,
+        },
+        {
+          bundleId,
+          variables: {
+            'customer.legal_name': customerName,
+            'property.address': propertyLine,
+          },
+          includeConditional: true,
+        },
+      );
+      if (!preview) return json({ ok: false, error: 'packet_not_found' }, 404);
+      return json({ ok: true, preview: { ...preview, customerSpecific: true } });
     }
     if (action === 'create_proposal') {
       const result = await createCommercialProposal(db, actor, body);

@@ -113,6 +113,10 @@ export interface Requirement {
   perBooking: boolean;
   stage: EnforcementStage;
   sortOrder: number;
+  /** Packet preview: the stored condition and whether this context meets it. */
+  conditionKey?: string;
+  conditionValue?: string;
+  conditionApplies?: boolean;
 }
 
 export interface RequirementSnapshot extends Requirement {
@@ -558,7 +562,7 @@ function missingColumn(error: unknown, column: string): boolean {
 export async function activeRequirements(
   db: D1Database,
   context: DocumentSubjectContext,
-  options: { bundleId?: string } = {},
+  options: { bundleId?: string; includeConditional?: boolean } = {},
 ): Promise<{ bundle: Record<string, unknown> | null; requirements: Requirement[] }> {
   let bundle: Record<string, unknown> | null;
   if (options.bundleId) {
@@ -587,9 +591,12 @@ export async function activeRequirements(
     .bind(String(bundle.id))
     .all<Record<string, unknown>>();
   const requirements = (rows.results ?? [])
-    .filter((row) => conditionMatches(row, context))
+    .filter((row) => options.includeConditional === true || conditionMatches(row, context))
     .map((row) => {
       const required = Number(row.required) === 1;
+      const conditionKey = text(row.condition_key, 60);
+      const conditionValue = text(row.condition_value, 300);
+      const conditionApplies = conditionKey ? conditionMatches(row, context) : true;
       const storedStage = String(row.enforcement_stage) as EnforcementStage;
       // Owner decision (2026-11-22): every required customer agreement must be
       // executed before payment. The stored stage is corrected here as a
@@ -615,6 +622,7 @@ export async function activeRequirements(
         perBooking: Number(row.per_booking) === 1,
         stage,
         sortOrder: Number(row.sort_order) || 0,
+        ...(conditionKey ? { conditionKey, conditionValue, conditionApplies } : {}),
       };
     });
   return { bundle, requirements };
@@ -1494,10 +1502,16 @@ export interface PacketPreview {
 export async function previewPacket(
   db: D1Database,
   context: DocumentSubjectContext,
-  options: { bundleId?: string; instructions?: string; variables?: DocumentVariableValues } = {},
+  options: {
+    bundleId?: string;
+    instructions?: string;
+    variables?: DocumentVariableValues;
+    includeConditional?: boolean;
+  } = {},
 ): Promise<PacketPreview | null> {
   const { bundle, requirements: rawRequirements } = await activeRequirements(db, context, {
     ...(options.bundleId ? { bundleId: options.bundleId } : {}),
+    ...(options.includeConditional ? { includeConditional: true } : {}),
   });
   if (!bundle) return null;
   const approved = await db
@@ -3191,14 +3205,21 @@ export async function listDocumentUpdates(
     const upcomingAppointments = affectedCustomers.filter(
       (customer) => customer.nextAppointmentAt,
     ).length;
+    // A revision only needs owner action when it is a draft awaiting a decision
+    // or when a previously signed version leaves an affected customer without
+    // the new version. Current approved revisions with no re-signing impact are
+    // already part of the active library and must not be presented as pending
+    // approvals on every visit to the dashboard.
     const status: DocumentRevisionImpact['status'] =
       String(row.status) !== 'approved'
         ? 'pending_approval'
-        : !reviewRow
-          ? 'owner_review_required'
-          : materialChange === true && needingResigning > 0
-            ? 'resigning_recommended'
-            : 'reviewed';
+        : needingResigning === 0
+          ? 'reviewed'
+          : !reviewRow
+            ? 'owner_review_required'
+            : materialChange === true
+              ? 'resigning_recommended'
+              : 'reviewed';
     updates.push({
       templateId,
       title: String(row.title ?? ''),
