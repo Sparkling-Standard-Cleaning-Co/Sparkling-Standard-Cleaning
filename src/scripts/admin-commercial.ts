@@ -1142,6 +1142,15 @@ async function loadCommercialQuality(): Promise<void> {
     commercialSetStatus(friendlyUi(error), 'error');
   }
 }
+document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventListener('change', (event) => {
+  const select = (event.target as HTMLElement).closest<HTMLSelectElement>('[data-packet-customer]');
+  if (!select) return;
+  const recipient = document.querySelector<HTMLInputElement>('[data-packet-recipient]');
+  if (recipient && !recipient.value.trim()) {
+    recipient.value = select.selectedOptions[0]?.dataset.email ?? '';
+  }
+});
+
 document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventListener('click', (event) => {
   const target = (event.target as HTMLElement).closest<HTMLElement>('[data-commercial-action]');
   const action = target?.dataset.commercialAction ?? '';
