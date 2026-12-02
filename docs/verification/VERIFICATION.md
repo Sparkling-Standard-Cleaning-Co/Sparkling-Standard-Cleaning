@@ -1,5 +1,28 @@
 # Verification status
 
+## Commercial sales lifecycle and packet delivery - 2026-12-02
+
+Application code **`e6eb93c`** is live on `production-safe` and deployed with Wrangler to Cloudflare
+Pages branch `main` at `https://e788dd39.sparkling-standard-cleaning.pages.dev` (live at
+`https://sparkling-standard.com`). Migration **76** activated the owner-approved
+`customer.commercial`, `customer.church` and `customer.property_management` packets, deactivated
+the empty legacy `packet.commercial_client` shell, made key custody conditional on retained access,
+and removed the inactive saved-payment authorization from the property-management packet. Commercial
+proposals now store legal business name, signer name/title, billing contact, responsible payer,
+facility contact, payment arrangement and access custody; standard terms are auto-populated from
+the approved library; the signing packet copies the active packet and adds a versioned facility
+schedule. Admin Commercial Accounts now has a private PDF asset library and preview/confirm/send
+packet delivery with history; 14 completed sales PDFs are in private R2. Tier A facility checkout,
+public facility authorization fields, Net 15 owner approval and first-invoice payment links are
+implemented, but public commercial checkout remains deliberately gated behind
+`COMMERCIAL_CHECKOUT_ACTIVATED=true` until Stripe test-mode acceptance. Verified: unit **1,285**
+(1,284 pass, 1 pre-existing skip), targeted commercial **94/94**, targeted browser **11/11**,
+`astro check` 0 errors, 45 pages, 2,717 links, production D1 **76 migrations / 0 foreign-key
+violations**, 14 private assets, unauthenticated packet APIs **401**. No live charge, customer
+email, packet send, signature, calendar write or synthetic production customer was created.
+Evidence: [`2026-12-02-COMMERCIAL-SALES-LIFECYCLE.md`](2026-12-02-COMMERCIAL-SALES-LIFECYCLE.md).
+
+
 ## Adversarial reliability and recruitment acknowledgment - 2026-12-01
 
 Application code **`a4f15a4`** is live in Cloudflare Pages production deployment
