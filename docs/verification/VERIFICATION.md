@@ -1,5 +1,22 @@
 # Verification status
 
+## Packet preview layout and signing-request recovery - 2026-12-02
+
+The generic `.admin-dialog` width was overriding the packet-preview shell, leaving the review pane
+at 34rem. The preview now uses a compound high-specificity selector with a 95vw × 94dvh desktop
+workspace, a compact numbered navigation column, readable document rendering, zoom, previous/next,
+full screen, per-document download and complete-packet print. Mobile is full-screen with a
+collapsible document selector and no horizontal overflow. Signing request details failed because
+the API returns the request row at the top level while the client expected a nested `request`
+object; the client now accepts the real shape, enriches subject/commercial links, lists every
+included agreement from the immutable snapshot, previews the exact historical packet, and
+distinguishes permission, session, not-found, invalid-identifier and temporary errors. Verified:
+unit **1,289** (1,288 pass, 1 pre-existing skip), browser **302/302**, `astro check` 0 errors, 45
+pages, 2,717 links; screenshots inspected at 1920×1080, 1366×768, 768×1024 and 390×844. Production
+read-only check found 14 signing requests (9 signed, 5 void) with valid snapshots. No live customer
+email, signature, charge or destructive database operation. Evidence:
+[`2026-12-02-PREVIEW-AND-SIGNING-REQUEST-RECOVERY.md`](2026-12-02-PREVIEW-AND-SIGNING-REQUEST-RECOVERY.md).
+
 ## Operational closeout, document reconciliation and commercial sales correction - 2026-12-02
 
 Application code **`ac5ae65`** is live on `main` and `production-safe` in Cloudflare Pages

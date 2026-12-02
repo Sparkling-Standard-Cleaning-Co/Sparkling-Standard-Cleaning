@@ -1223,6 +1223,56 @@ test('template preview can show a conditional document without activating it', a
   assert.equal(conditionalRequirement?.conditionKey, 'access_authorization');
 });
 
+test('the signing request detail endpoint returns the request row and signatures at the top level', async () => {
+  const f = await fixture();
+  const templateId = await approvedTemplate(f.db, f.owner.id, 'Detail Endpoint Agreement');
+  const bundle = await createBundle(f.db, f.owner.id, {
+    code: 'customer.detail_endpoint',
+    name: 'Detail endpoint packet',
+    serviceCategory: 'residential',
+    subjectType: 'customer',
+  });
+  await addBundleItem(f.db, f.owner.id, {
+    bundleId: bundle.id,
+    templateId,
+    required: true,
+    enforcementStage: 'before_confirmation',
+    perBooking: true,
+  });
+  const session = await createOpsSession(f.db, f.owner.id, signingRequest());
+  const created = await createSigningRequest(
+    f.db,
+    {
+      subjectType: 'customer',
+      customerId: f.customerId,
+      propertyId: f.propertyId,
+      serviceCode: 'residential-cleaning',
+      bookingReference: 'SS-DETAIL-1',
+      email: 'detail@example.test',
+    },
+    { createdByAdminUserId: f.owner.id, bundleId: bundle.id },
+  );
+  const response = await documentsAdminGet({
+    request: new Request(
+      `https://example.test/api/admin/documents?view=request&id=${encodeURIComponent(String(created.requestId))}`,
+      { headers: { Cookie: `ss_ops=${session.token}` } },
+    ),
+    env: { DB: f.db } as never,
+  });
+  const body = (await response.json()) as {
+    ok: boolean;
+    request?: Record<string, unknown>;
+    signatures?: Array<Record<string, unknown>>;
+    subject?: Record<string, unknown>;
+  };
+  assert.equal(response.status, 200);
+  assert.equal(body.ok, true);
+  assert.equal(body.request?.id, created.requestId);
+  assert.equal(body.request?.customer_id, f.customerId);
+  assert.ok(Array.isArray(body.signatures));
+  assert.equal(body.subject?.customerId, f.customerId);
+});
+
 test('a pending signing request can be revoked and still loads when its packet is missing or renamed', async () => {
   const f = await fixture();
   const templateId = await approvedTemplate(f.db, f.owner.id, 'Revocable Agreement');

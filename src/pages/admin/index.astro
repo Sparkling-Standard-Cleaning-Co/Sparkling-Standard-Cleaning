@@ -1401,8 +1401,8 @@ import {
                   <label>Search <input type="search" data-document-request-search placeholder="Customer, packet, or reference" /></label>
                   <label>Status
                     <select data-document-request-status>
-                      <option value="active" selected>Active (awaiting signature)</option>
-                      <option value="">All statuses</option>
+                      <option value="active">Active (awaiting signature)</option>
+                      <option value="" selected>All statuses</option>
                       <option value="pending">Awaiting signature</option>
                       <option value="partially_signed">Partially signed</option>
                       <option value="signed">Completed</option>
@@ -2170,22 +2170,52 @@ import {
       </div>
     </main>
     <dialog class="admin-dialog admin-dialog--packet-preview" data-admin-packet-preview aria-labelledby="admin-packet-preview-title">
-      <div class="admin-packet-preview">
-        <div class="admin-detail-head">
-          <div>
-            <p class="admin-muted" style="margin:0 0 .2rem;font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;">Packet preview</p>
+      <div class="admin-packet-preview" data-admin-packet-preview-shell>
+        <header class="admin-packet-preview__header">
+          <div class="admin-packet-preview__heading">
+            <p class="admin-packet-preview__eyebrow">Packet preview</p>
             <h2 id="admin-packet-preview-title" data-admin-packet-preview-title>Packet preview</h2>
             <p class="admin-muted" data-admin-packet-preview-meta></p>
           </div>
-          <div class="admin-actions">
-            <button class="btn btn--ghost btn--small" type="button" data-admin-packet-preview-print>Print / Save PDF</button>
+          <div class="admin-packet-preview__header-actions">
+            <button class="btn btn--ghost btn--small" type="button" data-admin-packet-preview-fullscreen>Full screen</button>
             <button class="btn btn--secondary btn--small" type="button" data-admin-packet-preview-close>Close</button>
           </div>
-        </div>
-        <div data-admin-packet-preview-summary></div>
-        <div class="admin-packet-preview__layout">
-          <div class="admin-packet-preview__list" data-admin-packet-preview-list></div>
-          <iframe class="admin-preview-frame" data-admin-packet-preview-frame title="Packet document preview" sandbox="allow-same-origin"></iframe>
+        </header>
+        <div class="admin-packet-preview__summary" data-admin-packet-preview-summary></div>
+        <div class="admin-packet-preview__main">
+          <button class="admin-packet-preview__selector-toggle" type="button" data-admin-packet-preview-selector-toggle aria-expanded="false" aria-controls="admin-packet-preview-nav">
+            <span>Documents</span>
+            <strong data-admin-packet-preview-selected-title>Choose a document</strong>
+          </button>
+          <nav class="admin-packet-preview__nav" id="admin-packet-preview-nav" data-admin-packet-preview-nav aria-label="Packet documents">
+            <ol class="admin-packet-preview__doc-list" data-admin-packet-preview-list></ol>
+          </nav>
+          <section class="admin-packet-preview__viewer">
+            <div class="admin-packet-preview__toolbar">
+              <div class="admin-packet-preview__pager">
+                <button class="btn btn--ghost btn--small" type="button" data-admin-packet-preview-prev>Previous</button>
+                <span data-admin-packet-preview-position>Document 1 of 1</span>
+                <button class="btn btn--ghost btn--small" type="button" data-admin-packet-preview-next>Next</button>
+              </div>
+              <div class="admin-packet-preview__doc-status" data-admin-packet-preview-doc-status></div>
+              <div class="admin-packet-preview__toolbar-actions">
+                <label>Zoom
+                  <select data-admin-packet-preview-zoom>
+                    <option value="0.8">80%</option>
+                    <option value="1" selected>100%</option>
+                    <option value="1.25">125%</option>
+                    <option value="1.5">150%</option>
+                  </select>
+                </label>
+                <a class="btn btn--ghost btn--small" href="#" data-admin-packet-preview-download>Download this document</a>
+                <button class="btn btn--primary btn--small" type="button" data-admin-packet-preview-print>Print / Save packet PDF</button>
+              </div>
+            </div>
+            <div class="admin-packet-preview__frame-wrap">
+              <iframe class="admin-preview-frame" data-admin-packet-preview-frame title="Packet document preview" sandbox="allow-same-origin"></iframe>
+            </div>
+          </section>
         </div>
       </div>
     </dialog>

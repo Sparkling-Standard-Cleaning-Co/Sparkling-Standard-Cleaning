@@ -399,8 +399,12 @@ async function api<T>(path: string, init: RequestInit = {}, stepUpRetried = fals
     if (await confirmStepUp()) return api<T>(path, init, true);
   }
   if (!response.ok || data.ok === false) {
-    const error = new Error(data.error || `HTTP ${response.status}`) as Error & { details?: string[] };
+    const error = new Error(data.error || `HTTP ${response.status}`) as Error & {
+      details?: string[];
+      status?: number;
+    };
     error.details = Array.isArray(data.details) ? data.details : [];
+    error.status = response.status;
     throw error;
   }
   return data;
@@ -2168,7 +2172,7 @@ async function openRequest(requestId: string): Promise<void> {
     <details class="admin-detail-toggle"><summary>Raw request data</summary><pre style="white-space:pre-wrap">${esc(JSON.stringify(payload, null, 2))}</pre></details>
     <details class="admin-detail-toggle"><summary>Request audit trail (${auditRows.length})</summary><pre style="white-space:pre-wrap">${esc(auditRows.map((entry) => `${entry.created_at} · ${entry.action} · ${entry.success ? 'ok' : 'failed'}`).join('\n'))}</pre></details>
     <h3 style="margin-top:1rem;">Documents &amp; agreements</h3>
-    ${documentRequests.length ? documentRequests.map((entry) => `<div class="admin-record"><p><strong>${esc(entry.bundle_code)}</strong> — ${esc(titleCase(entry.status))}</p><p class="admin-muted">Signed ${esc(entry.signed_count)} · Awaiting verification ${esc(entry.awaiting_verification)}</p></div>`).join('') : '<p class="admin-muted">No signing requests recorded for this booking.</p>'}
+    ${documentRequests.length ? documentRequests.map((entry) => `<div class="admin-record"><p><strong>${esc(entry.bundle_code)}</strong> — ${esc(titleCase(entry.status))}</p><p class="admin-muted">Signed ${esc(entry.signed_count)} · Awaiting verification ${esc(entry.awaiting_verification)}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(entry.id)}">Open agreement</button></div></div>`).join('') : '<p class="admin-muted">No signing requests recorded for this booking.</p>'}
     <h3 style="margin-top:1rem;">Customer email history</h3>
     ${notificationRows}
     ${email ? `<form class="admin-inline-form" data-form="request-notify" style="margin-top:.75rem;"><input type="hidden" name="requestId" value="${esc(requestId)}" /><button class="btn btn--ghost btn--small" type="submit">Resend last customer email</button></form>` : ''}
@@ -2677,7 +2681,7 @@ async function openCustomer(customerId: string): Promise<void> {  const data = a
     <h3>History</h3><div class="admin-history">${leads.length ? `<p><strong>Requests:</strong> ${leads.map((lead) => `${esc(lead.request_type)} (${esc(lead.status)})`).join(', ')}</p>` : ''}${estimates.length ? `<p><strong>Estimates:</strong> ${estimates.map((estimate) => `${esc(estimate.quote_reference)} (${money(estimate.total_cents)})`).join(', ')}</p>` : ''}${appointments.length ? `<p><strong>Appointments:</strong> ${appointments.map((appointment) => `${esc(appointment.reference)} (${esc(appointment.status)})`).join(', ')}</p>` : ''}${recurringPlans.length ? `<p><strong>Recurring plans:</strong> ${recurringPlans.map((plan) => `${esc(titleCase(plan.frequency))} (${esc(plan.status)})`).join(', ')}</p>` : ''}${invoices.length ? `<p><strong>Invoices:</strong> ${invoices.map((invoice) => `${esc(invoice.number)} (${money(invoice.balance_cents)} balance)`).join(', ')}</p>` : ''}</div>
     <h3>Quick Estimates</h3>${quickEstimates.length ? quickEstimates.map((estimate) => `<div class="admin-record"><p><strong>${esc(titleCase(estimate.engine))}</strong> · ${money(estimate.total_cents)} · ${esc(titleCase(estimate.status))}</p><p class="admin-muted">${esc(estimate.address_text || 'Address not recorded')} · ${esc(dateTime(estimate.created_at))}${estimate.converted_request_id ? ` · Converted to ${esc(estimate.converted_request_id)}` : ''}</p></div>`).join('') : '<p class="admin-muted">No Quick Estimates recorded.</p>'}
     <h3>Gift certificates</h3>${gifts.length ? gifts.map((gift) => `<div class="admin-record"><p><strong>${esc(gift.code)}</strong> · ${esc(titleCase(gift.status))} · ${money(gift.balance_cents)} remaining</p><p class="admin-muted">${esc(titleCase(gift.role))} · ${money(gift.value_cents)} original value · ${esc(dateTime(gift.created_at))}</p></div>`).join('') : '<p class="admin-muted">No gift certificates for this customer.</p>'}
-    <h3>Documents &amp; agreements</h3>${documentRequests.length ? documentRequests.map((request) => `<div class="admin-record"><p><strong>${esc(request.packet_name || request.bundle_code || 'Agreement')}</strong> — ${esc(titleCase(request.status))}</p><p class="admin-muted">Signed ${esc(request.signed_count)} · Awaiting verification ${esc(request.awaiting_verification)} · ${esc(dateTime(request.created_at))}</p></div>`).join('') : '<p class="admin-muted">No signing requests recorded.</p>'}
+    <h3>Documents &amp; agreements</h3>${documentRequests.length ? documentRequests.map((request) => `<div class="admin-record"><p><strong>${esc(request.packet_name || request.bundle_code || 'Agreement')}</strong> — ${esc(titleCase(request.status))}</p><p class="admin-muted">Signed ${esc(request.signed_count)} · Awaiting verification ${esc(request.awaiting_verification)} · ${esc(dateTime(request.created_at))}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(request.id)}">Open agreement</button></div></div>`).join('') : '<p class="admin-muted">No signing requests recorded.</p>'}
     <h3>Notes</h3>${notes.map((note) => `<div class="admin-record"><p>${esc(note.body)}</p><p class="admin-muted">${esc(dateTime(note.created_at))}</p></div>`).join('') || '<p class="admin-muted">No notes.</p>'}
     <form class="admin-form" data-form="note-add" style="max-width:none;"><input type="hidden" name="customerId" value="${esc(customerId)}" /><label>Add note <textarea name="body" rows="3" required></textarea></label><button class="btn btn--secondary btn--small" type="submit">Add note</button></form>
     <details class="admin-detail-toggle" data-customer-edit><summary>Edit customer</summary>${customerForm({ ...customer, email, phone })}</details>
@@ -7330,7 +7334,7 @@ async function renderDocumentOverview(
         ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Recipient</th><th>Packet</th><th>Status</th><th>Created</th></tr></thead><tbody>${recent
             .map(
               (request) =>
-                `<tr><td>${esc([request.first_name, request.last_name].filter(Boolean).join(' ') || request.display_name || request.signer_email || titleCase(String(request.subject_type ?? '')))}</td><td>${esc(request.packet_name || request.bundle_code || 'Signing request')}</td><td><span class="admin-status">${esc(titleCase(request.status))}</span></td><td>${esc(dateTime(request.created_at))}</td></tr>`,
+                `<tr><td><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(request.id)}">${esc([request.first_name, request.last_name].filter(Boolean).join(' ') || request.display_name || request.signer_email || titleCase(String(request.subject_type ?? '')))}</button></td><td>${esc(request.packet_name || request.bundle_code || 'Signing request')}</td><td><span class="admin-status">${esc(titleCase(request.status))}</span></td><td>${esc(dateTime(request.created_at))}</td></tr>`,
             )
             .join('')}</tbody></table></div>`
         : '<p class="admin-muted">No signing requests yet. Use Send for Signature to create the first one.</p>'
@@ -7889,87 +7893,240 @@ const PACKET_PREVIEW_SERVICE: Record<string, string> = {
   'employee.onboarding': 'employee-onboarding',
 };
 
-function openPacketPreviewDialog(preview: Record<string, unknown>): void {
-  const dialog = document.querySelector<HTMLDialogElement>('[data-admin-packet-preview]');
-  const title = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-title]');
-  const meta = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-meta]');
-  const summary = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-summary]');
-  const list = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-list]');
+interface PacketPreviewState {
+  requirements: Array<Record<string, unknown>>;
+  selected: number;
+  historicalSnapshot: boolean;
+}
+
+let packetPreviewState: PacketPreviewState | null = null;
+let packetPreviewDownloadUrl = '';
+
+function packetPreviewDialog(): HTMLDialogElement | null {
+  return document.querySelector<HTMLDialogElement>('[data-admin-packet-preview]');
+}
+
+function packetPreviewSelectorOpen(open: boolean): void {
+  const dialog = packetPreviewDialog();
+  const toggle = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-selector-toggle]');
+  const nav = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-nav]');
+  if (!toggle || !nav) return;
+  nav.classList.toggle('is-open', open);
+  toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function applyPacketPreviewZoom(): void {
+  const dialog = packetPreviewDialog();
   const frame = dialog?.querySelector<HTMLIFrameElement>('[data-admin-packet-preview-frame]');
-  if (!dialog || !title || !meta || !summary || !list || !frame) return;
+  const zoom = Number(dialog?.querySelector<HTMLSelectElement>('[data-admin-packet-preview-zoom]')?.value ?? '1');
+  const body = frame?.contentDocument?.body;
+  if (body) body.style.zoom = String(Number.isFinite(zoom) && zoom > 0 ? zoom : 1);
+}
+
+function selectPacketPreviewDocument(index: number): void {
+  const dialog = packetPreviewDialog();
+  const state = packetPreviewState;
+  if (!dialog || !state || state.requirements.length === 0) return;
+  const selected = Math.max(0, Math.min(state.requirements.length - 1, index));
+  state.selected = selected;
+  const item = state.requirements[selected] ?? {};
+  const selectedTitle = String(item.title ?? 'Document');
+  const version = String(item.version ?? '');
+  const status = Number(item.required) ? 'Required' : 'Optional';
+  const conditional = item.conditionKey
+    ? `Conditional: ${String(item.conditionKey)} = ${String(item.conditionValue ?? '')}${item.conditionApplies === false ? ' (not applicable to this context)' : ''}`
+    : '';
+  const position = dialog.querySelector<HTMLElement>('[data-admin-packet-preview-position]');
+  if (position) position.textContent = `Document ${selected + 1} of ${state.requirements.length}`;
+  const selectedLabel = dialog.querySelector<HTMLElement>('[data-admin-packet-preview-selected-title]');
+  if (selectedLabel) selectedLabel.textContent = selectedTitle;
+  const docStatus = dialog.querySelector<HTMLElement>('[data-admin-packet-preview-doc-status]');
+  if (docStatus) {
+    docStatus.innerHTML = `<strong>${esc(selectedTitle)}</strong> <span class="admin-muted">Version ${esc(version)} - ${esc(status)}${conditional ? ` - ${esc(conditional)}` : ''}</span>`;
+  }
+  const download = dialog.querySelector<HTMLAnchorElement>('[data-admin-packet-preview-download]');
+  if (download) {
+    const templateId = String(item.templateId ?? '');
+    const content = String(item.contentText ?? '').trim();
+    if (state.historicalSnapshot && content) {
+      const html = renderBrandedDocumentHtml(content, { variant: 'print' });
+      if (packetPreviewDownloadUrl) URL.revokeObjectURL(packetPreviewDownloadUrl);
+      packetPreviewDownloadUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+      download.href = packetPreviewDownloadUrl;
+      download.download = `${selectedTitle.replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 80) || 'issued-agreement'}.html`;
+      download.textContent = 'Download this issued version';
+      download.setAttribute('aria-disabled', 'false');
+    } else {
+      download.href = templateId
+        ? `/api/admin/documents?view=template-download&id=${encodeURIComponent(templateId)}`
+        : '#';
+      download.download = '';
+      download.textContent = 'Download this document';
+      download.setAttribute('aria-disabled', templateId ? 'false' : 'true');
+    }
+  }
+  const previous = dialog.querySelector<HTMLButtonElement>('[data-admin-packet-preview-prev]');
+  const next = dialog.querySelector<HTMLButtonElement>('[data-admin-packet-preview-next]');
+  if (previous) previous.disabled = selected === 0;
+  if (next) next.disabled = selected === state.requirements.length - 1;
+  for (const button of dialog.querySelectorAll<HTMLElement>('[data-admin-packet-preview-jump]')) {
+    const buttonIndex = Number(button.dataset.adminPacketPreviewJump ?? '-1');
+    if (buttonIndex === selected) button.setAttribute('aria-current', 'true');
+    else button.removeAttribute('aria-current');
+  }
+  const frame = dialog.querySelector<HTMLIFrameElement>('[data-admin-packet-preview-frame]');
+  const doc = frame?.contentDocument;
+  if (doc) {
+    for (const section of doc.querySelectorAll<HTMLElement>('[data-packet-preview-section]')) {
+      const sectionIndex = Number(section.dataset.packetPreviewSection ?? '-1');
+      section.classList.toggle('is-active', sectionIndex === selected);
+    }
+    frame?.contentWindow?.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+  }
+  packetPreviewSelectorOpen(false);
+}
+
+function openPacketPreviewDialog(preview: Record<string, unknown>): void {
+  const dialog = packetPreviewDialog();
+  if (!dialog) return;
+  const title = dialog.querySelector<HTMLElement>('[data-admin-packet-preview-title]');
+  const meta = dialog.querySelector<HTMLElement>('[data-admin-packet-preview-meta]');
+  const summary = dialog.querySelector<HTMLElement>('[data-admin-packet-preview-summary]');
+  const list = dialog.querySelector<HTMLElement>('[data-admin-packet-preview-list]');
+  const frame = dialog.querySelector<HTMLIFrameElement>('[data-admin-packet-preview-frame]');
+  if (!title || !meta || !summary || !list || !frame) return;
   const requirements = (preview.requirements as Array<Record<string, unknown>>) ?? [];
   const missing = (preview.missingVariables as string[]) ?? [];
   const contentProblems = (preview.contentProblems as string[]) ?? [];
   const customerSpecific = preview.customerSpecific === true;
+  const historicalSnapshot = preview.historicalSnapshot === true;
+  if (packetPreviewDownloadUrl) URL.revokeObjectURL(packetPreviewDownloadUrl);
+  packetPreviewDownloadUrl = '';
+  packetPreviewState = { requirements, selected: 0, historicalSnapshot };
   title.textContent = String(preview.bundleName ?? 'Packet preview');
   meta.textContent = `${String(preview.bundleCode ?? '')} v${String(preview.bundleVersion ?? 1)} - ${requirements.length} approved document${requirements.length === 1 ? '' : 's'}, ${String(preview.requiredDocuments ?? 0)} required`;
   const readiness = contentProblems.length
     ? `<p class="admin-error">Internal review wording blocks customer delivery: ${contentProblems.map((term) => esc(String(term))).join(', ')}</p>`
     : preview.ready === false
       ? '<p class="admin-error">This packet has no approved documents and cannot be sent.</p>'
-      : customerSpecific
-        ? '<p class="admin-status-message">Customer-specific preview. No signing request, email or record was created.</p>'
-        : '<p class="admin-status-message">Reusable packet template preview. Customer names, property details, dates and prices are added when a signing request is prepared. No signing request, email or record was created.</p>';
+      : historicalSnapshot
+        ? '<p class="admin-status-message">Historical signing snapshot: these are the exact document versions issued for this request. The executed copy remains the authoritative signed record.</p>'
+        : customerSpecific
+          ? '<p class="admin-status-message">Customer-specific preview. No signing request, email or record was created.</p>'
+          : '<p class="admin-status-message">Reusable packet template preview. Customer names, property details, dates and prices are added when a signing request is prepared. No signing request, email or record was created.</p>';
   summary.innerHTML = `<p>${esc(String(preview.instructions ?? ''))}</p>${readiness}${missing.length && customerSpecific ? `<p class="admin-error">Unresolved values block sending: ${missing.map((key) => `<code>${esc(key)}</code>`).join(', ')}</p>` : ''}`;
   list.innerHTML = requirements.length
-    ? requirements.map((item, index) => {
-        const conditional = item.conditionKey
-          ? `<span class="admin-status">Conditional: ${esc(String(item.conditionKey))} = ${esc(String(item.conditionValue ?? ''))}${item.conditionApplies === false ? ' (not applicable to this context)' : ''}</span>`
-          : '';
-        const required = Number(item.required) ? '<strong>Required</strong>' : 'Optional';
-        return `<article class="admin-packet-preview__doc">
-          <strong>${index + 1}. ${esc(String(item.title ?? 'Document'))}</strong>
-          <span class="admin-muted">Version ${esc(String(item.version ?? ''))} - ${required}</span>
-          ${conditional}
-          <div class="admin-actions">
-            <button class="btn btn--ghost btn--small" type="button" data-admin-packet-preview-jump="${index}">View</button>
-            <a class="btn btn--ghost btn--small" href="/api/admin/documents?view=template-download&id=${encodeURIComponent(String(item.templateId ?? ''))}">Download</a>
-          </div>
-        </article>`;
-      }).join('')
-    : '<p class="admin-muted">This packet has no approved documents.</p>';
-  const sections = requirements.map((item, index) => {
-    const text = String(item.contentText ?? '').trim();
-    const rendered = text
-      ? renderBrandedDocumentHtml(text, { variant: 'preview' })
-      : '<p><strong>PDF source document.</strong> Use the Download action in the packet list to review the approved PDF.</p>';
-    const labels = [
-      Number(item.required) ? 'Required' : 'Optional',
-      item.conditionKey ? `Conditional (${String(item.conditionKey)} = ${String(item.conditionValue ?? '')})` : '',
-    ].filter(Boolean);
-    return `<section class="doc" id="packet-preview-doc-${index}"><div class="doc-preview-label">Document ${index + 1} of ${requirements.length} - ${esc(String(item.title ?? 'Document'))} - ${esc(labels.join(' - '))}</div>${rendered}</section>`;
-  }).join('');
-  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>
+    ? requirements
+        .map((item, index) => {
+          const conditional = item.conditionKey
+            ? `<span class="admin-packet-preview__doc-conditional">Conditional: ${esc(String(item.conditionKey))} = ${esc(String(item.conditionValue ?? ''))}${item.conditionApplies === false ? ' (not applicable to this context)' : ''}</span>`
+            : '';
+          const status = Number(item.required) ? 'Required' : 'Optional';
+          return `<li><button class="admin-packet-preview__doc-button" type="button" data-admin-packet-preview-jump="${index}"${index === 0 ? ' aria-current="true"' : ''}>
+            <span class="admin-packet-preview__doc-number" aria-hidden="true">${index + 1}</span>
+            <span class="admin-packet-preview__doc-copy">
+              <span class="admin-packet-preview__doc-title">${esc(String(item.title ?? 'Document'))}</span>
+              <span class="admin-packet-preview__doc-meta">${esc(status)} - Version ${esc(String(item.version ?? ''))}</span>
+              ${conditional}
+            </span>
+          </button></li>`;
+        })
+        .join('')
+    : '<li class="admin-muted" style="padding:.5rem;">This packet has no approved documents.</li>';
+  const sections = requirements
+    .map((item, index) => {
+      const text = String(item.contentText ?? '').trim();
+      const rendered = text
+        ? renderBrandedDocumentHtml(text, { variant: 'preview' })
+        : '<p><strong>PDF source document.</strong> Use the Download this document action in the preview toolbar to review the approved PDF.</p>';
+      const labels = [
+        Number(item.required) ? 'Required' : 'Optional',
+        item.conditionKey ? `Conditional (${String(item.conditionKey)} = ${String(item.conditionValue ?? '')})` : '',
+      ].filter(Boolean);
+      return `<section class="doc" data-packet-preview-section="${index}" id="packet-preview-doc-${index}"><div class="doc-preview-label">Document ${index + 1} of ${requirements.length} - ${esc(String(item.title ?? 'Document'))} - ${esc(labels.join(' - '))}</div>${rendered}</section>`;
+    })
+    .join('');
+  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
     @page{size:Letter;margin:.7in .75in}
-    body{margin:0;background:#f4ece3;padding:14px}
+    html,body{margin:0;padding:0;background:#e9e0d6;}
+    body{padding:18px;overflow-x:hidden;}
     ${DOCUMENT_BRAND_CSS}
-    section.doc{margin:0 0 18px;break-after:page}
-    .doc-preview-label{max-width:50rem;margin:0 auto 6px;font-family:Segoe UI,Arial,sans-serif;font-size:8pt;letter-spacing:.08em;text-transform:uppercase;color:#8a6d38}
-    @media print{body{background:#fff;padding:0}section.doc{margin:0;break-after:page}}
+    section.doc{display:none;margin:0 0 18px;break-after:page;}
+    section.doc.is-active{display:block;}
+    .doc-preview-label{max-width:50rem;margin:0 auto 6px;font-family:Segoe UI,Arial,sans-serif;font-size:8pt;letter-spacing:.08em;text-transform:uppercase;color:#8a6d38;overflow-wrap:anywhere;}
+    @media (max-width:640px){body{padding:8px;}section.doc{margin:0;}.doc-preview-label{font-size:7.4pt;}}
+    @media print{html,body{background:#fff;padding:0;}section.doc{display:block !important;margin:0;}}
   </style></head><body>${sections || '<p>This packet has no approved documents.</p>'}</body></html>`;
   if (!dialog.open) dialog.showModal();
   list.scrollTop = 0;
+  const zoom = dialog.querySelector<HTMLSelectElement>('[data-admin-packet-preview-zoom]');
+  if (zoom) zoom.value = '1';
+  applyPacketPreviewZoom();
+  selectPacketPreviewDocument(0);
 }
 
 document.querySelector<HTMLElement>('[data-admin-packet-preview]')?.addEventListener('click', (event) => {
   const target = event.target as HTMLElement;
+  const dialog = packetPreviewDialog();
+  if (!dialog) return;
   if (target.closest('[data-admin-packet-preview-close]')) {
-    document.querySelector<HTMLDialogElement>('[data-admin-packet-preview]')?.close();
+    if (document.fullscreenElement === dialog) void document.exitFullscreen().catch(() => undefined);
+    if (packetPreviewDownloadUrl) URL.revokeObjectURL(packetPreviewDownloadUrl);
+    packetPreviewDownloadUrl = '';
+    dialog.close();
+    return;
+  }
+  if (target.closest('[data-admin-packet-preview-fullscreen]')) {
+    if (document.fullscreenElement === dialog) {
+      void document.exitFullscreen().catch(() => undefined);
+    } else {
+      const enterFullscreen = dialog.requestFullscreen?.();
+      if (enterFullscreen) void enterFullscreen.catch(() => undefined);
+    }
     return;
   }
   if (target.closest('[data-admin-packet-preview-print]')) {
-    const frame = document.querySelector<HTMLIFrameElement>('[data-admin-packet-preview-frame]');
-    frame?.contentWindow?.print();
+    dialog.querySelector<HTMLIFrameElement>('[data-admin-packet-preview-frame]')?.contentWindow?.print();
+    return;
+  }
+  if (target.closest('[data-admin-packet-preview-prev]')) {
+    selectPacketPreviewDocument((packetPreviewState?.selected ?? 0) - 1);
+    return;
+  }
+  if (target.closest('[data-admin-packet-preview-next]')) {
+    selectPacketPreviewDocument((packetPreviewState?.selected ?? 0) + 1);
+    return;
+  }
+  if (target.closest('[data-admin-packet-preview-selector-toggle]')) {
+    const nav = dialog.querySelector<HTMLElement>('[data-admin-packet-preview-nav]');
+    packetPreviewSelectorOpen(!nav?.classList.contains('is-open'));
     return;
   }
   const jump = target.closest<HTMLElement>('[data-admin-packet-preview-jump]');
-  if (jump) {
-    const frame = document.querySelector<HTMLIFrameElement>('[data-admin-packet-preview-frame]');
-    const section = frame?.contentDocument?.getElementById(`packet-preview-doc-${jump.dataset.adminPacketPreviewJump ?? ''}`);
-    section?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }
+  if (jump) selectPacketPreviewDocument(Number(jump.dataset.adminPacketPreviewJump ?? '0'));
 });
 
+document.querySelector<HTMLElement>('[data-admin-packet-preview]')?.addEventListener('change', (event) => {
+  if ((event.target as HTMLElement).matches('[data-admin-packet-preview-zoom]')) applyPacketPreviewZoom();
+});
+
+document.addEventListener('fullscreenchange', () => {
+  const dialog = packetPreviewDialog();
+  const button = dialog?.querySelector<HTMLElement>('[data-admin-packet-preview-fullscreen]');
+  if (button) button.textContent = document.fullscreenElement === dialog ? 'Exit full screen' : 'Full screen';
+});
+
+document.querySelector<HTMLIFrameElement>('[data-admin-packet-preview-frame]')?.addEventListener('load', () => {
+  applyPacketPreviewZoom();
+  selectPacketPreviewDocument(packetPreviewState?.selected ?? 0);
+});
+
+document.querySelector<HTMLDialogElement>('[data-admin-packet-preview]')?.addEventListener('close', () => {
+  if (packetPreviewDownloadUrl) URL.revokeObjectURL(packetPreviewDownloadUrl);
+  packetPreviewDownloadUrl = '';
+  packetPreviewState = null;
+  packetPreviewSelectorOpen(false);
+});
 window.addEventListener('ss:packet-preview', (event) => {
   const detail = (event as CustomEvent).detail;
   if (detail && typeof detail === 'object') openPacketPreviewDialog(detail as Record<string, unknown>);
@@ -8024,51 +8181,205 @@ async function loadDocumentBundleItems(bundleId: string): Promise<void> {
   ]), 'This bundle has no documents yet.');
 }
 
+interface SigningRequestSubject {
+  customerId?: string | null;
+  customerName?: string;
+  companyName?: string;
+  teamMemberId?: string | null;
+  teamMemberName?: string;
+  propertyId?: string | null;
+  propertyLabel?: string;
+  propertyAddress?: string;
+}
+
+interface SigningRequestCommercialLink {
+  proposalId?: string;
+  proposalNumber?: string;
+  contractId?: string | null;
+}
+
+interface SigningRequestDetailCache {
+  request: Record<string, unknown>;
+  signatures: Array<Record<string, unknown>>;
+  subject: SigningRequestSubject;
+  commercial: SigningRequestCommercialLink | null;
+  ownerEmail: { status: string; attempts: number; lastError: string } | null;
+}
+
+const signingRequestDetails = new Map<string, SigningRequestDetailCache>();
+
+function signingRequestSnapshot(request: Record<string, unknown>): Array<Record<string, unknown>> {
+  try {
+    const parsed = JSON.parse(String(request.requirement_snapshot_json ?? '[]')) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is Record<string, unknown> =>
+        Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).templateId === 'string'),
+    );
+  } catch {
+    return [];
+  }
+}
+
+function signingRequestErrorMarkup(id: string, message: string): string {
+  return `<div class="admin-card"><div class="admin-detail-head"><div><h2 class="admin-section-title">Signing request unavailable</h2><p class="admin-muted">${esc(message)}</p></div><div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(id)}">Try again</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-close">Close</button></div></div></div>`;
+}
+
+function signingRequestErrorMessage(error: unknown): string {
+  const status = (error as { status?: number } | null)?.status;
+  const code = error instanceof Error ? error.message : '';
+  if (status === 401 || code === 'unauthenticated' || code === 'admin_session_expired') {
+    return 'Your administrative session has expired. Sign in again, then reopen the signing request.';
+  }
+  if (status === 403 || code === 'forbidden') {
+    return 'Your administrator role does not have access to this signing request. Ask the owner to review it or adjust your branch access.';
+  }
+  if (status === 404 || code === 'signing_request_not_found') {
+    return 'That signing request genuinely was not found. It may have been removed, or the identifier is invalid. No records were changed.';
+  }
+  if (status === 503 || code === 'database_not_configured' || code === 'storage_unavailable') {
+    return 'Signing requests are temporarily unavailable because a required service is not responding. Try again shortly; no records were changed.';
+  }
+  if (typeof status === 'number' && status >= 500) {
+    return 'The server could not load this signing request. This is usually temporary. Try again or return to Signing Requests.';
+  }
+  if (code === 'signing_request_payload_invalid') {
+    return 'The server returned an incomplete signing-request record. Try again; if it persists, open the request from Signing Requests or review the executed copy.';
+  }
+  return 'The signing request could not be loaded. This may be a temporary connection or server problem. Try again or return to Signing Requests.';
+}
+
 async function openDocumentRequest(id: string): Promise<void> {
   showDocumentTab('requests');
   const target = document.querySelector<HTMLElement>('[data-document-request-detail]');
   if (!target) return;
-  const data = await api<{
-    request?: Record<string, unknown> | null;
-    ownerEmail?: { status: string; attempts: number; lastError: string } | null;
-  }>(`/api/admin/documents?view=request&id=${encodeURIComponent(id)}`);
-  const detail = data.request;
-  if (!detail || !detail.request) {
-    target.innerHTML = '<p class="admin-muted">That signing request could not be loaded. It may have been removed, or your link may refer to a different record. Open it from Signing Requests.</p>';
-    target.hidden = false;
+  target.hidden = false;
+  if (!id || !id.trim()) {
+    target.innerHTML = signingRequestErrorMarkup('', 'The signing request identifier is invalid. Open the request from Signing Requests.');
     return;
   }
-  const request = detail.request as Record<string, unknown>;
-  const signatures = (detail.signatures as Array<Record<string, unknown>>) ?? [];
-  const awaiting = signatures.some((signature) => signature.status === 'awaiting_verification');
-  const ownerEmail = data.ownerEmail;
-  const ownerEmailLabel = ownerEmail
-    ? `${titleCase(ownerEmail.status)}${ownerEmail.attempts ? ` (${ownerEmail.attempts} attempt${ownerEmail.attempts === 1 ? '' : 's'})` : ''}${ownerEmail.lastError ? ` - ${ownerEmail.lastError}` : ''}`
-    : request.executed_at
-      ? 'Pending first attempt'
-      : 'Not sent until fully executed';
-  let pricingHtml = '';
+  target.innerHTML = '<div class="admin-card"><p class="admin-muted">Loading signing request…</p></div>';
   try {
-    const pricing = JSON.parse(String(request.pricing_snapshot_json ?? '{}')) as Record<string, unknown>;
-    if (Number.isFinite(Number(pricing.totalCents))) {
-      const money = (value: unknown): string =>
-        Number.isFinite(Number(value))
-          ? `$${(Number(value) / 100).toFixed(2)}`
-          : 'Not recorded';
-      const lines = Array.isArray(pricing.lines)
-        ? (pricing.lines as Array<Record<string, unknown>>)
-            .map((line) => `${esc(line.label)}: ${money(line.amountCents)}`)
-            .join(' · ')
-        : '';
-      pricingHtml = `<div class="admin-record"><p><strong>Signed price</strong> ${money(pricing.totalCents)} · Amount due now ${money(pricing.amountDueNowCents)}${Number(pricing.remainingBalanceCents) ? ` · Remaining ${money(pricing.remainingBalanceCents)}` : ''}</p>${pricing.propertyAddress ? `<p class="admin-muted">${esc(String(pricing.propertyAddress))}</p>` : ''}${lines ? `<p class="admin-muted">${lines}</p>` : ''}</div>`;
+    const data = await api<{
+      request?: Record<string, unknown> | null;
+      signatures?: Array<Record<string, unknown>>;
+      subject?: SigningRequestSubject;
+      commercial?: SigningRequestCommercialLink | null;
+      ownerEmail?: { status: string; attempts: number; lastError: string } | null;
+    }>(`/api/admin/documents?view=request&id=${encodeURIComponent(id)}`);
+    const raw = data.request;
+    if (!raw || typeof raw !== 'object') throw new Error('signing_request_payload_invalid');
+    const request =
+      raw.request && typeof raw.request === 'object'
+        ? (raw.request as Record<string, unknown>)
+        : raw;
+    const signatures = (data.signatures ?? (raw.signatures as Array<Record<string, unknown>> | undefined) ?? []) as Array<Record<string, unknown>>;
+    const snapshot = signingRequestSnapshot(request);
+    const subject = (data.subject ?? {}) as SigningRequestSubject;
+    const commercial = data.commercial ?? null;
+    const ownerEmail = data.ownerEmail ?? null;
+    signingRequestDetails.set(id, { request, signatures, subject, commercial, ownerEmail });
+    const awaiting = signatures.some((signature) => signature.status === 'awaiting_verification');
+    const ownerEmailLabel = ownerEmail
+      ? `${titleCase(ownerEmail.status)}${ownerEmail.attempts ? ` (${ownerEmail.attempts} attempt${ownerEmail.attempts === 1 ? '' : 's'})` : ''}${ownerEmail.lastError ? ` - ${ownerEmail.lastError}` : ''}`
+      : request.executed_at
+        ? 'Pending first attempt'
+        : 'Not sent until fully executed';
+    const subjectName =
+      subject.customerName || subject.teamMemberName || String(request.signer_email ?? '') || 'Recipient';
+    const subjectKind = request.subject_type === 'employee' ? 'Employee' : 'Customer';
+    const status = String(request.status ?? '');
+    const canManage = status === 'pending' || status === 'partially_signed';
+    let pricingHtml = '';
+    try {
+      const pricing = JSON.parse(String(request.pricing_snapshot_json ?? '{}')) as Record<string, unknown>;
+      if (Number.isFinite(Number(pricing.totalCents))) {
+        const money = (value: unknown): string =>
+          Number.isFinite(Number(value))
+            ? `$${(Number(value) / 100).toFixed(2)}`
+            : 'Not recorded';
+        const lines = Array.isArray(pricing.lines)
+          ? (pricing.lines as Array<Record<string, unknown>>)
+              .map((line) => `${esc(line.label)}: ${money(line.amountCents)}`)
+              .join(' · ')
+          : '';
+        pricingHtml = `<div class="admin-record"><p><strong>Signed price</strong> ${money(pricing.totalCents)} · Amount due now ${money(pricing.amountDueNowCents)}${Number(pricing.remainingBalanceCents) ? ` · Remaining ${money(pricing.remainingBalanceCents)}` : ''}</p>${pricing.propertyAddress ? `<p class="admin-muted">${esc(String(pricing.propertyAddress))}</p>` : ''}${lines ? `<p class="admin-muted">${lines}</p>` : ''}</div>`;
+      }
+    } catch {
+      pricingHtml = '';
     }
-  } catch {
-    pricingHtml = '';
+    const signatureByTemplate = new Map(
+      signatures.map((signature) => [String(signature.template_id ?? ''), signature]),
+    );
+    const agreementRows = snapshot.length
+      ? snapshot.map((item) => {
+          const signature = signatureByTemplate.get(String(item.templateId ?? ''));
+          return { item, signature };
+        })
+      : signatures.map((signature) => ({
+          item: {
+            templateId: signature.template_id,
+            title: signature.title,
+            version: signature.template_version,
+            required: true,
+            contentText: signature.signed_content_text,
+          } as Record<string, unknown>,
+          signature,
+        }));
+    const agreementTable = agreementRows.length
+      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Document</th><th>Version</th><th>Requirement</th><th>Signature status</th><th>Signed</th><th>Actions</th></tr></thead><tbody>${agreementRows
+          .map(({ item, signature }) => {
+            const label = Number(item.required) ? 'Required' : 'Optional';
+            const conditional = item.conditionKey
+              ? ` · Conditional: ${esc(String(item.conditionKey))} = ${esc(String(item.conditionValue ?? ''))}`
+              : '';
+            const signatureStatus = signature
+              ? esc(titleCase(String(signature.status ?? '')))
+              : status === 'void' || status === 'expired'
+                ? 'Not signed'
+                : 'Awaiting signature';
+            return `<tr><td>${esc(String(item.title ?? 'Document'))}</td><td>${esc(String(item.version ?? ''))}</td><td>${esc(label)}${conditional}</td><td><span class="admin-status">${signatureStatus}</span></td><td>${signature?.signed_at ? esc(dateTime(signature.signed_at)) : '-'}</td><td><div class="admin-actions">${signature?.id ? `<a class="btn btn--ghost btn--small" href="/api/admin/documents?view=download&signatureId=${encodeURIComponent(String(signature.id))}">Download signed copy</a>` : ''}${signature?.status === 'awaiting_verification' ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-signature-verify" data-id="${esc(signature.id)}">Verify</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-signature-reject" data-id="${esc(signature.id)}">Reject</button>` : ''}</div></td></tr>`;
+          })
+          .join('')}</tbody></table></div>`
+      : '<p class="admin-muted">No included-agreement snapshot is stored for this request. The signature table below remains the authoritative evidence.</p>';
+    target.innerHTML = `<div class="admin-card"><div class="admin-detail-head"><div><h2 class="admin-section-title">${esc(request.packet_name || request.bundle_code || 'Signing request')}</h2><p class="admin-muted">${esc(subjectKind)}: ${esc(subjectName)}${commercial?.proposalNumber ? ` · Proposal ${esc(commercial.proposalNumber)}` : ''}</p></div><div class="admin-actions">${snapshot.length ? `<button class="btn btn--primary btn--small" type="button" data-admin-action="document-request-preview" data-id="${esc(id)}">Preview included agreements</button>` : ''}${request.executed_at ? `<a class="btn btn--ghost btn--small" href="/api/admin/documents?view=executed&id=${encodeURIComponent(id)}">Executed copy</a>` : ''}${canManage ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-resend" data-id="${esc(id)}">Resend</button><button class="btn btn--danger btn--small" type="button" data-admin-action="document-request-revoke" data-id="${esc(id)}">Revoke</button>` : ''}${request.executed_at && ownerEmail?.status !== 'completed' ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="document-owner-email-retry" data-id="${esc(id)}">Retry owner email</button>` : ''}${awaiting ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="document-countersign" data-id="${esc(id)}">Countersign and verify</button>` : ''}${subject.customerId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(subject.customerId)}">Open customer</button>` : ''}${commercial?.proposalId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="commercial-proposal-open" data-id="${esc(commercial.proposalId)}">Open proposal</button>` : ''}<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-close">Close</button></div></div>
+      <dl class="admin-definition"><dt>Status</dt><dd><span class="admin-status">${esc(titleCase(status))}</span></dd><dt>Subject</dt><dd>${esc(subjectKind)} - ${esc(subjectName)}</dd><dt>Bound signer</dt><dd>${esc(request.signer_email || 'not bound')}</dd><dt>Booking reference</dt><dd>${esc(request.booking_reference || '-')}</dd><dt>Property</dt><dd>${esc(subject.propertyAddress || subject.propertyLabel || '-')}</dd><dt>Created</dt><dd>${esc(dateTime(request.created_at))}</dd><dt>Expires</dt><dd>${esc(request.token_expires_at ? dateTime(request.token_expires_at) : '-')}</dd><dt>Countersigned</dt><dd>${request.counter_signed_at ? `${esc(request.counter_signature_name)} · ${esc(dateTime(request.counter_signed_at))}` : 'Not countersigned'}</dd><dt>Executed</dt><dd>${request.executed_at ? `${esc(dateTime(request.executed_at))} · signed copy retained privately` : 'Not available until fully signed'}</dd><dt>Owner email</dt><dd>${esc(ownerEmailLabel)}</dd></dl>${pricingHtml}
+      <h3>Included agreements</h3>${agreementTable}</div>`;
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (error) {
+    target.innerHTML = signingRequestErrorMarkup(id, signingRequestErrorMessage(error));
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
-  target.hidden = false;
-  target.innerHTML = `<div class="admin-card"><div class="admin-detail-head"><h2 class="admin-section-title">${esc(request.packet_name || 'Signing request')}</h2><div class="admin-actions">${request.executed_at ? `<a class="btn btn--ghost btn--small" href="/api/admin/documents?view=executed&id=${encodeURIComponent(id)}">Executed copy</a>` : ''}${request.executed_at && ownerEmail?.status !== 'completed' ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="document-owner-email-retry" data-id="${esc(id)}">Retry owner email</button>` : ''}${awaiting ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="document-countersign" data-id="${esc(id)}">Countersign and verify</button>` : ''}<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-close">Close</button></div></div>
-    <dl class="admin-definition"><dt>Status</dt><dd>${esc(titleCase(request.status))}</dd><dt>Subject</dt><dd>${esc(request.subject_type)}</dd><dt>Branch</dt><dd>${esc(request.branch_id || '—')}</dd><dt>Bound signer</dt><dd>${esc(request.signer_email || 'not bound')}</dd><dt>Booking reference</dt><dd>${esc(request.booking_reference || '-')}</dd><dt>Countersigned</dt><dd>${request.counter_signed_at ? `${esc(request.counter_signature_name)} · ${esc(dateTime(request.counter_signed_at))}` : 'Not countersigned'}</dd><dt>Executed copy</dt><dd>${request.executed_at ? `${esc(dateTime(request.executed_at))} · signed copy retained privately` : 'Not available until fully signed'}</dd><dt>Owner email</dt><dd>${esc(ownerEmailLabel)}</dd></dl>${pricingHtml}
-    ${signatures.length ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Document</th><th>Version</th><th>Signer</th><th>Status</th><th>Signed</th><th>Actions</th></tr></thead><tbody>${signatures.map((signature) => `<tr><td>${esc(signature.title)}</td><td>${esc(signature.template_version)}</td><td>${esc(signature.signer_name)}</td><td><span class="admin-status">${esc(titleCase(signature.status))}</span></td><td>${esc(dateTime(signature.signed_at))}</td><td><div class="admin-actions"><a class="btn btn--ghost btn--small" href="/api/admin/documents?view=download&signatureId=${encodeURIComponent(String(signature.id))}">Download</a>${signature.status === 'awaiting_verification' ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-signature-verify" data-id="${esc(signature.id)}">Verify</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-signature-reject" data-id="${esc(signature.id)}">Reject</button>` : ''}</div></td></tr>`).join('')}</tbody></table></div>` : '<p class="admin-muted">No signatures yet.</p>'}</div>`;
+}
+
+function openSigningRequestPreview(id: string): void {
+  const cached = signingRequestDetails.get(id);
+  if (!cached) {
+    void openDocumentRequest(id).then(() => {
+      if (signingRequestDetails.has(id)) openSigningRequestPreview(id);
+    });
+    return;
+  }
+  const snapshot = signingRequestSnapshot(cached.request);
+  if (snapshot.length === 0) {
+    setAppError('This signing request has no stored agreement snapshot. The executed copy and signature records remain available.');
+    return;
+  }
+  openPacketPreviewDialog({
+    bundleName: cached.request.packet_name || cached.request.bundle_code || 'Signing request',
+    bundleCode: cached.request.bundle_code ?? '',
+    bundleVersion: cached.request.bundle_version ?? 1,
+    instructions: cached.request.packet_instructions ?? '',
+    approvedDocumentCount: snapshot.length,
+    totalDocuments: snapshot.length,
+    requiredDocuments: snapshot.filter((item) => Number(item.required) === 1).length,
+    ready: true,
+    missingVariables: [],
+    contentProblems: [],
+    requirements: snapshot,
+    customerSpecific: true,
+    historicalSnapshot: true,
+  });
 }
 
 function storageBranch(): string {
@@ -10645,6 +10956,9 @@ document.addEventListener('click', (event) => {
     });
   }
   if (actionName === 'document-request-open') void openDocumentRequest(id).catch((error) => setAppError(friendly(error)));
+  if (actionName === 'document-request-preview') {
+    openSigningRequestPreview(id);
+  }
   if (actionName === 'document-request-close') {
     const detail = document.querySelector<HTMLElement>('[data-document-request-detail]');
     if (detail) { detail.hidden = true; detail.innerHTML = ''; }

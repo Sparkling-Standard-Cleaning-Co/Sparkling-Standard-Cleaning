@@ -317,9 +317,69 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       if (!details) return json({ ok: false, error: 'signing_request_not_found' }, 404);
       const request = (details.request ?? {}) as Record<string, unknown>;
       if (!branchAllowed(actor, request.branch_id)) return json({ ok: false, error: 'forbidden' }, 403);
+      const commercial = await db
+        .prepare(
+          `SELECT id, proposal_number, contract_id FROM commercial_proposals
+           WHERE signing_request_id = ? ORDER BY created_at DESC LIMIT 1`,
+        )
+        .bind(String(request.id ?? ''))
+        .first<Record<string, unknown>>()
+        .catch(() => null);
+      const customer = request.customer_id
+        ? await db
+            .prepare(
+              'SELECT id, first_name, last_name, company_name FROM customers WHERE id = ? LIMIT 1',
+            )
+            .bind(String(request.customer_id))
+            .first<Record<string, unknown>>()
+            .catch(() => null)
+        : null;
+      const teamMember = request.team_member_id
+        ? await db
+            .prepare('SELECT id, display_name FROM team_members WHERE id = ? LIMIT 1')
+            .bind(String(request.team_member_id))
+            .first<Record<string, unknown>>()
+            .catch(() => null)
+        : null;
+      const property = request.property_id
+        ? await db
+            .prepare(
+              'SELECT id, label, line1, line2, city, state, postal_code FROM properties WHERE id = ? LIMIT 1',
+            )
+            .bind(String(request.property_id))
+            .first<Record<string, unknown>>()
+            .catch(() => null)
+        : null;
       return json({
         ok: true,
         ...details,
+        commercial: commercial
+          ? {
+              proposalId: String(commercial.id),
+              proposalNumber: String(commercial.proposal_number ?? ''),
+              contractId: commercial.contract_id ? String(commercial.contract_id) : null,
+            }
+          : null,
+        subject: {
+          customerId: customer ? String(customer.id) : null,
+          customerName: customer
+            ? String(
+                [customer.first_name, customer.last_name].filter(Boolean).join(' ') ||
+                  customer.company_name ||
+                  '',
+              )
+            : '',
+          companyName: customer ? String(customer.company_name ?? '') : '',
+          teamMemberId: teamMember ? String(teamMember.id) : null,
+          teamMemberName: teamMember ? String(teamMember.display_name ?? '') : '',
+          propertyId: property ? String(property.id) : null,
+          propertyLabel: property ? String(property.label ?? '') : '',
+          propertyAddress: property
+            ? [property.line1, property.line2, property.city, property.state, property.postal_code]
+                .filter(Boolean)
+                .join(', ')
+            : '',
+        },
         ownerEmail: await executedDocumentEmailStatus(db, String(request.id ?? '')),
       });
     }

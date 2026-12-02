@@ -14,7 +14,7 @@
     "check": "astro check",
     "verify": "npm run check && npm run build && npm run validate",
     "test": "node --import ./tests/helpers/no-live-email.mjs --test \"tests/**/*.test.ts\"",
-    "test:browser": "npm run build && node --test \"tests/browser/*.test.mjs\"",
+    "test:browser": "npm run build && node --test --test-concurrency=4 \"tests/browser/*.test.mjs\"",
     "validate": "node scripts/validate-site.mjs",
     "links": "node scripts/links.mjs",
     "seo": "node scripts/verify-seo.mjs",

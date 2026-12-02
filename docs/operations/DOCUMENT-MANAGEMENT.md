@@ -96,9 +96,9 @@ evidence; family archiving is presentation and packet-selection control only.
 
 ## 3b. Signing request controls (2026-11-24)
 
-- **Signing Requests** defaults to active requests (awaiting or partially signed).
-  Completed, expired and revoked requests remain available through the status
-  filter.
+- **Signing Requests** opens with **All statuses** selected so completed, expired and revoked
+  records remain directly accessible. The **Active (awaiting signature)** filter is available for
+  the daily queue.
 - A pending or partially signed request can be **revoked**. Revocation sets the
   request to `void`, clears the token hash and expiry, and immediately invalidates
   the customer link. Signatures already captured remain retained as evidence.
@@ -118,7 +118,9 @@ template list:
   Approved content is immutable; a change requires a new version.
 - **Packets:** create a reusable packet with a purpose, packet type and recipient
   instructions; duplicate it with its documents; archive and restore it; reorder
-  documents; add or remove templates; preview the exact resolved packet.
+  documents; add or remove templates; preview the exact resolved packet in the dedicated
+  document-review workspace (readable desktop pane, zoom, previous/next, full screen, download and
+  complete-packet print; full-screen mobile view with a collapsible document selector).
 - **Supported variables:** `customer.first_name`, `customer.last_name`,
   `customer.company_name`, `customer.email`, `customer.phone`,
   `employee.name`, `employee.email`, `property.label`, `property.address`,
@@ -128,11 +130,10 @@ template list:
 - **Fail closed on variables:** an unresolved variable in a required document
   blocks sending. The preview lists every unresolved key. The signing page shows
   the packet name and recipient instructions above the documents.
-- **Initial packet starters:** First-Time Customer, Residential One-Time,
-  Recurring Residential, Move-In/Move-Out, Commercial Client and Employee
-  Onboarding. Starters are templates only: `is_system = 1` packets are excluded
-  from automatic bundle resolution, so they cannot silently become a gate.
-  Duplicate a starter to make an editable, auto-resolvable packet.
+- **Initial packet starters:** the five empty legacy packet.* shells are archived. The completed
+  authoritative service packets (residential, recurring, deep, move-in/out, STR, commercial, church,
+  property management, specialty add-ons and employee onboarding) are the only active sending
+  pathways. Archived starters remain in a separate archive section for audit.
 - **Smart suggestion:** a manual booking quote already reports its missing
   requirements; the owner can send the matching packet from the booking result
   without a new booking being created by the paperwork alone.

@@ -158,18 +158,17 @@ test('the owner sees current documents by default with drafts and history separa
       }];
     } else if (view === 'request') {
       body.request = {
-        request: {
-          id: 'req_no_packet',
-          status: 'pending',
-          subject_type: 'customer',
-          branch_id: 'branch_pensacola',
-          signer_email: 'legacy@example.test',
-          booking_reference: '',
-          executed_at: null,
-          created_at: '2026-11-20T12:00:00.000Z',
-        },
-        signatures: [],
+        id: 'req_no_packet',
+        status: 'pending',
+        subject_type: 'customer',
+        branch_id: 'branch_pensacola',
+        signer_email: 'legacy@example.test',
+        booking_reference: '',
+        executed_at: null,
+        created_at: '2026-11-20T12:00:00.000Z',
+        requirement_snapshot_json: '[]',
       };
+      body.signatures = [];
       body.ownerEmail = null;
     } else if (view === 'reminder-settings') {
       body.settings = { enabled: false, firstHours: 24, secondHours: 72 };
