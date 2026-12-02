@@ -148,9 +148,18 @@ Invoice Link.
 
 ## 8. Deployment and remaining owner actions
 
-The corrected code is pushed normally to `production-safe` and fast-forwarded to `main`; the
-GitHub-connected Cloudflare Pages production deployment is the authoritative release. The final
-deployment identifier and CI run are recorded in the closeout report and live verification.
+| Item | Value |
+| --- | --- |
+| Final application commit | `ac5ae65` |
+| `main` / `production-safe` | both at `ac5ae65`; no divergence |
+| Production Cloudflare Pages deployment | `3773842d-1114-4d14-8a9c-62c0fff03f90` (branch `main`, source `ac5ae65`) |
+| Live URL | `https://sparkling-standard.com` |
+| `production-safe` CI | run `46938516257` success |
+| `main` CI | run `46940942812` success; browser **298/298** |
+| Live commercial page | new **Request My Personalized Proposal** CTA present; no booking picker, Pay Now or payment-guidance element |
+| Live checkout readiness | `facilityEnabled:false`, policy `owner_confirmed_only` |
+| Live facility checkout denial | HTTP 409 `commercial_checkout_disabled` |
+| Live admin asset | `index.astro_astro_type_script_index_0_lang.ar7hN9cZ.js`, identical to the verified local build |
 
 Owner-side Cloudflare action: the legacy `COMMERCIAL_CHECKOUT_ACTIVATED` Pages environment
 variable is no longer needed. Set it to `false` or remove it. The shipped code already disables

@@ -2,8 +2,11 @@
 
 ## Operational closeout, document reconciliation and commercial sales correction - 2026-12-02
 
-Application code from starting HEAD **`69de54f`** on `production-safe` is reconciled with
-`main` and prepared for the GitHub-connected production deployment. The owner withdrew public
+Application code **`ac5ae65`** is live on `main` and `production-safe` in Cloudflare Pages
+production deployment **`3773842d-1114-4d14-8a9c-62c0fff03f90`** (source `ac5ae65`). CI
+`46938516257` (`production-safe`) and `46940942812` (`main`) are green; the main browser suite is
+**298/298**. Live verification confirms the new commercial proposal CTA, no booking picker/Pay Now,
+`facilityEnabled:false`, and an HTTP 409 `commercial_checkout_disabled` response. The owner withdrew public
 commercial checkout: `facilityOnlinePaymentEnabled` is `false`, the server rejects facility
 checkout attempts, and the public commercial/church estimator now shows a preliminary per-service
 planning range + monthly planning range and submits **Request My Personalized Proposal** only. No
