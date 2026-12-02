@@ -9,7 +9,7 @@
 | Packaged commit | `a199a8039cb2b0b3e34ccec7caebf9a07fef442a` |
 | Production deployment | Cloudflare Pages deployment `https://8a574339.sparkling-standard-cleaning.pages.dev` (branch `main`, live at `https://sparkling-standard.com`) |
 | Migration | `0076_commercial_sales_lifecycle.sql` |
-| Production D1 | 76 migrations, 137 tables, 0 foreign-key violations |
+| Production D1 | 76 migrations, 139 tables at final verification (including Cloudflare internal metadata), 0 foreign-key violations |
 | Private R2 assets | 14 completed commercial PDFs under `commercial-assets/` in `sparkling-standard-documents` |
 
 This release was deployed with Wrangler from the verified local build after the full local validation. It was **not pushed to GitHub**, so there is no new GitHub CI run. The deployed asset identity was verified live (`index.astro_astro_type_script_index_0_lang.hEWR6GyF.js`), and the live admin bundle contains the new commercial fields and packet-delivery controls.
@@ -103,7 +103,7 @@ After the owner completes the Stripe test-mode acceptance, the exact activation 
 | `astro check` | 0 errors, 0 warnings, 11 pre-existing hints |
 | Production build | 45 pages |
 | `npm run validate` | 2,717 links, SEO, marketing registry, QR, GTM, checklist leak checks passed |
-| Production D1 | 76 migrations, 137 tables, 0 foreign-key violations |
+| Production D1 | 76 migrations, 139 tables at final verification (including Cloudflare internal metadata), 0 foreign-key violations |
 | Live admin asset identity | `index.astro_astro_type_script_index_0_lang.hEWR6GyF.js` served |
 | Live admin feature presence | `Sales packets and vendor documents`, `send_packet`, `preview_packet`, `Approve Net 15`, `send-checkout-link`, `legal_business_name`, `signer_name`, `payment_arrangement` |
 | Live commercial form | authorized title, authorization acknowledgment, key-custody and billing-email fields present |
