@@ -981,7 +981,7 @@ export async function createCommercialSigningBundle(
     templateId = String(existing.template_id);
   } else {
     const created = await createTemplate(db, actorId, {
-      title: `Commercial Facility Schedule ? ${proposalNumber}`,
+      title: `Commercial Facility Schedule - ${proposalNumber}`,
       category: 'commercial-facility-schedule',
       version: `v${version}.${Date.now()}`,
       contentText: html,
