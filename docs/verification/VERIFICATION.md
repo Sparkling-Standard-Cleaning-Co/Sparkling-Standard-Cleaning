@@ -2,6 +2,13 @@
 
 ## Packet preview layout and signing-request recovery - 2026-12-02
 
+Application code **`a6a8974`** is live on `main` and `production-safe` in Cloudflare Pages
+production deployment **`44679489-d79c-4be4-a2b1-90ad6a99f549`** (source `a6a8974`). CI
+`46958089150` (`production-safe`) and `46959661805` (`main`) are green with browser **302/302**.
+Live verification confirms the served admin asset
+`/_astro/index.astro_astro_type_script_index_0_lang.C8cO5WsN.js` matches the verified build, the
+packet-preview stylesheet rules are present, and Signing Requests defaults to **All statuses**.
+
 The generic `.admin-dialog` width was overriding the packet-preview shell, leaving the review pane
 at 34rem. The preview now uses a compound high-specificity selector with a 95vw × 94dvh desktop
 workspace, a compact numbered navigation column, readable document rendering, zoom, previous/next,

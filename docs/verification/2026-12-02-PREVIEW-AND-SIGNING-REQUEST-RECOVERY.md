@@ -6,6 +6,11 @@
 | --- | --- |
 | Starting branch | `production-safe` |
 | Starting HEAD | `85d7b80` |
+| Application commit | `a6a8974` |
+| Synchronized branches | `production-safe` and `main` at `a6a8974` |
+| CI | `46958089150` (`production-safe`) and `46959661805` (`main`), both green with browser **302/302** |
+| Production deployment | `44679489-d79c-4be4-a2b1-90ad6a99f549` (branch `main`, source `a6a8974`) |
+| Live verification | 2026-12-02; served admin asset matches the verified build and the new preview controls are present |
 | Scope | Targeted usability correction; no schema change |
 | Database | No migration and no write performed during verification |
 
@@ -94,7 +99,20 @@ real production signing-request detail/preview.
 Screenshot evidence is retained in
 [`2026-12-02-preview-layout/`](2026-12-02-preview-layout/).
 
-## 7. Remaining owner acceptance
+## 7. Live deployment verification
+
+- Cloudflare Pages deployment `44679489-d79c-4be4-a2b1-90ad6a99f549` is active on branch `main` at
+  `https://sparkling-standard.com`.
+- The live `/admin/` page serves
+  `/_astro/index.astro_astro_type_script_index_0_lang.C8cO5WsN.js`, matching the verified local
+  build.
+- The live admin stylesheet contains the compound
+  `.admin-dialog.admin-dialog--packet-preview` rule at `min(95vw,112rem)`, the mobile
+  full-viewport rules and the collapsible Documents selector.
+- The live page contains the packet-preview dialog markup and renders **All statuses** selected by
+  default in the Signing Requests filter.
+
+## 8. Remaining owner acceptance
 
 - Open existing Signing Requests in production and confirm the historical packet preview and
   executed-copy download.
