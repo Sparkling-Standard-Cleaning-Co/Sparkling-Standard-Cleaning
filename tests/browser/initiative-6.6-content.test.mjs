@@ -231,7 +231,7 @@ test('a confirmed facility location can continue without a ZIP code', async () =
     await context.close();
   }
 });
-test('facility payment stays disabled and the request path remains available', async () => {
+test('facility checkout stays withdrawn and the proposal request path remains available', async () => {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   await page.route('**/api/geocode', async (route) => {
@@ -363,18 +363,17 @@ test('facility payment stays disabled and the request path remains available', a
     await page.fill('#fac-start', DATE);
     await page.locator('[data-facility-next]').click();
     await page.locator('[data-facility-step-panel="4"]').waitFor({ state: 'visible' });
-    await page.waitForSelector('[data-booking-picker]', { state: 'visible' });
-    await page.locator('[data-booking-hold-selected]').click();
-    await page.waitForFunction(() => document.querySelector('[data-booking-hold]')?.hasAttribute('hidden') === false);
-    assert.equal(await page.locator('[data-facility-pay-now]').isVisible(), false);
-    assert.match(
-      normalize((await page.locator('[data-facility-payment-guidance]').innerText()) ?? ''),
-      /scheduled after personal review/i,
-    );
+    assert.equal(await page.locator('[data-booking-picker]').count(), 0, 'no appointment hold picker');
+    assert.equal(await page.locator('[data-facility-pay-now]').count(), 0, 'no public Pay Now action');
+    assert.equal(await page.locator('[data-facility-payment-guidance]').count(), 0, 'no payment guidance on a proposal request');
+    const submit = page.locator('[data-facility-submit]');
+    await submit.waitFor({ state: 'visible' });
+    assert.match((await submit.innerText()) ?? '', /Request My Personalized Proposal/i);
     await page.fill('#fac-phone', '8500000000');
     await page.fill('#fac-email', 'customer@example.test');
+    await page.check('input[name="authorized_ack"]');
     await page.check('#commercial-terms');
-    await page.locator('[data-facility-submit]').click();
+    await submit.click();
     await page.waitForFunction(() => (document.querySelector('[data-form-status]')?.textContent ?? '').includes('received'));
     assert.equal(leadRequests, 1);
     assert.equal(checkoutRequests, 0, 'no Stripe checkout is attempted while facility payment is disabled');
@@ -456,14 +455,12 @@ test('an approximate facility address becomes a manual-review request instead of
     await page.locator('[data-facility-next]').click();
     await page.locator('[data-facility-step-panel="4"]').waitFor({ state: 'visible' });
     await page.waitForFunction(() => document.querySelector('[data-estimate-reveal]')?.hidden === true);
-    assert.equal(await page.locator('[data-facility-pay-now]').isVisible(), false);
-    assert.equal(
-      await page.locator('[data-facility-verify-address]').isVisible(),
-      false,
-      'no address-verification loop exists',
-    );
-    const guidance = normalize((await page.locator('[data-facility-payment-guidance]').innerText()) ?? '');
-    assert.match(guidance, /couldn't verify the exact facility address/i);
+    assert.equal(await page.locator('[data-facility-pay-now]').count(), 0);
+    assert.equal(await page.locator('[data-facility-verify-address]').count(), 0, 'no address-verification loop exists');
+    assert.equal(await page.locator('[data-facility-payment-guidance]').count(), 0);
+    const submit = page.locator('[data-facility-submit]');
+    await submit.waitFor({ state: 'visible' });
+    assert.match((await submit.innerText()) ?? '', /Request My Personalized Proposal/i);
   } finally {
     await context.close();
   }

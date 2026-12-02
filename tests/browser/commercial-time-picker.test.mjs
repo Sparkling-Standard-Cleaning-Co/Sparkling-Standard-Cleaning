@@ -1,5 +1,5 @@
-// Owner correction (2026-10-29): commercial/church appointment starts use the
-// compact hour/minute picker and are not restricted to the residential windows.
+// Owner decision (2026-12-02): commercial and church requests are preliminary
+// planning-range proposals. The public form has no booking picker, hold or Pay Now.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -124,10 +124,10 @@ async function openCommercial(width = 1280, height = 1000) {
   return { context, page };
 }
 
-test('commercial uses the compact picker and allows any available start', async () => {
+test('commercial collects a proposal request without a booking picker or payment', async () => {
   const { context, page } = await openCommercial();
   try {
-    await page.fill('#fac-org', 'Commercial Picker Test');
+    await page.fill('#fac-org', 'Commercial Proposal Test');
     await page.fill('#fac-name', 'Test Owner');
     await page.locator('[data-address-manual-summary]').click();
     await page.fill('#est-address', '100 S Baylen St');
@@ -152,25 +152,23 @@ test('commercial uses the compact picker and allows any available start', async 
     await page.fill('#fac-start', DATE);
     await page.click('[data-facility-next]');
     await page.locator('[data-facility-step-panel="4"]').waitFor({ state: 'visible' });
-    await page.waitForSelector('[data-booking-picker]', { state: 'visible' });
-    const picker = page.locator('[data-booking-picker]');
-    assert.equal(await picker.locator('.booking-picker__slot').count(), 0, 'no long time-button list');
-    assert.equal(await picker.locator('[data-booking-picker-time]').isVisible(), true);
-    const hours = await picker.locator('[data-booking-hour] option').allTextContents();
-    assert.ok(hours.includes('09'));
-    assert.ok(hours.includes('03'), 'afternoon start is offered without a residential window restriction');
-    const minutes = await picker.locator('[data-booking-minute] option').allTextContents();
-    assert.ok(minutes.includes('00'));
-    assert.ok(minutes.includes('30'));
-    assert.equal((await picker.locator('[data-booking-meridiem]').textContent())?.trim(), 'AM');
-    await picker.locator('[data-booking-hold-selected]').click();
-    await page.waitForFunction(() => document.querySelector('[data-booking-hold]')?.hasAttribute('hidden') === false);
-    assert.match((await picker.locator('[data-booking-hold]').textContent()) ?? '', /Temporary hold until/i);
+    assert.equal(await page.locator('[data-booking-picker]').count(), 0, 'no appointment hold picker');
+    assert.equal(await page.locator('[data-facility-pay-now]').count(), 0, 'no public Pay Now action');
+    assert.equal(await page.locator('[data-facility-gift]').count(), 0, 'no gift-code tender on a proposal request');
+    const submit = page.locator('[data-facility-submit]');
+    await submit.waitFor({ state: 'visible' });
+    assert.match((await submit.innerText()) ?? '', /Request My Personalized Proposal/i);
+    await page.waitForFunction(() =>
+      (document.querySelector('[data-facility-estimate-price]')?.textContent ?? '').includes('per service'),
+    );
+    assert.match(
+      (await page.locator('[data-facility-estimate-price]').textContent()) ?? '',
+      /per service/i,
+    );
   } finally {
     await context.close();
   }
 });
-
 test('estimate pages use the facility navigator instead of Call / Text / Estimate', async () => {
   const { context, page } = await openCommercial(390, 844);
   try {
