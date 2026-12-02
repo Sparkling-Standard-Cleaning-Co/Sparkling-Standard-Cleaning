@@ -5,9 +5,9 @@
 | Item | Value |
 | --- | --- |
 | Repository branch | `production-safe` |
-| Application commit | `a3d15ad` (application code; the `a199a80` release plus a one-string schedule-title cleanup) |
-| Packaged commit | `a3d15ad` |
-| Production deployment | Cloudflare Pages deployment `https://91d0793c.sparkling-standard-cleaning.pages.dev` (branch `main`, live at `https://sparkling-standard.com`) |
+| Application commit | `e6eb93c` (the `a199a80` release plus schedule-title cleanup and packet-recipient prefill) |
+| Packaged commit | `e6eb93c` |
+| Production deployment | Cloudflare Pages deployment `https://e788dd39.sparkling-standard-cleaning.pages.dev` (branch `main`, live at `https://sparkling-standard.com`) |
 | Migration | `0076_commercial_sales_lifecycle.sql` |
 | Production D1 | 76 migrations, 139 tables at final verification (including Cloudflare internal metadata), 0 foreign-key violations |
 | Private R2 assets | 14 completed commercial PDFs under `commercial-assets/` in `sparkling-standard-documents` |
