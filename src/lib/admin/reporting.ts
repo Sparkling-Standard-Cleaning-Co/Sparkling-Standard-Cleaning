@@ -49,7 +49,8 @@ export async function operationsReport(
       `SELECT status, COUNT(*) AS count,
               COALESCE(SUM(total_cents),0) AS total_cents,
               COALESCE(SUM(balance_cents),0) AS balance_cents,
-              COALESCE(SUM(discount_cents),0) AS discount_cents
+              COALESCE(SUM(discount_cents),0) AS discount_cents,
+              COALESCE(SUM(tax_cents),0) AS tax_cents
        FROM invoices WHERE 1 = 1 ${invoiceBranch.sql} GROUP BY status`,
     ).bind(...invoiceBranch.bind).all(),
     db.prepare(
@@ -104,6 +105,9 @@ export async function operationsReport(
   const discountCents = invoiceRows
     .filter((row) => String(row.status) !== 'void')
     .reduce((total, row) => total + Number(row.discount_cents ?? 0), 0);
+  const salesTaxCents = invoiceRows
+    .filter((row) => String(row.status) !== 'void')
+    .reduce((total, row) => total + Number(row.tax_cents ?? 0), 0);
   const refundedCents = sum(refundRows, 'total_cents', (row) => String(row.status) === 'succeeded');
   const quotedCents = sum(estimateRows, 'total_cents', (row) =>
     ['quoted', 'preliminary', 'accepted'].includes(String(row.status)),
@@ -121,6 +125,8 @@ export async function operationsReport(
     financial: {
       quotedCents,
       invoicedCents,
+      salesTaxCents,
+      serviceRevenueCents: Math.max(0, invoicedCents - salesTaxCents),
       collectedCents,
       outstandingCents,
       discountCents,
