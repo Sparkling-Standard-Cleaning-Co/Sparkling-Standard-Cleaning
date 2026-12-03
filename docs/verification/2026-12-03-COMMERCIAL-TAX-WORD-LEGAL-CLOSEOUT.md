@@ -29,6 +29,7 @@
 - Proposal/contract tax snapshots store jurisdiction, rate, taxable base, non-taxable base, exemption basis, override reason/evidence, first and ongoing invoice tax amounts. Invoice `tax_snapshot_json` is populated.
 - A zero-tax override requires an owner actor, a reason of at least 10 characters and supporting evidence. An unresolved classification can be saved as a draft but cannot be published, sent or contracted without a documented override.
 - Florida registration/remittance is explicitly surfaced as `owner_verification_required`; the application does not claim registration.
+- Finance reporting now separates sales tax collected (a liability) from service revenue. Monthly collected cash is labelled as including sales tax.
 - First invoice is due immediately. Net 15 applies only to subsequent invoices after written owner approval. Net 30 remains unapproved.
 
 ## Pricing acceptance
