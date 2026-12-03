@@ -17,8 +17,8 @@ const jobs = [
   {
     id: 'appt_upcoming',
     status: 'confirmed',
-    start_at: '2026-12-02T15:00:00.000Z',
-    end_at: '2026-12-02T19:30:00.000Z',
+    start_at: '2027-01-15T15:00:00.000Z',
+    end_at: '2027-01-15T19:30:00.000Z',
     branch_id: 'branch_pensacola',
     duration_minutes: 270,
     crew_size: 1,

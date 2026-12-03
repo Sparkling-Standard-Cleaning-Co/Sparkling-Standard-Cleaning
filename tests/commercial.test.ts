@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,7 +17,10 @@ import {
   addWalkthrough,
   calculateProposalTotals,
   createCommercialContract,
+  saveCommercialPriceMatch,
+  listCommercialPriceMatches,
   approveCommercialInvoiceArrangement,
+  saveCommercialTaxExemption,
   createCommercialProposal,
   generateContractInvoice,
   getCommercialProposal,
@@ -277,8 +280,8 @@ test('accepted signing marks the proposal accepted and supports contract billing
   assert.equal(row.total_cents, 317125, 'first invoice must equal the signed first-invoice total');
   assert.equal(
     row.due_date,
-    new Date(Date.parse(`${row.issue_date}T12:00:00Z`) + 15 * 86_400_000).toISOString().slice(0, 10),
-    'Net 15 due date from the branch-local issue date',
+    row.issue_date,
+    'the first invoice is due immediately; Net 15 applies only to subsequent invoices',
   );
   const lines = database.raw
     .prepare('SELECT kind, total_cents FROM invoice_lines WHERE invoice_id = ? ORDER BY sort_order')
@@ -292,6 +295,16 @@ test('accepted signing marks the proposal accepted and supports contract billing
   assert.equal(nextPeriod.next_invoice_date, '2027-01-01');
   const second = await generateContractInvoice(database, actor, contract.id);
   assert.equal(second.totalCents, 279500, 'subsequent invoice is recurring service plus tax');
+  const secondRow = database.raw
+    .prepare('SELECT issue_date, due_date FROM invoices WHERE id = ?')
+    .get(second.invoiceId) as { issue_date: string; due_date: string };
+  assert.equal(
+    secondRow.due_date,
+    new Date(Date.parse(`${secondRow.issue_date}T12:00:00Z`) + 15 * 86_400_000)
+      .toISOString()
+      .slice(0, 10),
+    'subsequent Net 15 invoice uses the branch-local issue date plus 15 days',
+  );
   database.raw
     .prepare("UPDATE commercial_contracts SET next_invoice_date = '2026-12-01' WHERE id = ?")
     .run(contract.id);
@@ -381,6 +394,161 @@ test('month-end billing anchors and advances without skipping a period', async (
   assert.ok(first.invoiceId !== second.invoiceId);
 });
 
+function smallScope(taxClass: string, monthlyCents = 80000): Record<string, unknown> {
+  return {
+    locations: [
+      {
+        propertyId: 'prop_a',
+        name: 'HQ',
+        address: '1 Office Way',
+        notes: '',
+        areas: [
+          {
+            name: 'Offices',
+            notes: '',
+            tasks: [
+              {
+                name: 'Routine clean',
+                frequency: 'weekly',
+                monthlyCents,
+                visitsPerMonth: 4,
+                taxClass,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    oneTimeCharges: [],
+    addOns: [],
+    supplies: '',
+    equipment: '',
+    crewRequirements: '',
+    scheduleNotes: '',
+    accessArrangements: '',
+    specialRequirements: '',
+    exclusions: '',
+  };
+}
+
+test('a mixed taxable and residential-common-area proposal taxes only the taxable line', async () => {
+  const database = db();
+  const proposal = proposalInput({
+    discountCents: 0,
+    paymentArrangement: 'pay_now',
+    scope: {
+      locations: [
+        {
+          propertyId: 'prop_a',
+          name: 'Mixed facility',
+          address: '1 Office Way',
+          notes: '',
+          areas: [
+            {
+              name: 'Lines',
+              notes: '',
+              tasks: [
+                {
+                  name: 'Office interior',
+                  frequency: 'monthly',
+                  monthlyCents: 40000,
+                  visitsPerMonth: 1,
+                  taxClass: 'nonresidential_cleaning',
+                },
+                {
+                  name: 'Residential common areas',
+                  frequency: 'monthly',
+                  monthlyCents: 40000,
+                  visitsPerMonth: 1,
+                  taxClass: 'residential_common_area',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      oneTimeCharges: [],
+      addOns: [],
+      supplies: '',
+      equipment: '',
+      crewRequirements: '',
+      scheduleNotes: '',
+      exclusions: '',
+    },
+  });
+  const { contractId } = await acceptedContract(database, '2026-12-01', proposal);
+  const invoice = await generateContractInvoice(database, actor, contractId);
+  assert.equal(invoice.totalCents, 83000);
+  const stored = database.raw
+    .prepare('SELECT tax_cents, tax_snapshot_json FROM invoices WHERE id = ?')
+    .get(invoice.invoiceId) as { tax_cents: number; tax_snapshot_json: string };
+  assert.equal(stored.tax_cents, 3000);
+  const snapshot = JSON.parse(stored.tax_snapshot_json) as Record<string, unknown>;
+  assert.equal(snapshot.treatment, 'taxable');
+  assert.match(String(snapshot.jurisdictionLabel), /Escambia/);
+});
+
+test('an ambiguous service ZIP cannot publish until the county or override is documented', async () => {
+  const database = db();
+  database.raw.prepare(
+    "INSERT INTO properties (id, customer_id, branch_id, label, line1, city, state, postal_code) VALUES ('prop_ambiguous', 'cust_commercial', 'branch_pensacola', 'Beach', '9 Beach Rd', 'Gulf Breeze', 'FL', '32561')",
+  ).run();
+  const base = proposalInput({
+    propertyId: 'prop_ambiguous',
+    scope: smallScope('nonresidential_cleaning'),
+  });
+  const created = await createCommercialProposal(database, actor, base);
+  await assert.rejects(
+    publishCommercialProposal(database, actor, created.id),
+    /tax_review_required/,
+  );
+  await updateCommercialProposal(database, actor, created.id, {
+    ...base,
+    taxOverride: {
+      zeroTax: true,
+      reason: 'Owner documented a tax treatment confirmed by the tax adviser.',
+      evidence: 'Private advisory reference 2026-12-03',
+    },
+  });
+  await publishCommercialProposal(database, actor, created.id);
+  const row = database.raw
+    .prepare('SELECT tax_treatment, tax_override_json FROM commercial_proposals WHERE id = ?')
+    .get(created.id) as { tax_treatment: string; tax_override_json: string };
+  assert.equal(row.tax_treatment, 'override_zero_tax');
+  assert.match(row.tax_override_json, /tax adviser/);
+});
+
+test('a current church exemption produces a zero-tax invoice while the 10% discount remains a price discount', async () => {
+  const database = db();
+  await saveCommercialTaxExemption(database, actor, {
+    customerId: 'cust_commercial',
+    certificateNumber: 'DR-14-SYNTHETIC',
+    status: 'verified',
+    effectiveDate: '2026-01-01',
+    expirationDate: '2027-12-31',
+    documentReference: 'private/synthetic-dr14.pdf',
+  });
+  const proposal = proposalInput({
+    serviceType: 'church',
+    discountCents: 0,
+    discountRules: [{ offer: 'church_10' }],
+    scope: smallScope('nonresidential_cleaning'),
+  });
+  const { contractId } = await acceptedContract(database, '2026-12-01', proposal);
+  const invoice = await generateContractInvoice(database, actor, contractId);
+  assert.equal(invoice.totalCents, 72000);
+  const stored = database.raw
+    .prepare('SELECT tax_cents, tax_snapshot_json FROM invoices WHERE id = ?')
+    .get(invoice.invoiceId) as { tax_cents: number; tax_snapshot_json: string };
+  assert.equal(stored.tax_cents, 0);
+  const snapshot = JSON.parse(stored.tax_snapshot_json) as Record<string, unknown>;
+  assert.equal(snapshot.treatment, 'exempt');
+  const lines = database.raw
+    .prepare("SELECT kind, total_cents FROM invoice_lines WHERE invoice_id = ? AND kind IN ('discount','tax')")
+    .all(invoice.invoiceId) as Array<{ kind: string; total_cents: number }>;
+  assert.equal(lines.filter((line) => line.kind === 'discount').reduce((sum, line) => sum + line.total_cents, 0), 8000);
+  assert.ok(!lines.some((line) => line.kind === 'tax'));
+});
 test('a commercial contract can preview and generate a recurring service schedule', async () => {
   const database = db();
   database.raw.prepare("UPDATE properties SET latitude = 30.4, longitude = -87.2 WHERE id = 'prop_a'").run();
@@ -645,4 +813,262 @@ test('a Net 15 invoice arrangement must be approved before invoice generation', 
   database.raw.prepare("UPDATE commercial_contracts SET invoice_arrangement_status = 'approved' WHERE id = 'contract_net15'").run();
   const invoice = await generateContractInvoice(database, actor, 'contract_net15');
   assert.ok(invoice.invoiceId);
+});
+
+function structuredProposalInput(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return proposalInput({
+    discountCents: 0,
+    agreementTerm: 'six_month',
+    agreementStartDate: '2026-12-01',
+    agreementEndDate: '2027-06-01',
+    discountRules: [
+      { offer: 'first_cleaning_10' },
+      { offer: 'six_month_5' },
+    ],
+    scope: {
+      locations: [
+        {
+          propertyId: 'prop_a',
+          name: 'HQ',
+          address: '1 Office Way',
+          notes: '',
+          areas: [
+            {
+              name: 'Offices',
+              notes: '',
+              tasks: [
+                { name: 'Vacuum and dust', frequency: 'weekly', monthlyCents: 120000, visitsPerMonth: 4 },
+                { name: 'Restroom sanitizing', frequency: 'weekly', monthlyCents: 80000, visitsPerMonth: 4 },
+                { name: 'Warehouse floor', frequency: 'monthly', monthlyCents: 50000, visitsPerMonth: 1 },
+              ],
+            },
+          ],
+        },
+      ],
+      oneTimeCharges: [{ label: 'Initial deep clean', amountCents: 40000, category: 'other' }],
+      addOns: [{ label: 'Window cleaning', amountCents: 10000, recurring: true }],
+      supplies: '',
+      equipment: '',
+      crewRequirements: '',
+      scheduleNotes: '',
+      accessArrangements: '',
+      specialRequirements: '',
+      exclusions: '',
+    },
+    ...overrides,
+  });
+}
+
+function markProposalSigned(database: TestD1, proposalId: string, suffix: string): void {
+  database.raw.prepare(
+    "INSERT INTO document_templates (id, title, category, version, status, source_kind, content_text) VALUES (?, ?, 'commercial-proposal', ?, 'approved', 'text', 'Agreement')",
+  ).run(`doc_test_${suffix}`, `Commercial proposal ${suffix}`, `1.0-${suffix}`);
+  database.raw.prepare(
+    "INSERT INTO signing_requests (id, bundle_code, bundle_version, subject_type, customer_id, property_id, booking_reference, service_code, status, requirement_snapshot_json, signer_email) VALUES (?, 'commercial-proposal', 1, 'customer', 'cust_commercial', 'prop_a', 'CMP-TEST', 'commercial-cleaning', 'signed', '[]', 'billing@acme.test')",
+  ).run(`sr_${suffix}`);
+  database.raw.prepare(
+    "INSERT INTO document_signatures (id, signing_request_id, template_id, template_version, document_sha256, signed_content_text, signer_party, signer_name, signer_email, signature_json, consent_version, signed_at) VALUES (?, ?, ?, '1.0', 'hash', 'content', 'customer', 'Alex Manager', 'billing@acme.test', '{}', 'v1', '2026-11-25T12:00:00.000Z')",
+  ).run(`sig_${suffix}`, `sr_${suffix}`, `doc_test_${suffix}`);
+  database.raw
+    .prepare("UPDATE commercial_proposals SET signing_request_id = ?, status = 'sent' WHERE id = ?")
+    .run(`sr_${suffix}`, proposalId);
+}
+
+test('structured commercial savings apply per occurrence and transition across invoices', async () => {
+  const database = db();
+  seedCommercialPacket(database);
+  const created = await createCommercialProposal(database, actor, structuredProposalInput());
+  const proposal = await getCommercialProposal(database, actor, created.id);
+  assert.equal(proposal.recurring_total_cents, 260000);
+  assert.equal(proposal.first_cleaning_base_cents, 100000);
+  assert.equal(proposal.first_invoice_discount_cents, 18000);
+  assert.equal(proposal.discount_cents, 18000);
+  await publishCommercialProposal(database, actor, created.id);
+  markProposalSigned(database, created.id, 'structured');
+  assert.equal(await syncProposalSigningStatus(database, created.id), 'accepted');
+  const contract = await createCommercialContract(database, actor, created.id, { startDate: '2026-12-01' });
+  const first = await generateContractInvoice(database, actor, contract.id);
+  const firstRow = database.raw
+    .prepare('SELECT total_cents FROM invoices WHERE id = ?')
+    .get(first.invoiceId) as { total_cents: number };
+  assert.equal(firstRow.total_cents, Number(proposal.first_invoice_total_cents));
+  const applications = database.raw
+    .prepare('SELECT offer, scope, pool, base_cents, amount_cents FROM commercial_discount_applications WHERE invoice_id = ? ORDER BY pool')
+    .all(first.invoiceId) as Array<Record<string, unknown>>;
+  assert.ok(applications.some((row) => row.offer === 'first_cleaning_10' && row.pool === 'first_occurrence' && row.amount_cents === 10000));
+  assert.ok(applications.some((row) => row.offer === 'six_month_5' && row.pool === 'remaining_tasks' && row.amount_cents === 7500));
+  assert.ok(applications.some((row) => row.offer === 'six_month_5' && row.pool === 'recurring_addons' && row.amount_cents === 500));
+  const second = await generateContractInvoice(database, actor, contract.id);
+  const secondApplications = database.raw
+    .prepare('SELECT offer, scope, amount_cents FROM commercial_discount_applications WHERE invoice_id = ?')
+    .all(second.invoiceId) as Array<Record<string, unknown>>;
+  assert.equal(secondApplications.length, 2);
+  assert.ok(secondApplications.every((row) => row.offer === 'six_month_5'));
+  assert.equal(second.totalCents, Number(proposal.ongoing_invoice_total_cents));
+});
+
+test('first-cleaning redemption is once per customer with documented owner exception', async () => {
+  const database = db();
+  seedCommercialPacket(database);
+  const first = await createCommercialProposal(database, actor, structuredProposalInput());
+  await publishCommercialProposal(database, actor, first.id);
+  markProposalSigned(database, first.id, 'first');
+  await syncProposalSigningStatus(database, first.id);
+  const contract = await createCommercialContract(database, actor, first.id, { startDate: '2026-12-01' });
+  await generateContractInvoice(database, actor, contract.id);
+
+  const second = await createCommercialProposal(database, actor, structuredProposalInput());
+  await publishCommercialProposal(database, actor, second.id);
+  markProposalSigned(database, second.id, 'second');
+  await syncProposalSigningStatus(database, second.id);
+  await assert.rejects(
+    createCommercialContract(database, actor, second.id, { startDate: '2026-12-01' }),
+    /first_cleaning_already_redeemed/,
+  );
+  const exception = await createCommercialContract(database, actor, second.id, {
+    startDate: '2026-12-01',
+    firstCleaningExceptionReason: 'Owner-approved retention exception documented for competitive account.',
+  });
+  assert.ok(exception.id);
+});
+
+test('an approved price match competes with agreement savings without stacking', async () => {
+  const database = db();
+  const created = await createCommercialProposal(database, actor, proposalInput({
+    discountCents: 0,
+    agreementTerm: 'month_to_month',
+    agreementStartDate: '2026-12-01',
+  }));
+  const match = await saveCommercialPriceMatch(database, actor, created.id, {
+    competitorName: 'Comparable Facilities Co.',
+    proposalDate: '2026-11-30',
+    scopeSummary: 'Equivalent weekly office cleaning for 4,200 sq ft.',
+    frequency: 'weekly',
+    quotedAmountCents: 240000,
+    comparableAmountCents: 260000,
+    approvedRateBps: 400,
+    notes: 'Comparable scope, supplies and service window verified.',
+  });
+  assert.ok(match.id);
+  await updateCommercialProposal(database, actor, created.id, proposalInput({
+    discountCents: 0,
+    agreementTerm: 'month_to_month',
+    agreementStartDate: '2026-12-01',
+    discountRules: [{ offer: 'price_match', rateBps: 40, priceMatchId: match.id }],
+  }));
+  const proposal = await getCommercialProposal(database, actor, created.id);
+  assert.equal(proposal.first_invoice_discount_cents, 10400);
+  assert.equal((proposal.discountRules as Array<Record<string, unknown>>)[0]?.rateBps, 400);
+  assert.equal((proposal.priceMatch as Record<string, unknown>).id, match.id);
+});
+
+test('a one-time commercial cleaning receives the first-cleaning savings once', async () => {
+  const database = db();
+  seedCommercialPacket(database);
+  const created = await createCommercialProposal(database, actor, proposalInput({
+    discountCents: 0,
+    agreementTerm: 'month_to_month',
+    agreementStartDate: '2026-12-01',
+    discountRules: [{ offer: 'first_cleaning_10' }],
+    scope: {
+      locations: [
+        { propertyId: 'prop_a', name: 'HQ', address: '1 Office Way', notes: '', areas: [] },
+      ],
+      oneTimeCharges: [
+        { label: 'One-time commercial deep clean', amountCents: 100000, category: 'cleaning' },
+      ],
+      addOns: [],
+      supplies: '',
+      equipment: '',
+      crewRequirements: '',
+      scheduleNotes: '',
+      accessArrangements: '',
+      specialRequirements: '',
+      exclusions: '',
+    },
+  }));
+  const proposal = await getCommercialProposal(database, actor, created.id);
+  assert.equal(proposal.first_cleaning_base_cents, 100000);
+  assert.equal(proposal.first_invoice_discount_cents, 10000);
+  assert.equal(proposal.first_invoice_total_cents, 90000 + Math.round((90000 * 750) / 10000));
+  await publishCommercialProposal(database, actor, created.id);
+  markProposalSigned(database, created.id, 'onetime');
+  await syncProposalSigningStatus(database, created.id);
+  const contract = await createCommercialContract(database, actor, created.id, { startDate: '2026-12-01' });
+  const invoice = await generateContractInvoice(database, actor, contract.id);
+  const application = database.raw
+    .prepare('SELECT offer, pool, base_cents, amount_cents FROM commercial_discount_applications WHERE invoice_id = ? LIMIT 1')
+    .get(invoice.invoiceId) as Record<string, unknown>;
+  assert.equal(application.offer, 'first_cleaning_10');
+  assert.equal(application.pool, 'one_time_cleaning');
+  assert.equal(application.base_cents, 100000);
+  assert.equal(application.amount_cents, 10000);
+});
+
+test('internal margin, competitor pricing and signed snapshots stay owner-only', async () => {
+  const database = db();
+  const created = await createCommercialProposal(database, actor, proposalInput({
+    discountCents: 0,
+    agreementTerm: 'six_month',
+    agreementStartDate: '2026-12-01',
+    discountRules: [{ offer: 'six_month_5' }],
+    internalCost: {
+      laborHours: 12,
+      laborCostPerHourCents: 1800,
+      payrollBurdenBps: 1200,
+      workersCompBps: 500,
+      suppliesCents: 3000,
+      travelCents: 2000,
+    },
+  }));
+  const match = await saveCommercialPriceMatch(database, actor, created.id, {
+    competitorName: 'Confidential Competitor',
+    proposalDate: '2026-11-30',
+    scopeSummary: 'Comparable weekly office cleaning',
+    frequency: 'weekly',
+    quotedAmountCents: 240000,
+    comparableAmountCents: 260000,
+    approvedRateBps: 400,
+    notes: 'Owner comparison notes.',
+  });
+  await updateCommercialProposal(database, actor, created.id, proposalInput({
+    discountCents: 0,
+    agreementTerm: 'six_month',
+    agreementStartDate: '2026-12-01',
+    discountRules: [
+      { offer: 'six_month_5' },
+      { offer: 'price_match', rateBps: 400, priceMatchId: match.id },
+    ],
+    internalCost: {
+      laborHours: 12,
+      laborCostPerHourCents: 1800,
+      payrollBurdenBps: 1200,
+      workersCompBps: 500,
+      suppliesCents: 3000,
+      travelCents: 2000,
+    },
+  }));
+  const manager = {
+    ...actor,
+    id: 'admin_manager',
+    email: 'manager@sparkling-standard.com',
+    role: 'manager' as const,
+    branchId: 'branch_pensacola',
+  };
+  const ownerView = await getCommercialProposal(database, actor, created.id);
+  assert.ok(ownerView.internalCost);
+  assert.ok(ownerView.margin);
+  assert.ok(ownerView.snapshot);
+  await publishCommercialProposal(database, actor, created.id);
+  const published = await getCommercialProposal(database, actor, created.id);
+  assert.doesNotMatch(String(published.snapshot_json), /internalCost|margin|competitorName|supporting_notes/i);
+  const managerView = await getCommercialProposal(database, manager, created.id);
+  assert.equal(managerView.internalCost, undefined);
+  assert.equal(managerView.margin, undefined);
+  assert.equal(managerView.snapshot, undefined);
+  assert.equal(managerView.price_match_json, undefined);
+  await assert.rejects(
+    listCommercialPriceMatches(database, manager, created.id),
+    /owner_required/,
+  );
 });

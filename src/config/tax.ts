@@ -12,10 +12,12 @@
  *  - A church is exempt only with a current Florida Consumer's Certificate of
  *    Exemption (Form DR-14) received before the sale and direct payment by the
  *    exempt organization. Rule 12A-1.038; GT-800015.
- *  - County surtax rates below are the calendar-year 2026 DR-15DSS rates.
- *    Santa Rosa's current components are shown by FDOR as expiring
- *    2026-12-31; the table therefore fails closed for dates after 2026-12-31
- *    until the owner verifies the next year's rates.
+ *  - County surtax rates below are effective-dated. Escambia and Santa Rosa
+ *    each remain 7.5% and 7.0% respectively after the November 2026
+ *    referendums (FDOR TIP 26A01-16 and TIP 26A01-25, issued 2026-11-20).
+ *    Santa Rosa's combined 7.0% is verified only through 2031-12-31 because
+ *    its 0.5% infrastructure surtax currently expires then; later dates fail
+ *    closed rather than assuming a future rate.
  *
  * Alabama rules (official):
  *  - Alabama sales tax applies to retail sales of tangible personal property
@@ -69,8 +71,10 @@ export interface CountyTaxRate {
 export const taxConfig = {
   /** Engine switch. Turn off only to force every quote to review_required. */
   enabled: true,
+  /** Earliest current rate table effective date. */
+  ratesVerifiedFrom: '2026-01-01',
   /** The table is verified only through this date; later dates fail closed. */
-  ratesVerifiedThrough: '2026-12-31',
+  ratesVerifiedThrough: '2038-12-31',
   /** Alabama cleaning services are outside the Alabama sales-tax base. */
   alabamaServiceTaxable: false,
   /** Church exemption requires an owner-verified DR-14 on file. */
@@ -82,6 +86,10 @@ export const taxConfig = {
     floridaSurtax2026: 'https://floridarevenue.com/Forms_library/current/dr15dss_26.pdf',
     floridaSurtaxTable:
       'https://pointmatch.floridarevenue.com/General/DiscretionarySalesSurtaxRates.aspx',
+    escambiaNovember2026:
+      'https://floridarevenue.com/taxes/tips/Documents/TIP_26A01-16.pdf',
+    santaRosaNovember2026:
+      'https://floridarevenue.com/taxes/tips/Documents/TIP_26A01-25.pdf',
     alabamaSalesTax: 'https://www.revenue.alabama.gov/tax-types/sales-tax',
     alabamaStatute:
       'https://law.justia.com/codes/alabama/title-40/chapter-23/article-1/division-1/section-40-23-2',
@@ -97,8 +105,9 @@ export const floridaCountyTaxRates: Record<string, CountyTaxRate> = {
     countySurtaxPercent: 1.5,
     combinedRatePercent: 7.5,
     effectiveFrom: '2026-01-01',
-    effectiveThrough: '2026-12-31',
-    source: 'FDOR Form DR-15DSS (calendar year 2026)',
+    effectiveThrough: '2038-12-31',
+    source:
+      'FDOR TIP 26A01-16 (2026-11-20): Escambia remains 7.5% after the November 2026 referendum',
   },
   'FL-Santa Rosa': {
     state: 'FL',
@@ -107,8 +116,9 @@ export const floridaCountyTaxRates: Record<string, CountyTaxRate> = {
     countySurtaxPercent: 1,
     combinedRatePercent: 7,
     effectiveFrom: '2026-01-01',
-    effectiveThrough: '2026-12-31',
-    source: 'FDOR Form DR-15DSS (calendar year 2026)',
+    effectiveThrough: '2031-12-31',
+    source:
+      'FDOR TIP 26A01-25 (2026-11-20): Santa Rosa remains 7.0% after the November 2026 referendums; 0.5% infrastructure surtax currently through 2031-12-31',
   },
 };
 

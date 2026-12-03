@@ -39,6 +39,7 @@ export function standardCommercialTerms(serviceType: CommercialServiceType): str
   return [
     `This proposal incorporates Sparkling Standard's approved Core Cleaning Service Terms, the approved ${agreement}, the Cancellation and Rescheduling Terms, and the Electronic Signature and Records Addendum.`,
     'The facility schedule in this proposal controls the facility, areas, tasks, frequency, service window, price, tax, payment terms and client-specific requirements. A signed facility schedule becomes part of the applicable master agreement.',
+    'Commercial savings are applied only as stated in this proposal. At most one discount applies to each eligible service charge, and the largest eligible discount controls. Taxes, travel, unrelated fees and non-service charges are never discounted.',
     'If the access arrangement involves retained keys, fobs, badges or access cards, the approved Commercial Key Custody and Access Authorization is required before access is granted.',
     'Additional work requires a written change authorization. Work not listed in the signed facility schedule is excluded.',
   ].join('\n\n');

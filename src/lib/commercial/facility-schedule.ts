@@ -107,6 +107,18 @@ export function buildFacilityScheduleHtml(input: FacilityScheduleInput): string 
     discountCents: 0,
     taxCents: Math.max(0, Math.round(input.taxCents)),
     firstInvoiceTotalCents: Math.max(0, Math.round(input.amountCents)),
+    firstCleaningBaseCents: 0,
+    firstInvoiceDiscountCents: 0,
+    recurringDiscountCents: 0,
+    ongoingInvoiceTotalCents: Math.max(0, Math.round(input.amountCents)),
+    appliedDiscounts: [],
+    appliedOfferLabels: [],
+    ruleVersion: '',
+    agreementTerm: 'month_to_month',
+    agreementStartDate: '',
+    agreementEndDate: '',
+    legacyManualDiscount: false,
+    margin: null,
   };
   return renderProposalHtml({
     proposalNumber: numberField(fields, 'quote_reference') || 'Facility proposal',

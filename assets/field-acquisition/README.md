@@ -32,3 +32,13 @@ runs) and verify with `npm run pptx:verify`. Editing rules and the owner workflo
 
 - `canvass-out/` data, route printouts, tracking CSVs, owner names, coordinates, `.env` values,
   credentials or tokens.
+
+## Approved residential quarter sheet (2026-12-02)
+
+The owner-approved final residential quarter-sheet assets are preserved without visual modification in `approved-residential-quarter-sheet/`:
+
+- `Sparkling_Residential_Final_600dpi.png`
+- `Sparkling_Residential_Final_Quarter_Sheet.pdf`
+- `Sparkling_Residential_Final_4up.pdf`
+
+The approved design includes the original bottom promotional ribbon. The ribbon-free alternative was created only for consideration and was not approved for production; it is intentionally not archived, recovered or recreated. Verify `SHA256SUMS.json` before copying or printing.

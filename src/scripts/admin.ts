@@ -2477,6 +2477,7 @@ function propertyFields(property: Record<string, unknown> = {}, options: { first
       </div>
       <p class="admin-address-status" data-admin-address-status role="status" aria-live="polite"></p>
     </div>
+    <label>Service tax county <input name="county" value="${esc(property.county ?? '')}" maxlength="80" placeholder="Escambia / Santa Rosa" /><span class="admin-muted">Verified service-location county. Leave blank for an unambiguous ZIP.</span></label>
     <label>Property type <select name="propertyType">${optionMarkup(PROPERTY_TYPE_OPTIONS, propertyType, 'Not specified')}</select></label>
     ${numberInput('squareFeet', 'Square footage', RESIDENTIAL_INPUT_LIMITS.squareFeet, property.square_feet)}
     ${numberInput('bedrooms', 'Bedrooms', RESIDENTIAL_INPUT_LIMITS.bedrooms, property.bedrooms)}
@@ -9813,6 +9814,7 @@ document.addEventListener('submit', (event) => {
   const checked = (key: string) => data.get(key) === 'yes';
   const propertyPayload = {
     label: value('label'), line1: value('line1'), line2: value('line2'), city: value('city'),
+    county: value('county'),
     state: value('state'), postalCode: value('postalCode'), latitude: value('latitude'),
     longitude: value('longitude'), precision: value('precision'), propertyType: value('propertyType'),
     squareFeet: value('squareFeet'), bedrooms: value('bedrooms'), fullBaths: value('fullBaths'),

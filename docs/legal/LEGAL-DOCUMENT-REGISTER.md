@@ -11,6 +11,16 @@
 > 2026-11-19 register remains as historical documentation; where it conflicts
 > with the corrected package, the corrected package and its version/hash
 > manifest control.
+>
+> **Commercial Savings and tax drafts (2026-12-02/03):** versioned revisions of
+> the Core Cleaning Service Terms, Commercial Cleaning Service Agreement and
+> Church and Facility Cleaning Agreement reflecting the approved Commercial
+> Savings policy, first-invoice timing, subsequent Net 15 on approval and
+> commercial sales-tax handling are in `docs/legal/templates-v3.1/`. They are
+> drafts only, are not imported into the production document library, and require
+> owner and qualified Florida counsel approval before activation. The owner
+> review collection, redlines and revision register are generated into the V3.1
+> commercial packet at `06_LEGAL_DOCUMENTS_FOR_OWNER_REVIEW/`.
 
 **Register version:** 2026-11-19.v1  
 **Owner approval:** None recorded for the documents below  

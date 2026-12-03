@@ -1,4 +1,4 @@
-// Shared property-profile input normalization.
+﻿// Shared property-profile input normalization.
 //
 // Property facts use the same option vocabularies and numeric limits as the
 // public estimator (src/config/estimators/input-definitions.ts). The profile is
@@ -9,6 +9,7 @@ import {
   RESIDENTIAL_INPUT_LIMITS,
 } from '../../config/estimators/input-definitions.ts';
 import { AdminAuthError } from './operations.ts';
+import { floridaCountyTaxRates, zipTaxJurisdictions } from '../../config/tax.ts';
 
 const PROPERTY_TYPES = new Set<string>(PROPERTY_TYPE_OPTIONS.map((option) => option.value));
 const PET_VALUES = new Set<string>(PET_OPTIONS.map((option) => option.value));
@@ -20,6 +21,8 @@ export interface NormalizedProperty {
   city: string;
   state: string;
   postalCode: string;
+  county: string;
+  countySource: string;
   latitude: number | null;
   longitude: number | null;
   precision: 'exact' | 'street' | 'approximate' | 'zip';
@@ -111,6 +114,8 @@ export function normalizePropertyInput(
     city: text(input.city, 80),
     state,
     postalCode,
+    county: propertyCounty(text(input.county, 80), postalCode),
+    countySource: text(input.county, 80) ? 'owner' : scopedCountySource(postalCode),
     latitude: hasCoordinates ? rawLatitude : null,
     longitude: hasCoordinates ? rawLongitude : null,
     precision,
@@ -149,6 +154,26 @@ export function normalizePropertyInput(
   };
 }
 
+function scopedCountySource(postalCode: string): string {
+  const zip = postalCode.match(/^(\d{5})/)?.[1] ?? '';
+  const info = zip ? zipTaxJurisdictions[zip] : null;
+  return info?.county ? 'zip_reference' : '';
+}
+
+function propertyCounty(explicit: string, postalCode: string): string {
+  if (explicit) {
+    const wanted = explicit.replace(/\s+County$/i, '').trim().toLowerCase();
+    for (const rate of Object.values(floridaCountyTaxRates)) {
+      if (rate.county.toLowerCase() === wanted) return rate.county;
+    }
+    const zip = postalCode.match(/^(\d{5})/)?.[1] ?? '';
+    const info = zip ? zipTaxJurisdictions[zip] : null;
+    return info?.county ?? explicit.replace(/\s+County$/i, '').trim();
+  }
+  const zip = postalCode.match(/^(\d{5})/)?.[1] ?? '';
+  const info = zip ? zipTaxJurisdictions[zip] : null;
+  return info?.county ?? '';
+}
 function present(value: unknown): boolean {
   return value !== undefined && value !== null && value !== '';
 }

@@ -1,0 +1,26 @@
+{
+  "status": "owner-approved final residential quarter-sheet assets",
+  "source_directory": "C:\\Users\\thoma\\Downloads",
+  "preserved_without_visual_modification": true,
+  "files": [
+    {
+      "file": "Sparkling_Residential_Final_600dpi.png",
+      "bytes": 6309893,
+      "sha256": "fb9a2f9c56c436bf290643dce1b13543011ec7b6527bb8f2a5b041b83a7e00cb",
+      "source_mtime": "2026-12-02T14:59:38"
+    },
+    {
+      "file": "Sparkling_Residential_Final_Quarter_Sheet.pdf",
+      "bytes": 11064099,
+      "sha256": "7759f0beed97005572399e85f75b03a346a1ca72f8a08ab47785ddd71d27bbd7",
+      "source_mtime": "2026-12-02T15:00:01"
+    },
+    {
+      "file": "Sparkling_Residential_Final_4up.pdf",
+      "bytes": 11064117,
+      "sha256": "2d59d1fe8870a659049e8d9476af5aa2a0352fe7859e3bb75824212ea21d8051",
+      "source_mtime": "2026-12-02T15:00:21"
+    }
+  ],
+  "note": "These are the approved ribbon-bearing residential quarter-sheet assets. The ribbon-free alternative was not searched for, recovered, recreated or archived."
+}
