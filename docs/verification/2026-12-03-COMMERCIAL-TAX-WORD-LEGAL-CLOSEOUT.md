@@ -105,6 +105,15 @@ The approved design includes the original bottom promotional ribbon. The ribbon-
 
 No live charge, customer email, signature request, booking or historical invoice was created or modified by this verification.
 
+## Remote CI and staging
+
+- Development branch: `release/2026-12-03-commercial-tax-word-legal`
+- Source commit: `eac87f074122403de4c377417aae7bdc0452578d`
+- Pull request: https://github.com/Sparkling-Standard-Cleaning-Co/Sparkling-Standard-Cleaning/pull/7 (draft; not merged)
+- Remote CI: GitHub Actions `validate` workflow run **47219595490** — record the final result from the PR check before release.
+- Cloudflare Pages created a branch preview record: deployment **ca12f08d-8482-4baf-94bb-7fe2e6b1cd92**, branch `release/2026-12-03-commercial-tax-word-legal`, source `eac87f0`, URL `https://ca12f08d.sparkling-standard-cleaning.pages.dev`.
+- **Staging blocker:** that preview record was Idle and returned HTTP 404 on 2026-12-03. No isolated staging D1 database, preview bindings or preview secrets exist in this repository. A local `wrangler pages deploy dist` would omit the Pages Functions, and a preview using production bindings could touch production data. No remote staging verification is therefore claimed. Local unit, browser, build and validation results are local verification, not remote staging.
+
 ## Safe release procedure (owner approval required)
 
 1. Export and verify production D1 and R2 commercial assets.
