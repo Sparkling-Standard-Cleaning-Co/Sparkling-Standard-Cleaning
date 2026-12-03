@@ -65,6 +65,7 @@ Passing tests is a requirement, not proof of quality. UI changes need visual bro
 
 ## Project identity and current verified status
 
+- **Development closeout (2026-12-03 commercial tax, Word masters and legal review):** uncommitted commercial finalization work was preserved and extended. Commercial tax now uses effective-dated Escambia 7.5% and Santa Rosa 7.0% rates, verified service-address jurisdiction, per-line taxability, mixed taxable/non-taxable calculation, private DR-14 records, documented owner overrides and proposal/contract/invoice tax snapshots. First invoice is due immediately; subsequent Net 15 requires written approval; Net 30 is not approved. Nine genuine editable Microsoft Word masters and PDF proofs were generated and opened in Microsoft Word. The legal review folder contains current references, proposed drafts, redlines and a revision register for the Core Terms, Commercial Agreement and Church Agreement. The approved residential quarter sheet was preserved byte-for-byte with SHA-256 evidence and without the ribbon-free alternative. **Not deployed to production; no production migration, legal activation or V3.1 publication.** Evidence: `docs/verification/2026-12-03-COMMERCIAL-TAX-WORD-LEGAL-CLOSEOUT.md`.
 - **2026-10-21 owner decision implementation:** 46 decisions applied; public brand **Sparkling Standard**, legal entity **Sparkling Standard LLC**, slogan **Standards That Sparkle.** See `docs/verification/VERIFICATION.md` and the Business HQ workbook.
 - Marketing, estimate and lead-capture website for **Sparkling Standard** (legal entity:
   **Sparkling Standard LLC**), an owner-operated residential and commercial cleaning company based
@@ -101,7 +102,7 @@ Passing tests is a requirement, not proof of quality. UI changes need visual bro
   an expired, revoked, unavailable or deactivated-owner session cannot fall through to a real
   booking/payment/signing path. One-time token exchange is atomic; exit leaves a short-lived hint
   that blocks in-flight tabs; session creation/exchange/expiry/revocation are audited. Performance
-  methodology now generates monthly jobs × 12 × years (600, 1,800, 3,600, 21,600 and 90,000
+  methodology now generates monthly jobs ï¿½ 12 ï¿½ years (600, 1,800, 3,600, 21,600 and 90,000
   appointments) with multi-customer/property/crew/lead/request/invoice/payment/document/
   communication/timekeeping relationships. Actual month/day endpoint concurrency passed 50/50 and
   100/100 with D1, holds, crews, rate limits, slow providers and interruption assertions. A missing
@@ -1007,6 +1008,8 @@ Never publish unapproved promotional promises or activate binding pricing withou
 | Encrypted off-site backup and restore | `scripts/backup/`, `.github/workflows/backup.yml` | `docs/operations/OFFSITE-BACKUPS.md` |
 | Customer CRM and complete property profiles | src/lib/admin/crm.ts, src/lib/admin/property-profile.ts, functions/api/admin/customers.ts, src/scripts/admin.ts, migration 0028 | docs/verification/VERIFICATION.md |
 | Customer contact authority and booking restrictions | src/lib/customers/identity.ts, src/lib/documents/service.ts, src/lib/restrictions/service.ts, functions/api/admin/restrictions.ts, migration 0072 | docs/verification/2026-12-01-CUSTOMER-CONTACT-INTEGRITY.md |
+| Commercial savings, agreement terms and invoice discount ledger | src/lib/commercial/pricing.ts, src/lib/commercial/service.ts, migration 0078 | docs/verification/2026-12-02-COMMERCIAL-FINALIZATION.md |
+| Commercial asset families, replacement, preview and vendor credential delivery | src/lib/commercial/assets.ts, src/lib/commercial/delivery.ts, src/lib/commercial/vendor-delivery.ts, functions/api/admin/commercial-assets.ts, migration 0078 | docs/verification/2026-12-02-COMMERCIAL-FINALIZATION.md |
 | Owner demonstration mode | src/lib/demo/session.ts, functions/api/admin/demo.ts, functions/api/demo/session.ts, src/pages/demo/, src/components/DemoBanner.astro, migration 0073 | docs/operations/PERFORMANCE-COMPLETION-MATRIX.md |
 | Manual-approval review queue and primary-contact claims | src/lib/restrictions/service.ts, src/lib/customers/identity.ts, functions/api/admin/restrictions.ts, migration 0073 | docs/audit/2026-12-01-SYNTHETIC-RECONCILIATION-PREVIEW.md |
 | Unified customer file and job lifecycle | `customers`, `properties`, `appointments`, `invoices`, `signing_requests`, `payments`, `communications`, `job_media` | `docs/operations/CUSTOMER-FILE-JOB-LIFECYCLE.md` |

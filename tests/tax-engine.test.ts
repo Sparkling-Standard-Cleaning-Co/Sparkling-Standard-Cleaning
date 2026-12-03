@@ -143,17 +143,28 @@ test('a missing state fails closed', () => {
   assert.equal(noStateNoZip.reviewReason, 'state_unknown');
 });
 
-test('rates outside the verified calendar year fail closed', () => {
-  const tax = calculateServiceTax({
+test('effective-dated rates continue after the November 2026 referendums and fail closed later', () => {
+  const continuing = calculateServiceTax({
     serviceType: 'commercial',
     state: 'FL',
     zip: '32502',
     taxableBase: 100,
     at: new Date('2027-01-01T12:00:00Z'),
   });
-  assert.equal(tax.treatment, 'review_required');
-  assert.equal(tax.reviewReason, 'rate_expired');
-  assert.equal(tax.canCharge, false);
+  assert.equal(continuing.treatment, 'taxable');
+  assert.equal(continuing.ratePercent, 7.5);
+  assert.equal(continuing.canCharge, true);
+
+  const expired = calculateServiceTax({
+    serviceType: 'commercial',
+    state: 'FL',
+    zip: '32502',
+    taxableBase: 100,
+    at: new Date('2039-01-01T12:00:00Z'),
+  });
+  assert.equal(expired.treatment, 'review_required');
+  assert.equal(expired.reviewReason, 'rate_expired');
+  assert.equal(expired.canCharge, false);
 });
 
 test('unknown service categories and invalid bases fail safely', () => {

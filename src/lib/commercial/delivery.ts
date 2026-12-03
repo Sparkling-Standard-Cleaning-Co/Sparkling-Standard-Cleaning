@@ -4,8 +4,10 @@ import { EMAIL_ROUTING } from '../../config/email-routing.ts';
 import {
   getCommercialAsset,
   isPrivateAssetKind,
+  packetAssetSnapshot,
   readCommercialAssetBytes,
   type CommercialAssetRecord,
+  type CommercialAssetSnapshot,
 } from './assets.ts';
 
 const RESEND_ENDPOINT = 'https://api.resend.com/emails';
@@ -42,7 +44,17 @@ export interface CommercialPacketPreview {
   subject: string;
   html: string;
   text: string;
-  attachments: Array<{ id: string; title: string; filename: string; sizeBytes: number; private: boolean }>;
+  attachments: Array<{
+    id: string;
+    title: string;
+    filename: string;
+    sizeBytes: number;
+    private: boolean;
+    versionLabel: string;
+    sha256: string;
+    familyKey: string;
+  }>;
+  snapshot: CommercialAssetSnapshot[];
   totalBytes: number;
 }
 
@@ -77,6 +89,9 @@ export async function previewCommercialPacket(
     filename: String(asset.filename),
     sizeBytes: Number(asset.size_bytes) || 0,
     private: isPrivateAssetKind(String(asset.kind)),
+    versionLabel: String(asset.version_label ?? ''),
+    sha256: String(asset.sha256 ?? ''),
+    familyKey: String(asset.family_key ?? ''),
   }));
   const totalBytes = attachments.reduce((sum, item) => sum + item.sizeBytes, 0);
   if (totalBytes > MAX_ATTACHMENT_BYTES) {
@@ -124,7 +139,26 @@ export async function previewCommercialPacket(
     'Sparkling Standard Cleaning Co. ? Sparkling Standard LLC',
     '(850) 426-8479 ? customer-service@sparkling-standard.com ? sparkling-standard.com',
   ].join('\n');
-  return { subject, html, text, attachments, totalBytes };
+  return { subject, html, text, attachments, snapshot: packetAssetSnapshot(assets), totalBytes };
+}
+
+async function digestJson(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function changedSincePreparation(
+  expected: CommercialAssetSnapshot[],
+  current: CommercialAssetSnapshot[],
+): string[] {
+  const changed: string[] = [];
+  for (const item of expected) {
+    const now = current.find((candidate) => candidate.id === item.id);
+    if (!now || now.sha256 !== item.sha256 || now.versionLabel !== item.versionLabel) {
+      changed.push(item.id);
+    }
+  }
+  return changed;
 }
 
 export async function sendCommercialPacket(
@@ -141,6 +175,7 @@ export async function sendCommercialPacket(
     introduction?: string;
     includePrivate?: boolean;
     subject?: string;
+    expectedSnapshot?: CommercialAssetSnapshot[];
   },
 ): Promise<{ deliveryId: string; status: 'sent' | 'failed' | 'not_configured'; providerStatus?: number }> {
   if (actor.role !== 'owner') throw new AdminAuthError(403, 'owner_required');
@@ -149,6 +184,14 @@ export async function sendCommercialPacket(
     throw new AdminAuthError(400, 'recipient_email_invalid');
   }
   const preview = await previewCommercialPacket(db, input);
+  if (Array.isArray(input.expectedSnapshot) && input.expectedSnapshot.length > 0) {
+    const changed = changedSincePreparation(input.expectedSnapshot, preview.snapshot);
+    if (changed.length > 0) {
+      throw new AdminAuthError(409, `packet_assets_changed:${changed.length}`);
+    }
+  }
+  const snapshotJson = JSON.stringify(preview.snapshot);
+  const packetSha = await digestJson(snapshotJson);
   const subject = String(input.subject ?? '').trim().slice(0, 200) || preview.subject;
   const deliveryId = `delivery_${crypto.randomUUID()}`;
   const assets: CommercialAssetRecord[] = [];
@@ -162,8 +205,8 @@ export async function sendCommercialPacket(
       .prepare(
         `INSERT INTO commercial_packet_deliveries
          (id, customer_id, proposal_id, packet_kind, asset_ids_json, recipient_email, subject,
-          introduction, status, error_code, created_by_admin_user_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'not_configured', 'email_not_configured', ?)`,
+          introduction, status, error_code, asset_snapshot_json, packet_sha256, created_by_admin_user_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'not_configured', 'email_not_configured', ?, ?, ?)`,
       )
       .bind(
         deliveryId,
@@ -174,6 +217,8 @@ export async function sendCommercialPacket(
         recipient,
         subject,
         String(input.introduction ?? '').slice(0, 4000),
+        snapshotJson,
+        packetSha,
         actor.id,
       )
       .run();
@@ -214,8 +259,9 @@ export async function sendCommercialPacket(
       .prepare(
         `INSERT INTO commercial_packet_deliveries
          (id, customer_id, proposal_id, packet_kind, asset_ids_json, recipient_email, subject,
-          introduction, status, provider_status, provider_id, error_code, created_by_admin_user_id, sent_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          introduction, status, provider_status, provider_id, error_code, asset_snapshot_json,
+          packet_sha256, created_by_admin_user_id, sent_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         deliveryId,
@@ -230,6 +276,8 @@ export async function sendCommercialPacket(
         providerStatus,
         providerId,
         response.ok ? '' : 'provider_rejected',
+        snapshotJson,
+        packetSha,
         actor.id,
         response.ok ? new Date().toISOString() : null,
       )
@@ -247,8 +295,8 @@ export async function sendCommercialPacket(
       .prepare(
         `INSERT INTO commercial_packet_deliveries
          (id, customer_id, proposal_id, packet_kind, asset_ids_json, recipient_email, subject,
-          introduction, status, error_code, created_by_admin_user_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', 'network_failure', ?)`,
+          introduction, status, error_code, asset_snapshot_json, packet_sha256, created_by_admin_user_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'failed', 'network_failure', ?, ?, ?)`,
       )
       .bind(
         deliveryId,
@@ -259,6 +307,8 @@ export async function sendCommercialPacket(
         recipient,
         subject,
         String(input.introduction ?? '').slice(0, 4000),
+        snapshotJson,
+        packetSha,
         actor.id,
       )
       .run();
@@ -284,7 +334,8 @@ export async function listCommercialDeliveries(
   const result = await db
     .prepare(
       `SELECT id, customer_id, proposal_id, packet_kind, asset_ids_json, recipient_email,
-              subject, status, provider_status, provider_id, error_code, sent_at, created_at
+              subject, status, provider_status, provider_id, error_code, asset_snapshot_json,
+              packet_sha256, sent_at, created_at
        FROM commercial_packet_deliveries WHERE ${clauses.join(' AND ')}
        ORDER BY created_at DESC LIMIT 100`,
     )

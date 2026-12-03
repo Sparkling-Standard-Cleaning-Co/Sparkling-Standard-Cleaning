@@ -11,17 +11,27 @@ import {
   generateContractInvoice,
   getCommercialProposal,
   listCommercialContracts,
+  listCommercialPriceMatches,
   listCommercialProposals,
   listPropertyContacts,
   listWalkthroughs,
   calculateProposalTotals,
   publishCommercialProposal,
   renderProposalHtml,
+  saveCommercialPriceMatch,
   sendCommercialProposal,
   syncProposalSigningStatus,
   updateCommercialProposal,
   approveCommercialInvoiceArrangement,
+  listCommercialTaxExemptions,
+  saveCommercialTaxExemption,
+  revokeCommercialTaxExemption,
 } from '../../../src/lib/commercial/service.ts';
+import {
+  COMMERCIAL_TAX_REGISTRATION,
+  resolveCommercialTaxDecision,
+  type CommercialTaxExemptionRecord,
+} from '../../../src/lib/commercial/tax.ts';
 import { serviceCodeFor, type CommercialServiceType } from '../../../src/config/commercial-terms.ts';
 import { previewPacket } from '../../../src/lib/documents/service.ts';
 import {
@@ -58,6 +68,38 @@ function json(body: unknown, status = 200): Response {
 
 function text(value: unknown, max: number): string {
   return typeof value === 'string' ? value.trim().slice(0, max) : '';
+}
+
+function proposalDisplayTotals(proposal: Record<string, unknown>) {
+  return calculateProposalTotals({
+    scope: (proposal.scope ?? {}) as never,
+    taxRateBps: Number(proposal.tax_rate_bps) || 0,
+    discountCents: Number(proposal.discount_cents) || 0,
+    serviceType: String(proposal.service_type ?? 'commercial'),
+    agreementTerm: String(proposal.agreement_term ?? 'month_to_month') as never,
+    agreementStartDate: String(proposal.agreement_start_date ?? ''),
+    agreementEndDate: String(proposal.agreement_end_date ?? ''),
+    discountRules: Array.isArray(proposal.discountRules)
+      ? (proposal.discountRules as never)
+      : [],
+    tax: {
+      taxRateBps: Number(proposal.tax_rate_bps) || 0,
+      taxTreatment: String(proposal.tax_treatment ?? ''),
+      taxJurisdictionLabel: String(proposal.tax_jurisdiction_label ?? ''),
+      taxExemptionBasis: String(proposal.tax_exemption_basis ?? ''),
+      taxNote: String(
+        (proposal.taxSnapshot as Record<string, unknown> | undefined)?.note ??
+          (() => {
+            try {
+              return (JSON.parse(String(proposal.tax_snapshot_json ?? '{}')) as Record<string, unknown>).note;
+            } catch {
+              return '';
+            }
+          })() ??
+          '',
+      ),
+    },
+  });
 }
 
 function scheduleInput(body: Record<string, unknown>): CommercialScheduleInput {
@@ -102,7 +144,7 @@ async function branchProperties(
   const result = await db
     .prepare(
       `SELECT p.id, p.customer_id, p.label, p.line1, p.line2, p.city, p.state, p.postal_code,
-              p.access_notes, p.parking_notes, p.usage_type
+              p.county, p.county_source, p.access_notes, p.parking_notes, p.usage_type
        FROM properties p ${where}
        ORDER BY p.city, p.line1 LIMIT 500`,
     )
@@ -119,7 +161,7 @@ async function branchFacilities(
   const result = await db
     .prepare(
       `SELECT p.id, p.customer_id, p.label, p.line1, p.line2, p.city, p.state, p.postal_code,
-              p.access_notes, p.parking_notes, p.usage_type, p.created_at,
+              p.county, p.county_source, p.access_notes, p.parking_notes, p.usage_type, p.created_at,
               c.first_name, c.last_name, COALESCE(c.company_name,'') AS company_name,
               (SELECT COUNT(*) FROM commercial_proposals cp WHERE cp.property_id = p.id) AS proposal_count,
               (SELECT COUNT(*) FROM commercial_contracts cc WHERE cc.property_id = p.id) AS contract_count,
@@ -159,6 +201,12 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     const url = new URL(context.request.url);
     const view = text(url.searchParams.get('view'), 30) || 'all';
     const scopeBranch = actor.role === 'owner' ? null : actor.branchId;
+    if (view === 'tax_exemptions') {
+      const customerId = text(url.searchParams.get('customerId'), 100);
+      if (!customerId) return json({ ok: false, error: 'customer_required' }, 400);
+      const exemptions = await listCommercialTaxExemptions(db, actor, customerId);
+      return json({ ok: true, exemptions });
+    }
     if (view === 'sales_assets') {
       const visibility = url.searchParams.get('visibility');
       const assets = await listCommercialAssets(db, {
@@ -179,11 +227,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       const id = text(url.searchParams.get('id'), 100);
       const proposal = await getCommercialProposal(db, actor, id);
       const scope = (proposal.scope ?? {}) as never;
-      const totals = calculateProposalTotals({
-        scope,
-        taxRateBps: Number(proposal.tax_rate_bps) || 0,
-        discountCents: Number(proposal.discount_cents) || 0,
-      });
+      const totals = proposalDisplayTotals(proposal);
       const html = renderProposalHtml({
         proposalNumber: String(proposal.proposal_number),
         title: String(proposal.title),
@@ -240,6 +284,12 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         : null;
       return json({ ok: true, proposal, revisions: revisions.results ?? [], signing });
     }
+    if (view === 'price_matches') {
+      const proposalId = text(url.searchParams.get('proposalId'), 100);
+      if (!proposalId) return json({ ok: false, error: 'proposal_required' }, 400);
+      const matches = await listCommercialPriceMatches(db, actor, proposalId);
+      return json({ ok: true, matches });
+    }
     if (view === 'contract_schedule') {
       const contractId = text(url.searchParams.get('contractId'), 100);
       if (!contractId) return json({ ok: false, error: 'contract_required' }, 400);
@@ -271,7 +321,15 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       branchProperties(db, scopeBranch),
       branchFacilities(db, scopeBranch),
     ]);
-    return json({ ok: true, proposals, contracts, customers, properties, facilities });
+    return json({
+      ok: true,
+      proposals,
+      contracts,
+      customers,
+      properties,
+      facilities,
+      taxRegistration: COMMERCIAL_TAX_REGISTRATION,
+    });
   } catch (error) {
     return json(
       { ok: false, error: error instanceof AdminAuthError ? error.code : 'commercial_load_failed' },
@@ -289,6 +347,66 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     const needsFinance = action === 'generate_invoice';
     const actor = await requireActor(db, context.request, needsFinance ? 'finance.write' : 'booking.write');
     requireCsrf(context.request, actor);
+    if (action === 'preview_tax') {
+      const customerId = text(body.customerId, 100);
+      const propertyId = text(body.propertyId, 100);
+      if (!customerId) return json({ ok: false, error: 'customer_required' }, 400);
+      let property: Record<string, unknown> | null = null;
+      if (propertyId) {
+        property = await db
+          .prepare(
+            `SELECT state, city, postal_code, county, county_source, usage_type
+             FROM properties WHERE id = ? AND customer_id = ? LIMIT 1`,
+          )
+          .bind(propertyId, customerId)
+          .first<Record<string, unknown>>();
+      }
+      let exemption: CommercialTaxExemptionRecord | null = null;
+      try {
+        const row = await db
+          .prepare(
+            `SELECT * FROM commercial_tax_exemptions
+             WHERE customer_id = ? ORDER BY created_at DESC LIMIT 1`,
+          )
+          .bind(customerId)
+          .first<Record<string, unknown>>();
+        if (row) {
+          exemption = {
+            id: String(row.id),
+            certificateNumber: String(row.certificate_number ?? ''),
+            status: String(row.status ?? 'missing') as CommercialTaxExemptionRecord['status'],
+            effectiveDate: String(row.effective_date ?? ''),
+            expirationDate: String(row.expiration_date ?? ''),
+            documentReference: String(row.document_reference ?? ''),
+            verifiedAt: String(row.verified_at ?? ''),
+          };
+        }
+      } catch {
+        exemption = null;
+      }
+      const decision = resolveCommercialTaxDecision({
+        serviceType: text(body.serviceType, 40) || 'commercial',
+        scope: (body.scope ?? {}) as never,
+        address: {
+          state: String(property?.state ?? ''),
+          county: String(property?.county ?? ''),
+          zip: String(property?.postal_code ?? ''),
+          city: String(property?.city ?? ''),
+          countyVerified: String(property?.county_source ?? '').trim().length > 0,
+        },
+        exemption,
+        facilityUse: String(property?.usage_type ?? ''),
+      });
+      return json({ ok: true, tax: decision, exemption });
+    }
+    if (action === 'save_tax_exemption') {
+      const saved = await saveCommercialTaxExemption(db, actor, body);
+      return json({ ok: true, ...saved });
+    }
+    if (action === 'revoke_tax_exemption') {
+      await revokeCommercialTaxExemption(db, actor, text(body.id, 100));
+      return json({ ok: true });
+    }
     if (action === 'preview_packet') {
       const preview = await previewCommercialPacket(db, {
         packetKind: text(body.packetKind, 80) || 'marketing',
@@ -313,6 +431,9 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         introduction: text(body.introduction, 4000),
         includePrivate: body.includePrivate === true,
         subject: text(body.subject, 200),
+        ...(Array.isArray(body.expectedSnapshot)
+          ? { expectedSnapshot: body.expectedSnapshot as never }
+          : {}),
       });
       return json({ ok: result.status === 'sent', ...result }, result.status === 'sent' ? 200 : result.status === 'not_configured' ? 503 : 502);
     }
@@ -321,11 +442,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       const proposal = await getCommercialProposal(db, actor, id);
       const serviceType = (String(proposal.service_type ?? 'commercial') as CommercialServiceType);
       const scope = (proposal.scope ?? {}) as never;
-      const totals = calculateProposalTotals({
-        scope,
-        taxRateBps: Number(proposal.tax_rate_bps) || 0,
-        discountCents: Number(proposal.discount_cents) || 0,
-      });
+      const totals = proposalDisplayTotals(proposal);
       const propertyLine = [
         proposal.property_label,
         proposal.line1,
@@ -429,10 +546,22 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       await approveCommercialInvoiceArrangement(db, actor, text(body.id, 100));
       return json({ ok: true });
     }
+    if (action === 'save_price_match') {
+      const result = await saveCommercialPriceMatch(
+        db,
+        actor,
+        text(body.proposalId, 100),
+        body,
+      );
+      return json({ ok: true, ...result });
+    }
     if (action === 'create_contract') {
       const result = await createCommercialContract(db, actor, text(body.proposalId, 100), {
         ...(text(body.startDate, 10) ? { startDate: text(body.startDate, 10) } : {}),
         ...(text(body.notes, 1000) ? { notes: text(body.notes, 1000) } : {}),
+        ...(text(body.firstCleaningExceptionReason, 500)
+          ? { firstCleaningExceptionReason: text(body.firstCleaningExceptionReason, 500) }
+          : {}),
       });
       return json({ ok: true, ...result });
     }

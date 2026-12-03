@@ -2477,6 +2477,7 @@ function propertyFields(property: Record<string, unknown> = {}, options: { first
       </div>
       <p class="admin-address-status" data-admin-address-status role="status" aria-live="polite"></p>
     </div>
+    <label>Service tax county <input name="county" value="${esc(property.county ?? '')}" maxlength="80" placeholder="Escambia / Santa Rosa" /><span class="admin-muted">Verified service-location county. Leave blank for an unambiguous ZIP.</span></label>
     <label>Property type <select name="propertyType">${optionMarkup(PROPERTY_TYPE_OPTIONS, propertyType, 'Not specified')}</select></label>
     ${numberInput('squareFeet', 'Square footage', RESIDENTIAL_INPUT_LIMITS.squareFeet, property.square_feet)}
     ${numberInput('bedrooms', 'Bedrooms', RESIDENTIAL_INPUT_LIMITS.bedrooms, property.bedrooms)}
@@ -6353,11 +6354,13 @@ async function loadReports(): Promise<void> {
     ['Invoices', sum(report.invoices)],
   ].map(([label, value]) => `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`).join('')}</div>
   <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Revenue, by actual stage</h2>
-    <p class="admin-muted">Quoted work is not cash. Invoiced work is not collected. Each figure below is a separate accounting fact.</p>
+    <p class="admin-muted">Quoted work is not cash. Invoiced work is not collected. Sales tax is a collected liability, not service revenue or operating profit. Each figure below is a separate accounting fact.</p>
     <div class="admin-grid">${[
       ['Open quoted estimates', money(financial.quotedCents)],
-      ['Invoiced (non-void)', money(financial.invoicedCents)],
-      ['Collected payments', money(financial.collectedCents)],
+      ['Invoiced (including tax, non-void)', money(financial.invoicedCents)],
+      ['Sales tax collected (liability)', money(financial.salesTaxCents)],
+      ['Service revenue (invoiced less tax)', money(financial.serviceRevenueCents)],
+      ['Collected payments (cash)', money(financial.collectedCents)],
       ['Outstanding balances', money(financial.outstandingCents)],
       ['Discounts on invoices', money(financial.discountCents)],
       ['Refunded', money(financial.refundedCents)],
@@ -6365,7 +6368,7 @@ async function loadReports(): Promise<void> {
       ['Recurring monthly value', money(financial.recurringMonthlyCents)],
     ].map(([label, value]) => `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`).join('')}</div>
   </div>
-  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Monthly collected revenue</h2><div data-admin-report-monthly></div></div><div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Gift activity</h2><div class="admin-grid">${giftData.configured ? [['Issued', giftSummary.issuedCount ?? 0], ['Active', giftSummary.activeCount ?? 0], ['Outstanding', money(giftSummary.outstandingCents)], ['Redeemed', money(giftSummary.redeemedCents)]].map(([label, value]) => `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`).join('') : '<p class="admin-muted">Gift storage is not configured.</p>'}</div></div><div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Payment mix</h2><div data-admin-report-payments></div></div>`;
+  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Monthly collected cash (includes sales tax)</h2><div data-admin-report-monthly></div></div><div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Gift activity</h2><div class="admin-grid">${giftData.configured ? [['Issued', giftSummary.issuedCount ?? 0], ['Active', giftSummary.activeCount ?? 0], ['Outstanding', money(giftSummary.outstandingCents)], ['Redeemed', money(giftSummary.redeemedCents)]].map(([label, value]) => `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`).join('') : '<p class="admin-muted">Gift storage is not configured.</p>'}</div></div><div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Payment mix</h2><div data-admin-report-payments></div></div>`;
   const monthly = target.querySelector<HTMLElement>('[data-admin-report-monthly]');
   if (monthly) renderTable(monthly, ['Month', 'Payments', 'Collected'], ((report.monthly as Array<Record<string, unknown>>) ?? []).map((row) => [esc(row.month), esc(row.payment_count), esc(money(row.payment_cents))]), 'No payment history yet.');
   const payments = target.querySelector<HTMLElement>('[data-admin-report-payments]');
@@ -9813,6 +9816,7 @@ document.addEventListener('submit', (event) => {
   const checked = (key: string) => data.get(key) === 'yes';
   const propertyPayload = {
     label: value('label'), line1: value('line1'), line2: value('line2'), city: value('city'),
+    county: value('county'),
     state: value('state'), postalCode: value('postalCode'), latitude: value('latitude'),
     longitude: value('longitude'), precision: value('precision'), propertyType: value('propertyType'),
     squareFeet: value('squareFeet'), bedrooms: value('bedrooms'), fullBaths: value('fullBaths'),

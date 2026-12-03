@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Commercial accounts, custom proposals, agreements and contract billing.
  *
  * A commercial proposal is owner-authored structured scope. It is independent
@@ -23,6 +23,31 @@ import {
   duplicateBundle,
   sendSigningEmail,
 } from '../documents/service.ts';
+import {
+  COMMERCIAL_RULE_VERSION,
+  AGREEMENT_TERM_LABELS,
+  agreementEndDate as resolveAgreementEndDate,
+  calculateCommercialMargin,
+  calculateCommercialPricing,
+  normalizeCommercialDiscountRules,
+  normalizeInternalCost,
+  normalizePriceMatch,
+  normalizedAgreementTerm,
+  type AgreementTerm,
+  type CommercialDiscountApplication,
+  type CommercialDiscountRule,
+  type CommercialInternalCost,
+  type CommercialMarginResult,
+  type CommercialPriceMatchRecord,
+  type CommercialPricingResult,
+} from './pricing.ts';
+import {
+  normalizedCommercialTaxClass,
+  resolveCommercialTaxDecision,
+  type CommercialTaxDecision,
+  type CommercialTaxExemptionRecord,
+  type CommercialZeroTaxOverride,
+} from './tax.ts';
 
 export type ProposalStatus =
   | 'draft'
@@ -40,6 +65,8 @@ export interface ProposalTask {
   name: string;
   frequency: string;
   monthlyCents: number;
+  visitsPerMonth?: number;
+  taxClass?: string;
 }
 
 export interface ProposalArea {
@@ -58,8 +85,8 @@ export interface ProposalLocation {
 
 export interface ProposalScope {
   locations: ProposalLocation[];
-  oneTimeCharges: Array<{ label: string; amountCents: number }>;
-  addOns: Array<{ label: string; amountCents: number; recurring: boolean }>;
+  oneTimeCharges: Array<{ label: string; amountCents: number; category?: string; taxClass?: string }>;
+  addOns: Array<{ label: string; amountCents: number; recurring: boolean; taxClass?: string }>;
   supplies: string;
   equipment: string;
   crewRequirements: string;
@@ -93,7 +120,24 @@ export interface ProposalInput {
   facilityContactEmail: string;
   facilityContactPhone: string;
   accessCustody: boolean;
+  agreementTerm: AgreementTerm;
+  agreementStartDate: string;
+  agreementEndDate: string;
+  discountRules: CommercialDiscountRule[];
+  priceMatch: CommercialPriceMatchRecord | null;
+  internalCost: CommercialInternalCost;
   scope: ProposalScope;
+  taxTreatment: string;
+  taxJurisdictionKey: string;
+  taxJurisdictionLabel: string;
+  taxState: string;
+  taxCounty: string;
+  taxBaseCents: number;
+  taxNontaxableBaseCents: number;
+  taxExemptionId: string | null;
+  taxExemptionBasis: string;
+  taxOverride: CommercialZeroTaxOverride | null;
+  taxSnapshot: Record<string, unknown>;
 }
 
 export interface ProposalTotals {
@@ -102,6 +146,26 @@ export interface ProposalTotals {
   taxCents: number;
   discountCents: number;
   firstInvoiceTotalCents: number;
+  firstCleaningBaseCents: number;
+  firstInvoiceDiscountCents: number;
+  recurringDiscountCents: number;
+  ongoingInvoiceTotalCents: number;
+  taxableBaseCents?: number;
+  nontaxableBaseCents?: number;
+  ongoingTaxableBaseCents?: number;
+  taxRateBps?: number;
+  taxTreatment?: string;
+  taxJurisdictionLabel?: string;
+  taxExemptionBasis?: string;
+  taxNote?: string;
+  appliedDiscounts: CommercialDiscountApplication[];
+  appliedOfferLabels: string[];
+  ruleVersion: string;
+  agreementTerm: AgreementTerm;
+  agreementStartDate: string;
+  agreementEndDate: string;
+  legacyManualDiscount: boolean;
+  margin: CommercialMarginResult | null;
 }
 
 const FREQUENCIES = new Set<BillingFrequency>([
@@ -210,6 +274,10 @@ function normalizeScope(raw: unknown): ProposalScope {
                       name: text(task.name, 200),
                       frequency: text(task.frequency, 80),
                       monthlyCents: cents(task.monthlyCents),
+                      visitsPerMonth: Number.isFinite(Number(task.visitsPerMonth))
+                        ? Math.min(31, Math.max(1, Math.round(Number(task.visitsPerMonth))))
+                        : 1,
+                      taxClass: normalizedCommercialTaxClass(task.taxClass),
                     };
                   }).filter((task) => task.name)
                 : [];
@@ -232,7 +300,15 @@ function normalizeScope(raw: unknown): ProposalScope {
   const charges = Array.isArray(input.oneTimeCharges)
     ? input.oneTimeCharges.slice(0, 40).map((entry) => {
         const charge = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
-        return { label: text(charge.label, 200), amountCents: cents(charge.amountCents) };
+        const category = text(charge.category, 20).toLowerCase();
+        return {
+          label: text(charge.label, 200),
+          amountCents: cents(charge.amountCents),
+          category: ['cleaning', 'addon', 'fee', 'travel', 'other'].includes(category)
+            ? category
+            : 'other',
+          taxClass: normalizedCommercialTaxClass(charge.taxClass),
+        };
       }).filter((charge) => charge.label && charge.amountCents > 0)
     : [];
   const addOns = Array.isArray(input.addOns)
@@ -242,6 +318,7 @@ function normalizeScope(raw: unknown): ProposalScope {
           label: text(addOn.label, 200),
           amountCents: cents(addOn.amountCents),
           recurring: addOn.recurring === true,
+          taxClass: normalizedCommercialTaxClass(addOn.taxClass),
         };
       }).filter((addOn) => addOn.label && addOn.amountCents > 0)
     : [];
@@ -259,42 +336,204 @@ function normalizeScope(raw: unknown): ProposalScope {
   };
 }
 
+function pricingToTotals(
+  pricing: CommercialPricingResult,
+  margin: CommercialMarginResult | null = null,
+  tax: Partial<ProposalTotals> = {},
+): ProposalTotals {
+  return {
+    recurringTotalCents: pricing.recurringTotalCents,
+    oneTimeTotalCents: pricing.oneTimeTotalCents,
+    taxCents: pricing.taxCents,
+    discountCents: pricing.discountCents,
+    firstInvoiceTotalCents: pricing.firstInvoiceTotalCents,
+    firstCleaningBaseCents: pricing.firstCleaningBaseCents,
+    firstInvoiceDiscountCents: pricing.firstInvoiceDiscountCents,
+    recurringDiscountCents: pricing.recurringDiscountCents,
+    ongoingInvoiceTotalCents: pricing.ongoingInvoiceTotalCents,
+    taxableBaseCents: pricing.firstInvoiceTaxableBaseCents,
+    nontaxableBaseCents: pricing.nontaxableSubtotalCents,
+    ongoingTaxableBaseCents: pricing.ongoingTaxableBaseCents,
+    ...tax,
+    appliedDiscounts: pricing.appliedDiscounts,
+    appliedOfferLabels: pricing.appliedOfferLabels,
+    ruleVersion: pricing.ruleVersion,
+    agreementTerm: pricing.agreementTerm,
+    agreementStartDate: pricing.agreementStartDate,
+    agreementEndDate: pricing.agreementEndDate,
+    legacyManualDiscount: pricing.legacyManualDiscount,
+    margin,
+  };
+}
+
+/**
+ * Compatibility surface for historical callers. When structured discount
+ * rules are supplied, they replace the legacy manual discount. Otherwise the
+ * original whole-proposal manual discount behavior is preserved.
+ */
 export function calculateProposalTotals(input: {
   scope: ProposalScope;
   taxRateBps: number;
   discountCents: number;
+  serviceType?: string;
+  agreementTerm?: AgreementTerm;
+  agreementStartDate?: string;
+  agreementEndDate?: string;
+  discountRules?: CommercialDiscountRule[];
+  firstInvoice?: boolean;
+  periodStart?: string;
+  internalCost?: CommercialInternalCost;
+  tax?: Partial<ProposalTotals>;
 }): ProposalTotals {
-  let recurring = 0;
-  for (const location of input.scope.locations) {
-    for (const area of location.areas) {
-      for (const task of area.tasks) recurring += task.monthlyCents;
-    }
-  }
-  for (const addOn of input.scope.addOns) {
-    if (addOn.recurring) recurring += addOn.amountCents;
-  }
-  let oneTime = 0;
-  for (const charge of input.scope.oneTimeCharges) oneTime += charge.amountCents;
-  for (const addOn of input.scope.addOns) {
-    if (!addOn.recurring) oneTime += addOn.amountCents;
-  }
-  const subtotal = recurring + oneTime;
-  const discount = Math.min(subtotal, Math.max(0, Math.round(input.discountCents)));
-  const taxable = Math.max(0, subtotal - discount);
-  const taxRate = Math.min(10000, Math.max(0, Math.round(input.taxRateBps)));
-  const tax = Math.round((taxable * taxRate) / 10000);
+  const result = calculateCommercialPricing({
+    scope: input.scope,
+    serviceType: input.serviceType ?? 'commercial',
+    taxRateBps: input.taxRateBps,
+    agreementTerm: input.agreementTerm ?? 'month_to_month',
+    agreementStartDate: input.agreementStartDate ?? '',
+    agreementEndDate: input.agreementEndDate ?? '',
+    discountRules: input.discountRules ?? [],
+    legacyDiscountCents: input.discountCents,
+    ...(input.firstInvoice !== undefined ? { firstInvoice: input.firstInvoice } : {}),
+    ...(input.periodStart ? { periodStart: input.periodStart } : {}),
+  });
+  const margin = input.internalCost
+    ? calculateCommercialMargin({ pricing: result, internalCost: input.internalCost })
+    : null;
+  return pricingToTotals(result, margin, input.tax);
+}
+
+interface ProposalTaxContext {
+  address: {
+    state: string;
+    county: string;
+    zip: string;
+    city: string;
+    countyVerified: boolean;
+    facilityUse: string;
+  };
+  exemption: CommercialTaxExemptionRecord | null;
+}
+
+const EMPTY_TAX_CONTEXT: ProposalTaxContext = {
+  address: {
+    state: '',
+    county: '',
+    zip: '',
+    city: '',
+    countyVerified: false,
+    facilityUse: '',
+  },
+  exemption: null,
+};
+
+function exemptionRecord(row: Record<string, unknown> | null): CommercialTaxExemptionRecord | null {
+  if (!row) return null;
+  const expirationDate = String(row.expiration_date ?? '');
+  const today = new Date().toISOString().slice(0, 10);
+  const storedStatus = String(row.status ?? 'missing');
+  const status =
+    storedStatus === 'verified' && expirationDate && expirationDate < today
+      ? 'expired'
+      : (storedStatus as CommercialTaxExemptionRecord['status']);
   return {
-    recurringTotalCents: recurring,
-    oneTimeTotalCents: oneTime,
-    discountCents: discount,
-    taxCents: tax,
-    firstInvoiceTotalCents: Math.max(0, taxable + tax),
+    id: String(row.id),
+    certificateNumber: String(row.certificate_number ?? ''),
+    status,
+    effectiveDate: String(row.effective_date ?? ''),
+    expirationDate,
+    documentReference: String(row.document_reference ?? ''),
+    verifiedAt: String(row.verified_at ?? ''),
   };
 }
 
-function normalizeInput(input: Record<string, unknown>): {
+async function proposalTaxContext(
+  db: D1Database,
+  input: Record<string, unknown>,
+  customerId: string,
+): Promise<ProposalTaxContext> {
+  const rawScope = input.scope && typeof input.scope === 'object'
+    ? (input.scope as Record<string, unknown>)
+    : {};
+  const rawLocations = Array.isArray(rawScope.locations) ? rawScope.locations : [];
+  const firstLocation =
+    rawLocations[0] && typeof rawLocations[0] === 'object'
+      ? (rawLocations[0] as Record<string, unknown>)
+      : {};
+  const propertyId = text(input.propertyId, 100) || text(firstLocation.propertyId, 100);
+  let address: ProposalTaxContext['address'] = {
+    state: '',
+    county: '',
+    zip: '',
+    city: '',
+    countyVerified: false,
+    facilityUse: '',
+  };
+  if (propertyId) {
+    const property = await db
+      .prepare(
+        `SELECT state, city, postal_code, county, county_source, usage_type
+         FROM properties WHERE id = ? AND customer_id = ? LIMIT 1`,
+      )
+      .bind(propertyId, customerId)
+      .first<Record<string, unknown>>();
+    if (property) {
+      address = {
+        state: String(property.state ?? ''),
+        county: String(property.county ?? ''),
+        zip: String(property.postal_code ?? ''),
+        city: String(property.city ?? ''),
+        countyVerified: String(property.county_source ?? '').trim().length > 0,
+        facilityUse: String(property.usage_type ?? ''),
+      };
+    }
+  }
+  let exemption: CommercialTaxExemptionRecord | null = null;
+  try {
+    const row = await db
+      .prepare(
+        `SELECT * FROM commercial_tax_exemptions
+         WHERE customer_id = ? ORDER BY created_at DESC LIMIT 1`,
+      )
+      .bind(customerId)
+      .first<Record<string, unknown>>();
+    exemption = exemptionRecord(row);
+  } catch {
+    exemption = null;
+  }
+  return { address, exemption };
+}
+
+function normalizeCommercialZeroTaxOverride(
+  raw: unknown,
+  actor: AdminActor,
+): CommercialZeroTaxOverride | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  if (record.zeroTax !== true) return null;
+  if (actor.role !== 'owner') throw new AdminAuthError(403, 'tax_override_owner_required');
+  const reason = text(record.reason, 2000);
+  const evidence = text(record.evidence, 2000);
+  if (reason.length < 10) throw new AdminAuthError(400, 'tax_override_reason_required');
+  if (evidence.length < 3) throw new AdminAuthError(400, 'tax_override_evidence_required');
+  return {
+    zeroTax: true,
+    reason,
+    evidence,
+    approvedByAdminUserId: actor.id,
+    approvedAt: new Date().toISOString(),
+  };
+}
+
+function normalizeInput(
+  input: Record<string, unknown>,
+  actor: AdminActor,
+  taxContext: ProposalTaxContext = EMPTY_TAX_CONTEXT,
+): {
   value: ProposalInput;
   totals: ProposalTotals;
+  pricing: CommercialPricingResult;
+  tax: CommercialTaxDecision;
 } {
   const customerId = text(input.customerId, 100);
   if (!customerId) throw new AdminAuthError(400, 'customer_required');
@@ -306,20 +545,80 @@ function normalizeInput(input: Record<string, unknown>): {
   if (!SERVICE_TYPES.has(serviceType)) throw new AdminAuthError(400, 'service_type_invalid');
   const paymentArrangement = (text(input.paymentArrangement, 20) || 'pay_now') as PaymentArrangement;
   if (!PAYMENT_ARRANGEMENTS.has(paymentArrangement)) throw new AdminAuthError(400, 'payment_arrangement_invalid');
-  const taxRateBps = Math.min(10000, Math.max(0, Math.round(Number(input.taxRateBps) || 0)));
   const discountCents = Math.min(1_000_000_00, Math.max(0, Math.round(Number(input.discountCents) || 0)));
   const expirationDate = text(input.expirationDate, 10);
   if (expirationDate && !/^\d{4}-\d{2}-\d{2}$/.test(expirationDate)) {
     throw new AdminAuthError(400, 'proposal_expiration_invalid');
   }
+  const agreementTerm = normalizedAgreementTerm(input.agreementTerm);
+  const agreementStartDate = text(input.agreementStartDate, 10) || today();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(agreementStartDate)) {
+    throw new AdminAuthError(400, 'agreement_start_invalid');
+  }
+  const explicitEnd = text(input.agreementEndDate, 10);
+  if (explicitEnd && !/^\d{4}-\d{2}-\d{2}$/.test(explicitEnd)) {
+    throw new AdminAuthError(400, 'agreement_end_invalid');
+  }
+  const agreementEnd = resolveAgreementEndDate(agreementStartDate, agreementTerm, explicitEnd);
+  const discountRules = normalizeCommercialDiscountRules(input.discountRules, {
+    serviceType,
+    agreementTerm,
+  });
+  const priceMatch = normalizePriceMatch(input.priceMatch);
+  const internalCost = normalizeInternalCost(input.internalCost);
   const scope = normalizeScope(input.scope);
   if (scope.locations.length === 0) throw new AdminAuthError(400, 'proposal_scope_required');
-  let taskCount = 0;
-  for (const location of scope.locations) {
-    for (const area of location.areas) taskCount += area.tasks.length;
-  }
-  if (taskCount === 0) throw new AdminAuthError(400, 'proposal_tasks_required');
-  const totals = calculateProposalTotals({ scope, taxRateBps, discountCents });
+  const taxOverride = normalizeCommercialZeroTaxOverride(input.taxOverride, actor);
+  const taxDecision = resolveCommercialTaxDecision({
+    serviceType,
+    scope,
+    address: {
+      state: taxContext.address.state,
+      county: taxContext.address.county,
+      zip: taxContext.address.zip,
+      city: taxContext.address.city,
+      countyVerified: taxContext.address.countyVerified,
+    },
+    exemption: taxContext.exemption,
+    override: taxOverride,
+    facilityUse: taxContext.address.facilityUse,
+  });
+  const taxRateBps = taxDecision.treatment === 'taxable' ? taxDecision.rateBps : 0;
+  const pricing = calculateCommercialPricing({
+    scope,
+    serviceType,
+    taxRateBps,
+    agreementTerm,
+    agreementStartDate,
+    agreementEndDate: agreementEnd,
+    discountRules,
+    legacyDiscountCents: discountCents,
+  });
+  const margin = calculateCommercialMargin({ pricing, internalCost });
+  const taxSnapshot: Record<string, unknown> = {
+    ...taxDecision.snapshot,
+    firstInvoice: {
+      taxableBaseCents: pricing.firstInvoiceTaxableBaseCents,
+      nontaxableBaseCents: pricing.nontaxableSubtotalCents,
+      taxCents: pricing.taxCents,
+      totalCents: pricing.firstInvoiceTotalCents,
+    },
+    ongoing: {
+      taxableBaseCents: pricing.ongoingTaxableBaseCents,
+      taxCents: pricing.ongoingTaxCents,
+      totalCents: pricing.ongoingInvoiceTotalCents,
+    },
+  };
+  const totals = pricingToTotals(pricing, margin, {
+    taxRateBps,
+    taxTreatment: taxDecision.treatment,
+    taxJurisdictionLabel: taxDecision.jurisdiction.label ?? '',
+    taxExemptionBasis: taxDecision.exemptionBasis,
+    taxNote: taxDecision.note,
+    taxableBaseCents: pricing.firstInvoiceTaxableBaseCents,
+    nontaxableBaseCents: pricing.nontaxableSubtotalCents,
+    ongoingTaxableBaseCents: pricing.ongoingTaxableBaseCents,
+  });
   if (totals.recurringTotalCents === 0 && totals.oneTimeTotalCents === 0) {
     throw new AdminAuthError(400, 'proposal_price_required');
   }
@@ -332,7 +631,9 @@ function normalizeInput(input: Record<string, unknown>): {
       title,
       serviceType,
       billingFrequency: frequency,
-      paymentTerms: text(input.paymentTerms, 120) || 'Net 15',
+      paymentTerms:
+        text(input.paymentTerms, 120) ||
+        (paymentArrangement === 'net_15' ? 'Net 15' : 'Due on receipt'),
       paymentArrangement,
       taxRateBps,
       discountCents,
@@ -349,14 +650,159 @@ function normalizeInput(input: Record<string, unknown>): {
       facilityContactEmail: text(input.facilityContactEmail, 200).toLowerCase(),
       facilityContactPhone: text(input.facilityContactPhone, 40),
       accessCustody: input.accessCustody === true || input.accessCustody === 'true' || input.accessCustody === 'yes',
+      agreementTerm,
+      agreementStartDate,
+      agreementEndDate: agreementEnd,
+      discountRules,
+      priceMatch,
+      internalCost,
       scope,
+      taxTreatment: taxDecision.treatment,
+      taxJurisdictionKey: taxDecision.jurisdiction.key ?? '',
+      taxJurisdictionLabel: taxDecision.jurisdiction.label ?? '',
+      taxState: taxDecision.jurisdiction.state ?? '',
+      taxCounty: taxDecision.jurisdiction.county ?? '',
+      taxBaseCents: pricing.firstInvoiceTaxableBaseCents,
+      taxNontaxableBaseCents: pricing.nontaxableSubtotalCents,
+      taxExemptionId: taxDecision.exemptionId,
+      taxExemptionBasis: taxDecision.exemptionBasis,
+      taxOverride: taxDecision.override,
+      taxSnapshot,
     },
     totals,
+    pricing,
+    tax: taxDecision,
   };
 }
 
 function money(value: number): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(value / 100);
+}
+
+async function persistPriceMatch(
+  db: D1Database,
+  actor: AdminActor,
+  proposalId: string,
+  customerId: string,
+  priceMatch: CommercialPriceMatchRecord,
+): Promise<string> {
+  if (actor.role !== 'owner') throw new AdminAuthError(403, 'owner_required');
+  if (priceMatch.status !== 'approved') {
+    throw new AdminAuthError(400, 'price_match_approval_required');
+  }
+  const timestamp = new Date().toISOString();
+  if (priceMatch.id) {
+    const existing = await db
+      .prepare(
+        'SELECT id, status FROM commercial_price_matches WHERE id = ? AND proposal_id = ? AND customer_id = ? LIMIT 1',
+      )
+      .bind(priceMatch.id, proposalId, customerId)
+      .first<{ id: string; status: string }>();
+    if (!existing) throw new AdminAuthError(404, 'price_match_not_found');
+    if (existing.status !== 'approved') throw new AdminAuthError(409, 'price_match_not_approved');
+    await db
+      .prepare(
+        `UPDATE commercial_price_matches SET competitor_name = ?, competitor_proposal_date = ?,
+           scope_summary = ?, frequency = ?, quoted_amount_cents = ?, comparable_amount_cents = ?,
+           approved_rate_bps = ?, approved_amount_cents = ?, supporting_notes = ?,
+           status = 'approved', approved_by_admin_user_id = ?, approved_at = COALESCE(approved_at, ?),
+           updated_at = ? WHERE id = ?`,
+      )
+      .bind(
+        priceMatch.competitorName,
+        priceMatch.proposalDate || null,
+        priceMatch.scopeSummary,
+        priceMatch.frequency,
+        priceMatch.quotedAmountCents,
+        priceMatch.comparableAmountCents,
+        priceMatch.approvedRateBps,
+        priceMatch.approvedAmountCents,
+        priceMatch.notes,
+        actor.id,
+        timestamp,
+        timestamp,
+        priceMatch.id,
+      )
+      .run();
+    return priceMatch.id;
+  }
+  const id = `pm_${crypto.randomUUID()}`;
+  await db
+    .prepare(
+      `INSERT INTO commercial_price_matches
+       (id, proposal_id, customer_id, competitor_name, competitor_proposal_date, scope_summary,
+        frequency, quoted_amount_cents, comparable_amount_cents, approved_rate_bps,
+        approved_amount_cents, supporting_notes, status, approved_by_admin_user_id, approved_at,
+        created_by_admin_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?)`,
+    )
+    .bind(
+      id,
+      proposalId,
+      customerId,
+      priceMatch.competitorName,
+      priceMatch.proposalDate || null,
+      priceMatch.scopeSummary,
+      priceMatch.frequency,
+      priceMatch.quotedAmountCents,
+      priceMatch.comparableAmountCents,
+      priceMatch.approvedRateBps,
+      priceMatch.approvedAmountCents,
+      priceMatch.notes,
+      actor.id,
+      timestamp,
+      actor.id,
+    )
+    .run();
+  return id;
+}
+
+function marginJson(totals: ProposalTotals): string {
+  return JSON.stringify(totals.margin ?? {});
+}
+
+async function verifiedDiscountRules(
+  db: D1Database,
+  proposalId: string,
+  customerId: string,
+  rules: CommercialDiscountRule[],
+): Promise<CommercialDiscountRule[]> {
+  const output: CommercialDiscountRule[] = [];
+  for (const rule of rules) {
+    if (rule.offer !== 'price_match') {
+      output.push(rule);
+      continue;
+    }
+    if (!rule.priceMatchId) throw new AdminAuthError(400, 'price_match_record_required');
+    const record = await db
+      .prepare(
+        `SELECT id, status, approved_rate_bps FROM commercial_price_matches
+         WHERE id = ? AND proposal_id = ? AND customer_id = ? LIMIT 1`,
+      )
+      .bind(rule.priceMatchId, proposalId, customerId)
+      .first<{ id: string; status: string; approved_rate_bps: number }>();
+    if (!record) throw new AdminAuthError(404, 'price_match_not_found');
+    if (record.status !== 'approved') throw new AdminAuthError(409, 'price_match_not_approved');
+    const rate = Math.min(10000, Math.max(0, Number(record.approved_rate_bps) || 0));
+    output.push({ ...rule, rateBps: rate });
+  }
+  return output;
+}
+
+function pricingSummary(totals: ProposalTotals): Record<string, unknown> {
+  return {
+    firstCleaningBaseCents: totals.firstCleaningBaseCents,
+    firstInvoiceDiscountCents: totals.firstInvoiceDiscountCents,
+    recurringDiscountCents: totals.recurringDiscountCents,
+    ongoingInvoiceTotalCents: totals.ongoingInvoiceTotalCents,
+    appliedDiscounts: totals.appliedDiscounts,
+    appliedOfferLabels: totals.appliedOfferLabels,
+    ruleVersion: totals.ruleVersion,
+    agreementTerm: totals.agreementTerm,
+    agreementStartDate: totals.agreementStartDate,
+    agreementEndDate: totals.agreementEndDate,
+    legacyManualDiscount: totals.legacyManualDiscount,
+  };
 }
 
 function scopeHtml(scope: ProposalScope): string {
@@ -425,6 +871,9 @@ export function renderProposalHtml(input: {
   facilityContactEmail: string;
   facilityContactPhone: string;
   accessCustody: boolean;
+  agreementTerm?: AgreementTerm;
+  agreementStartDate?: string;
+  agreementEndDate?: string;
   scope: ProposalScope;
   totals: ProposalTotals;
 }): string {
@@ -461,8 +910,8 @@ export function renderProposalHtml(input: {
       : '',
   ].filter(Boolean);
   const payment = input.paymentArrangement === 'net_15'
-    ? `Monthly invoicing with ${escapeHtml(input.paymentTerms)} terms, subject to administrative approval before the first invoice is issued.`
-    : `Pay Now for the first invoice total stated below. A payment does not authorize future recurring charges.`;
+    ? `The first invoice is due immediately. Subsequent invoices may use ${escapeHtml(input.paymentTerms)} terms only after written administrative approval; Net 30 is not available.`
+    : `The first invoice is due immediately through the secure payment option. Future invoices follow the approved billing schedule; a payment does not authorize future recurring charges.`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(input.title)}</title><style>
 body{font-family:Georgia,serif;color:#2d2523;line-height:1.55;max-width:900px;margin:0 auto;padding:40px}
 h1,h2,h3,h4{font-family:Arial,Helvetica,sans-serif;color:#5d2b36} h1{font-size:28px;margin:0 0 4px}
@@ -483,12 +932,36 @@ ${responsibilities.length ? `<h3>Responsibilities and schedule</h3><ul>${respons
 ${oneTime}
 ${exclusions}
 <div class="totals">
-<p><span>Recurring service total</span><strong>${money(input.totals.recurringTotalCents)}</strong></p>
+<p><span>Recurring service total (per billing period)</span><strong>${money(input.totals.recurringTotalCents)}</strong></p>
+${input.totals.firstCleaningBaseCents > 0 ? `<p><span>First cleaning eligible service charge</span><strong>${money(input.totals.firstCleaningBaseCents)}</strong></p>` : ''}
+${input.totals.appliedDiscounts.length
+  ? input.totals.appliedDiscounts
+      .map(
+        (discount) =>
+          `<p><span>${escapeHtml(discount.label)} (${(discount.rateBps / 100).toFixed(2)}%)</span><strong>-${money(discount.amountCents)}</strong></p>`,
+      )
+      .join('')
+  : '<p><span>Commercial savings</span><strong>$0.00</strong></p>'}
 <p><span>One-time charges</span><strong>${money(input.totals.oneTimeTotalCents)}</strong></p>
-<p><span>Discount</span><strong>-${money(input.totals.discountCents)}</strong></p>
-<p><span>Tax</span><strong>${money(input.totals.taxCents)}</strong></p>
+<p><span>First invoice commercial savings</span><strong>-${money(input.totals.firstInvoiceDiscountCents)}</strong></p>
+${input.totals.taxableBaseCents !== undefined ? `<p><span>Taxable service amount</span><strong>${money(input.totals.taxableBaseCents)}</strong></p>` : ''}
+${input.totals.taxTreatment === 'exempt'
+  ? `<p><span>Sales tax</span><strong>Exempt — certificate on file</strong></p>`
+  : input.totals.taxTreatment === 'not_taxable'
+    ? `<p><span>Sales tax</span><strong>No sales tax applicable</strong></p>`
+    : input.totals.taxTreatment === 'override_zero_tax'
+      ? `<p><span>Sales tax</span><strong>Owner-approved documented override</strong></p>`
+      : input.totals.taxTreatment === 'review_required'
+        ? `<p><span>Sales tax</span><strong>Review required before finalizing</strong></p>`
+        : `<p><span>Sales tax${input.totals.taxRateBps !== undefined ? ` (${(input.totals.taxRateBps / 100).toFixed(2)}%)` : ''}${input.totals.taxJurisdictionLabel ? ` — ${escapeHtml(input.totals.taxJurisdictionLabel)}` : ''}</span><strong>${money(input.totals.taxCents)}</strong></p>`}
 <p><span>First invoice total</span><strong>${money(input.totals.firstInvoiceTotalCents)}</strong></p>
+<p><span>Ongoing recurring invoice (after savings and tax)</span><strong>${money(input.totals.ongoingInvoiceTotalCents)}</strong></p>
 </div>
+<p class="muted">Commercial savings: ${escapeHtml(input.totals.appliedOfferLabels.join(', ') || 'none applied')}. At most one discount applies to each eligible service charge; the largest eligible discount controls. Taxes, travel, unrelated fees and non-service charges are never discounted.</p>
+${input.totals.taxExemptionBasis ? `<p class="muted">${escapeHtml(input.totals.taxExemptionBasis)}</p>` : ''}
+${input.totals.taxNote ? `<p class="muted">${escapeHtml(input.totals.taxNote)}</p>` : ''}
+<h3>Agreement term</h3>
+<p>${escapeHtml(input.agreementTerm ? AGREEMENT_TERM_LABELS[input.agreementTerm] : 'Month-to-month')}${input.agreementStartDate ? `  - starts ${escapeHtml(input.agreementStartDate)}` : ''}${input.agreementEndDate ? `  - ends ${escapeHtml(input.agreementEndDate)}` : ''}. Billing frequency is independent of agreement duration.</p>
 <h3>Payment arrangement</h3><p>${payment}</p>
 ${input.accessCustody ? '<p><strong>Access custody:</strong> The approved Commercial Key Custody and Access Authorization is required before keys, fobs, badges or access cards are retained.</p>' : ''}
 ${terms}
@@ -499,11 +972,43 @@ ${terms}
 }
 
 function rowToProposal(row: Record<string, unknown>): Record<string, unknown> {
-  return {
+  const output: Record<string, unknown> = {
     ...row,
     scope: JSON.parse(String(row.scope_json ?? '{}')),
     snapshot: JSON.parse(String(row.snapshot_json ?? '{}')),
+    discountRules: JSON.parse(String(row.discount_rules_json ?? '[]')),
+    priceMatch: JSON.parse(String(row.price_match_json ?? '{}')),
+    taxOverride: JSON.parse(String(row.tax_override_json ?? '{}')),
+    taxSnapshot: JSON.parse(String(row.tax_snapshot_json ?? '{}')),
   };
+  return output;
+}
+
+function rowToProposalForActor(
+  row: Record<string, unknown>,
+  actor: AdminActor,
+): Record<string, unknown> {
+  const output = rowToProposal(row);
+  if (actor.role !== 'owner') {
+    delete output.internal_cost_json;
+    delete output.margin_snapshot_json;
+    delete output.internalCost;
+    delete output.margin;
+    delete output.snapshot;
+    delete output.price_match_json;
+    delete output.discount_rules_json;
+    output.discountRules = Array.isArray(output.discountRules)
+      ? (output.discountRules as Array<Record<string, unknown>>).map((rule) => ({
+          offer: rule.offer,
+          rateBps: rule.rateBps,
+          scope: rule.scope,
+        }))
+      : [];
+  } else {
+    output.internalCost = JSON.parse(String(row.internal_cost_json ?? '{}'));
+    output.margin = JSON.parse(String(row.margin_snapshot_json ?? '{}'));
+  }
+  return output;
 }
 
 async function proposalRow(
@@ -516,7 +1021,9 @@ async function proposalRow(
     .prepare(
       `SELECT p.*, c.first_name, c.last_name, c.company_name,
               (SELECT value FROM customer_contacts WHERE customer_id = c.id AND kind = 'email' ORDER BY is_primary DESC LIMIT 1) AS customer_email,
-              pr.label AS property_label, pr.line1, pr.city, pr.state, pr.postal_code
+              pr.label AS property_label, pr.line1, pr.city, pr.state, pr.postal_code,
+              pr.county AS property_county, pr.county_source AS property_county_source,
+              pr.usage_type AS property_usage_type
        FROM commercial_proposals p
        JOIN customers c ON c.id = p.customer_id
        LEFT JOIN properties pr ON pr.id = p.property_id
@@ -589,7 +1096,7 @@ export async function getCommercialProposal(
   if (!row) throw new AdminAuthError(404, 'proposal_not_found');
   await syncProposalSigningStatus(db, id);
   const fresh = await proposalRow(db, actor, id);
-  return rowToProposal(fresh ?? row);
+  return rowToProposalForActor(fresh ?? row, actor);
 }
 
 async function nextProposalNumber(db: D1Database): Promise<string> {
@@ -608,12 +1115,18 @@ export async function createCommercialProposal(
   input: Record<string, unknown>,
 ): Promise<{ id: string; proposalNumber: string }> {
   if (!['owner', 'manager'].includes(actor.role)) throw new AdminAuthError(403, 'admin_required');
-  const { value, totals } = normalizeInput(input);
+  const customerId = text(input.customerId, 100);
+  if (!customerId) throw new AdminAuthError(400, 'customer_required');
   const customer = await db
     .prepare('SELECT id, primary_branch_id, company_name FROM customers WHERE id = ? LIMIT 1')
-    .bind(value.customerId)
+    .bind(customerId)
     .first<{ id: string; primary_branch_id: string | null; company_name: string | null }>();
   if (!customer) throw new AdminAuthError(404, 'customer_not_found');
+  const taxContext = await proposalTaxContext(db, input, customerId);
+  const { value, totals } = normalizeInput(input, actor, taxContext);
+  if (value.discountRules.some((rule) => rule.offer === 'price_match')) {
+    throw new AdminAuthError(409, 'price_match_requires_saved_proposal');
+  }
   if (!value.legalBusinessName) value.legalBusinessName = text(customer.company_name, 200);
   if (value.propertyId) {
     const property = await db
@@ -632,12 +1145,20 @@ export async function createCommercialProposal(
     .prepare(
       `INSERT INTO commercial_proposals
        (id, branch_id, customer_id, property_id, proposal_number, title, status, version,
-        service_type, billing_frequency, payment_terms, payment_arrangement, tax_rate_bps, discount_cents,
+        service_type, billing_frequency, payment_terms, payment_arrangement, tax_rate_bps,
+        tax_treatment, tax_jurisdiction_key, tax_jurisdiction_label, tax_state, tax_county,
+        tax_base_cents, tax_nontaxable_base_cents, tax_exemption_id, tax_exemption_basis,
+        tax_override_json, tax_snapshot_json, discount_cents,
         recurring_total_cents, one_time_total_cents, first_invoice_total_cents,
         expiration_date, notes, terms, exclusions, scope_json, legal_business_name, signer_title,
         billing_contact_name, billing_contact_email, responsible_payer, facility_contact_name,
-        facility_contact_email, facility_contact_phone, access_custody, signer_name, created_by_admin_user_id)
-       VALUES (?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        facility_contact_email, facility_contact_phone, access_custody, signer_name,
+        agreement_term, agreement_start_date, agreement_end_date, discount_rules_json,
+        discount_rule_version, first_cleaning_base_cents, first_invoice_discount_cents,
+        recurring_discount_cents, ongoing_invoice_total_cents, internal_cost_json,
+        margin_snapshot_json, discount_approved_by_admin_user_id, discount_approved_at,
+        created_by_admin_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, 'draft', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
@@ -651,6 +1172,17 @@ export async function createCommercialProposal(
       value.paymentTerms,
       value.paymentArrangement,
       value.taxRateBps,
+      value.taxTreatment,
+      value.taxJurisdictionKey,
+      value.taxJurisdictionLabel,
+      value.taxState,
+      value.taxCounty,
+      value.taxBaseCents,
+      value.taxNontaxableBaseCents,
+      value.taxExemptionId,
+      value.taxExemptionBasis,
+      value.taxOverride ? JSON.stringify(value.taxOverride) : '{}',
+      JSON.stringify(value.taxSnapshot),
       totals.discountCents,
       totals.recurringTotalCents,
       totals.oneTimeTotalCents,
@@ -670,6 +1202,19 @@ export async function createCommercialProposal(
       value.facilityContactPhone,
       value.accessCustody ? 1 : 0,
       value.signerName,
+      value.agreementTerm,
+      value.agreementStartDate,
+      value.agreementEndDate || null,
+      JSON.stringify(value.discountRules),
+      COMMERCIAL_RULE_VERSION,
+      totals.firstCleaningBaseCents,
+      totals.firstInvoiceDiscountCents,
+      totals.recurringDiscountCents,
+      totals.ongoingInvoiceTotalCents,
+      JSON.stringify(value.internalCost),
+      marginJson(totals),
+      value.discountRules.length > 0 ? actor.id : null,
+      value.discountRules.length > 0 ? new Date().toISOString() : null,
       actor.id,
     )
     .run();
@@ -698,21 +1243,65 @@ export async function updateCommercialProposal(
   if (String(existing.status) === 'accepted' || String(existing.status) === 'archived') {
     throw new AdminAuthError(409, 'proposal_not_editable');
   }
-  const { value, totals } = normalizeInput(input);
+  const taxContext = await proposalTaxContext(db, input, String(existing.customer_id));
+  const normalized = normalizeInput(input, actor, taxContext);
+  const value = normalized.value;
+  let totals = normalized.totals;
   if (value.customerId !== String(existing.customer_id)) {
     throw new AdminAuthError(400, 'proposal_customer_locked');
   }
-  const snapshot = canonical({ ...value, totals });
+  if (value.discountRules.some((rule) => rule.offer === 'price_match')) {
+    value.discountRules = await verifiedDiscountRules(
+      db,
+      id,
+      value.customerId,
+      value.discountRules,
+    );
+    totals = calculateProposalTotals({
+      scope: value.scope,
+      taxRateBps: value.taxRateBps,
+      discountCents: value.discountCents,
+      serviceType: value.serviceType,
+      agreementTerm: value.agreementTerm,
+      agreementStartDate: value.agreementStartDate,
+      agreementEndDate: value.agreementEndDate,
+      discountRules: value.discountRules,
+      internalCost: value.internalCost,
+    });
+  }
+  const priceMatchJson = value.priceMatch
+    ? JSON.stringify(value.priceMatch)
+    : value.discountRules.some((rule) => rule.offer === 'price_match')
+      ? String(existing.price_match_json ?? '{}')
+      : '{}';
+  const customerSafeValue: Record<string, unknown> = { ...value };
+  delete customerSafeValue.internalCost;
+  delete customerSafeValue.priceMatch;
+  delete customerSafeValue.discountRules;
+  const customerSafeTotals: Record<string, unknown> = { ...totals };
+  delete customerSafeTotals.margin;
+  const snapshot = canonical({
+    ...customerSafeValue,
+    totals: customerSafeTotals,
+  });
   await db
     .prepare(
       `UPDATE commercial_proposals SET
          property_id = ?, title = ?, status = 'draft', service_type = ?, billing_frequency = ?,
-         payment_terms = ?, payment_arrangement = ?, tax_rate_bps = ?, discount_cents = ?,
+         payment_terms = ?, payment_arrangement = ?, tax_rate_bps = ?,
+         tax_treatment = ?, tax_jurisdiction_key = ?, tax_jurisdiction_label = ?, tax_state = ?,
+         tax_county = ?, tax_base_cents = ?, tax_nontaxable_base_cents = ?, tax_exemption_id = ?,
+         tax_exemption_basis = ?, tax_override_json = ?, tax_snapshot_json = ?, discount_cents = ?,
          recurring_total_cents = ?, one_time_total_cents = ?, first_invoice_total_cents = ?,
          expiration_date = ?, notes = ?, terms = ?, exclusions = ?, scope_json = ?,
          legal_business_name = ?, signer_title = ?, billing_contact_name = ?, billing_contact_email = ?,
          responsible_payer = ?, facility_contact_name = ?, facility_contact_email = ?,
          facility_contact_phone = ?, access_custody = ?, signer_name = ?, snapshot_json = ?, content_sha256 = ?,
+         agreement_term = ?, agreement_start_date = ?, agreement_end_date = ?,
+         discount_rules_json = ?, price_match_json = ?, discount_rule_version = ?,
+         first_cleaning_base_cents = ?, first_invoice_discount_cents = ?, recurring_discount_cents = ?,
+         ongoing_invoice_total_cents = ?, internal_cost_json = ?, margin_snapshot_json = ?,
+         discount_approved_by_admin_user_id = ?, discount_approved_at = ?,
          signing_request_id = NULL, updated_at = ?
        WHERE id = ?`,
     )
@@ -724,6 +1313,17 @@ export async function updateCommercialProposal(
       value.paymentTerms,
       value.paymentArrangement,
       value.taxRateBps,
+      value.taxTreatment,
+      value.taxJurisdictionKey,
+      value.taxJurisdictionLabel,
+      value.taxState,
+      value.taxCounty,
+      value.taxBaseCents,
+      value.taxNontaxableBaseCents,
+      value.taxExemptionId,
+      value.taxExemptionBasis,
+      value.taxOverride ? JSON.stringify(value.taxOverride) : '{}',
+      JSON.stringify(value.taxSnapshot),
       totals.discountCents,
       totals.recurringTotalCents,
       totals.oneTimeTotalCents,
@@ -745,6 +1345,20 @@ export async function updateCommercialProposal(
       value.signerName,
       snapshot,
       await sha256(snapshot),
+      value.agreementTerm,
+      value.agreementStartDate,
+      value.agreementEndDate || null,
+      JSON.stringify(value.discountRules),
+      priceMatchJson,
+      COMMERCIAL_RULE_VERSION,
+      totals.firstCleaningBaseCents,
+      totals.firstInvoiceDiscountCents,
+      totals.recurringDiscountCents,
+      totals.ongoingInvoiceTotalCents,
+      JSON.stringify(value.internalCost),
+      marginJson(totals),
+      value.discountRules.length > 0 ? actor.id : null,
+      value.discountRules.length > 0 ? new Date().toISOString() : null,
       new Date().toISOString(),
       id,
     )
@@ -813,6 +1427,51 @@ function propertyLine(row: Record<string, unknown>): string {
     .join(', ');
 }
 
+function storedPricing(row: Record<string, unknown>): ProposalTotals {
+  let scope: ProposalScope;
+  try {
+    scope = JSON.parse(String(row.scope_json ?? '{}')) as ProposalScope;
+  } catch {
+    scope = normalizeScope({});
+  }
+  let rules: CommercialDiscountRule[] = [];
+  try {
+    rules = JSON.parse(String(row.discount_rules_json ?? '[]')) as CommercialDiscountRule[];
+  } catch {
+    rules = [];
+  }
+  let internalCost: CommercialInternalCost = {};
+  try {
+    internalCost = JSON.parse(String(row.internal_cost_json ?? '{}')) as CommercialInternalCost;
+  } catch {
+    internalCost = {};
+  }
+  let taxSnapshot: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(String(row.tax_snapshot_json ?? '{}')) as unknown;
+    if (parsed && typeof parsed === 'object') taxSnapshot = parsed as Record<string, unknown>;
+  } catch {
+    taxSnapshot = {};
+  }
+  return calculateProposalTotals({
+    scope,
+    taxRateBps: Number(row.tax_rate_bps) || 0,
+    discountCents: Number(row.discount_cents) || 0,
+    serviceType: String(row.service_type ?? 'commercial'),
+    agreementTerm: normalizedAgreementTerm(row.agreement_term),
+    agreementStartDate: String(row.agreement_start_date ?? ''),
+    agreementEndDate: String(row.agreement_end_date ?? ''),
+    discountRules: rules,
+    internalCost,
+    tax: {
+      taxTreatment: String(row.tax_treatment ?? ''),
+      taxJurisdictionLabel: String(row.tax_jurisdiction_label ?? ''),
+      taxExemptionBasis: String(row.tax_exemption_basis ?? ''),
+      taxNote: String(taxSnapshot.note ?? ''),
+    },
+  });
+}
+
 export async function publishCommercialProposal(
   db: D1Database,
   actor: AdminActor,
@@ -823,12 +1482,13 @@ export async function publishCommercialProposal(
   if (!['draft', 'published', 'sent'].includes(String(row.status))) {
     throw new AdminAuthError(409, 'proposal_not_publishable');
   }
+  if (String(row.tax_treatment ?? '') === 'review_required') {
+    throw new AdminAuthError(409, 'tax_review_required');
+  }
   const scope = JSON.parse(String(row.scope_json ?? '{}')) as ProposalScope;
-  const totals = calculateProposalTotals({
-    scope,
-    taxRateBps: Number(row.tax_rate_bps) || 0,
-    discountCents: Number(row.discount_cents) || 0,
-  });
+  const totals = storedPricing(row);
+  const snapshotTotals: Record<string, unknown> = { ...totals };
+  delete snapshotTotals.margin;
   const snapshot = {
     proposalNumber: String(row.proposal_number),
     title: String(row.title),
@@ -836,11 +1496,15 @@ export async function publishCommercialProposal(
     propertyLine: propertyLine(row),
     billingFrequency: String(row.billing_frequency),
     paymentTerms: String(row.payment_terms),
+    agreementTerm: String(row.agreement_term ?? 'month_to_month'),
+    agreementStartDate: String(row.agreement_start_date ?? ''),
+    agreementEndDate: String(row.agreement_end_date ?? ''),
     expirationDate: String(row.expiration_date ?? ''),
     notes: String(row.notes ?? ''),
     terms: String(row.terms ?? ''),
     scope,
-    totals,
+    pricing: pricingSummary(totals),
+    totals: snapshotTotals,
     publishedAt: new Date().toISOString(),
   };
   const snapshotJson = canonical(snapshot);
@@ -865,6 +1529,8 @@ export async function publishCommercialProposal(
     .prepare(
       `UPDATE commercial_proposals SET status = 'published', snapshot_json = ?, content_sha256 = ?,
          recurring_total_cents = ?, one_time_total_cents = ?, first_invoice_total_cents = ?,
+         discount_cents = ?, first_cleaning_base_cents = ?, first_invoice_discount_cents = ?,
+         recurring_discount_cents = ?, ongoing_invoice_total_cents = ?, margin_snapshot_json = ?,
          updated_at = ? WHERE id = ?`,
     )
     .bind(
@@ -873,6 +1539,12 @@ export async function publishCommercialProposal(
       totals.recurringTotalCents,
       totals.oneTimeTotalCents,
       totals.firstInvoiceTotalCents,
+      totals.discountCents,
+      totals.firstCleaningBaseCents,
+      totals.firstInvoiceDiscountCents,
+      totals.recurringDiscountCents,
+      totals.ongoingInvoiceTotalCents,
+      marginJson(totals),
       new Date().toISOString(),
       id,
     )
@@ -1021,17 +1693,16 @@ export async function sendCommercialProposal(
   if (!['published', 'sent'].includes(String(row.status))) {
     throw new AdminAuthError(409, 'publish_proposal_first');
   }
+  if (String(row.tax_treatment ?? '') === 'review_required') {
+    throw new AdminAuthError(409, 'tax_review_required');
+  }
   if (row.expiration_date && String(row.expiration_date) < new Date().toISOString().slice(0, 10)) {
     throw new AdminAuthError(409, 'proposal_expired');
   }
   const email = await customerEmail(db, String(row.customer_id));
   if (!email) throw new AdminAuthError(409, 'customer_email_required');
   const scope = JSON.parse(String(row.scope_json ?? '{}')) as ProposalScope;
-  const totals = calculateProposalTotals({
-    scope,
-    taxRateBps: Number(row.tax_rate_bps) || 0,
-    discountCents: Number(row.discount_cents) || 0,
-  });
+  const totals = storedPricing(row);
   const html = renderProposalHtml({
     proposalNumber: String(row.proposal_number),
     title: String(row.title),
@@ -1054,6 +1725,9 @@ export async function sendCommercialProposal(
     facilityContactEmail: String(row.facility_contact_email ?? ''),
     facilityContactPhone: String(row.facility_contact_phone ?? ''),
     accessCustody: Number(row.access_custody ?? 0) === 1,
+    agreementTerm: normalizedAgreementTerm(row.agreement_term),
+    agreementStartDate: String(row.agreement_start_date ?? ''),
+    agreementEndDate: String(row.agreement_end_date ?? ''),
     scope,
     totals,
   });
@@ -1187,10 +1861,28 @@ function acceptedContractTerms(row: Record<string, unknown>): {
     storedScope = {};
   }
   const scope = normalizeScope(snapshot.scope ?? storedScope);
+  let rules: CommercialDiscountRule[] = [];
+  try {
+    rules = JSON.parse(String(row.discount_rules_json ?? '[]')) as CommercialDiscountRule[];
+  } catch {
+    rules = [];
+  }
+  let internalCost: CommercialInternalCost = {};
+  try {
+    internalCost = JSON.parse(String(row.internal_cost_json ?? '{}')) as CommercialInternalCost;
+  } catch {
+    internalCost = {};
+  }
   const totals = calculateProposalTotals({
     scope,
     taxRateBps: Number(row.tax_rate_bps) || 0,
     discountCents: Number(row.discount_cents) || 0,
+    serviceType: String(row.service_type ?? 'commercial'),
+    agreementTerm: normalizedAgreementTerm(row.agreement_term),
+    agreementStartDate: String(row.agreement_start_date ?? ''),
+    agreementEndDate: String(row.agreement_end_date ?? ''),
+    discountRules: rules,
+    internalCost,
   });
   return {
     scope,
@@ -1204,7 +1896,7 @@ export async function createCommercialContract(
   db: D1Database,
   actor: AdminActor,
   proposalId: string,
-  input: { startDate?: string; notes?: string } = {},
+  input: { startDate?: string; notes?: string; firstCleaningExceptionReason?: string } = {},
 ): Promise<{ id: string }> {
   const row = await proposalRow(db, actor, proposalId);
   if (!row) throw new AdminAuthError(404, 'proposal_not_found');
@@ -1219,16 +1911,92 @@ export async function createCommercialContract(
   if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) throw new AdminAuthError(400, 'contract_start_invalid');
   const id = `contract_${crypto.randomUUID()}`;
   const frequency = String(row.billing_frequency) as BillingFrequency;
+  const term = normalizedAgreementTerm(row.agreement_term);
+  const proposalEnd = String(row.agreement_end_date ?? '');
+  const agreementEnd =
+    term === 'custom'
+      ? resolveAgreementEndDate(startDate, term, proposalEnd)
+      : resolveAgreementEndDate(startDate, term);
   const accepted = acceptedContractTerms(row);
+  let rules: CommercialDiscountRule[] = [];
+  try {
+    rules = JSON.parse(String(row.discount_rules_json ?? '[]')) as CommercialDiscountRule[];
+  } catch {
+    rules = [];
+  }
+  const firstCleaningRule = rules.find((rule) => rule.offer === 'first_cleaning_10');
+  const exceptionReason = text(input.firstCleaningExceptionReason, 500);
+  if (exceptionReason && actor.role !== 'owner') {
+    throw new AdminAuthError(403, 'owner_required');
+  }
+  if (firstCleaningRule) {
+    const existing = await db
+      .prepare(
+        `SELECT id FROM commercial_discount_applications
+         WHERE customer_id = ? AND offer = 'first_cleaning_10'
+           AND scope = 'first_cleaning' AND status = 'applied'
+           AND exception_approved_by_admin_user_id IS NULL
+         LIMIT 1`,
+      )
+      .bind(String(row.customer_id))
+      .first<{ id: string }>();
+    if (existing) {
+      if (!exceptionReason) throw new AdminAuthError(409, 'first_cleaning_already_redeemed');
+      firstCleaningRule.eligibility = {
+        ...(firstCleaningRule.eligibility ?? {}),
+        exceptionApprovedByAdminUserId: actor.id,
+        exceptionReason,
+      };
+    }
+  }
+  if (String(row.tax_treatment ?? '') === 'review_required') {
+    throw new AdminAuthError(409, 'tax_review_required');
+  }
+  const totals = calculateProposalTotals({
+    scope: accepted.scope,
+    taxRateBps: Number(row.tax_rate_bps) || 0,
+    discountCents: Number(row.discount_cents) || 0,
+    serviceType: String(row.service_type ?? 'commercial'),
+    agreementTerm: term,
+    agreementStartDate: startDate,
+    agreementEndDate: agreementEnd,
+    discountRules: rules,
+  });
+  let proposalTaxSnapshot: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(String(row.tax_snapshot_json ?? '{}')) as unknown;
+    if (parsed && typeof parsed === 'object') proposalTaxSnapshot = parsed as Record<string, unknown>;
+  } catch {
+    proposalTaxSnapshot = {};
+  }
+  const contractTaxSnapshot = {
+    ...proposalTaxSnapshot,
+    firstInvoice: {
+      taxableBaseCents: totals.taxableBaseCents ?? 0,
+      taxCents: totals.taxCents,
+      totalCents: totals.firstInvoiceTotalCents,
+    },
+    ongoing: {
+      taxableBaseCents: totals.ongoingTaxableBaseCents ?? 0,
+      taxCents: totals.ongoingInvoiceTotalCents - (totals.recurringTotalCents - totals.recurringDiscountCents),
+      totalCents: totals.ongoingInvoiceTotalCents,
+    },
+  };
   await db
     .prepare(
       `INSERT INTO commercial_contracts
        (id, proposal_id, branch_id, customer_id, property_id, status, start_date,
         billing_frequency, payment_terms, recurring_total_cents, one_time_total_cents,
         discount_cents, first_invoice_total_cents, tax_rate_bps,
+        tax_treatment, tax_jurisdiction_key, tax_jurisdiction_label, tax_state, tax_county,
+        tax_base_cents, tax_nontaxable_base_cents, tax_exemption_id, tax_exemption_basis,
+        tax_override_json, tax_snapshot_json,
         next_invoice_date, scope_json, snapshot_json, notes, invoice_arrangement_status,
-        invoice_arrangement_approved_at, created_by_admin_user_id)
-       VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        invoice_arrangement_approved_at, agreement_term, agreement_start_date, agreement_end_date,
+        discount_rules_json, price_match_json, discount_rule_version, first_cleaning_base_cents,
+        first_invoice_discount_cents, recurring_discount_cents, ongoing_invoice_total_cents,
+        discount_approved_by_admin_user_id, discount_approved_at, created_by_admin_user_id)
+       VALUES (?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       id,
@@ -1239,17 +2007,40 @@ export async function createCommercialContract(
       startDate,
       frequency,
       String(row.payment_terms),
-      accepted.totals.recurringTotalCents,
-      accepted.totals.oneTimeTotalCents,
-      accepted.totals.discountCents,
-      accepted.totals.firstInvoiceTotalCents,
+      totals.recurringTotalCents,
+      totals.oneTimeTotalCents,
+      totals.discountCents,
+      totals.firstInvoiceTotalCents,
       Number(row.tax_rate_bps) || 0,
+      String(row.tax_treatment ?? ''),
+      String(row.tax_jurisdiction_key ?? ''),
+      String(row.tax_jurisdiction_label ?? ''),
+      String(row.tax_state ?? ''),
+      String(row.tax_county ?? ''),
+      totals.taxableBaseCents ?? 0,
+      totals.nontaxableBaseCents ?? 0,
+      row.tax_exemption_id ?? null,
+      String(row.tax_exemption_basis ?? ''),
+      String(row.tax_override_json ?? '{}'),
+      JSON.stringify(contractTaxSnapshot),
       startDate,
       JSON.stringify(accepted.scope),
       accepted.snapshotJson,
       text(input.notes, 1000),
       String(row.invoice_arrangement_status ?? 'not_requested'),
       row.invoice_arrangement_approved_at ?? null,
+      term,
+      startDate,
+      agreementEnd || null,
+      JSON.stringify(rules),
+      String(row.price_match_json ?? '{}'),
+      COMMERCIAL_RULE_VERSION,
+      totals.firstCleaningBaseCents,
+      totals.firstInvoiceDiscountCents,
+      totals.recurringDiscountCents,
+      totals.ongoingInvoiceTotalCents,
+      rules.length > 0 ? actor.id : null,
+      rules.length > 0 ? new Date().toISOString() : null,
       actor.id,
     )
     .run();
@@ -1267,6 +2058,184 @@ export async function createCommercialContract(
   return { id };
 }
 
+export async function saveCommercialPriceMatch(
+  db: D1Database,
+  actor: AdminActor,
+  proposalId: string,
+  input: Record<string, unknown>,
+): Promise<{ id: string }> {
+  if (actor.role !== 'owner') throw new AdminAuthError(403, 'owner_required');
+  const row = await proposalRow(db, actor, proposalId);
+  if (!row) throw new AdminAuthError(404, 'proposal_not_found');
+  const priceMatch = normalizePriceMatch(input);
+  if (!priceMatch) throw new AdminAuthError(400, 'price_match_fields_required');
+  priceMatch.status = 'approved';
+  const id = await persistPriceMatch(
+    db,
+    actor,
+    proposalId,
+    String(row.customer_id),
+    priceMatch,
+  );
+  const stored = await db
+    .prepare('SELECT * FROM commercial_price_matches WHERE id = ? LIMIT 1')
+    .bind(id)
+    .first<Record<string, unknown>>();
+  const normalized = stored
+    ? {
+        id: String(stored.id ?? ''),
+        competitorName: String(stored.competitor_name ?? ''),
+        proposalDate: String(stored.competitor_proposal_date ?? ''),
+        scopeSummary: String(stored.scope_summary ?? ''),
+        frequency: String(stored.frequency ?? ''),
+        quotedAmountCents: Number(stored.quoted_amount_cents ?? 0),
+        comparableAmountCents: Number(stored.comparable_amount_cents ?? 0),
+        approvedRateBps: Number(stored.approved_rate_bps ?? 0),
+        approvedAmountCents: Number(stored.approved_amount_cents ?? 0),
+        notes: String(stored.supporting_notes ?? ''),
+        status: String(stored.status ?? 'approved'),
+        approvedByAdminUserId: String(stored.approved_by_admin_user_id ?? ''),
+        approvedAt: String(stored.approved_at ?? ''),
+      }
+    : {};
+  await db
+    .prepare('UPDATE commercial_proposals SET price_match_json = ?, updated_at = ? WHERE id = ?')
+    .bind(JSON.stringify(normalized), new Date().toISOString(), proposalId)
+    .run();
+  await audit(db, {
+    actorUserId: actor.id,
+    action: 'commercial.price_match_approved',
+    entityType: 'commercial_price_match',
+    entityId: id,
+    detail: proposalId,
+  });
+  return { id };
+}
+
+export async function listCommercialPriceMatches(
+  db: D1Database,
+  actor: AdminActor,
+  proposalId: string,
+): Promise<Array<Record<string, unknown>>> {
+  if (actor.role !== 'owner') throw new AdminAuthError(403, 'owner_required');
+  const row = await proposalRow(db, actor, proposalId);
+  if (!row) throw new AdminAuthError(404, 'proposal_not_found');
+  const result = await db
+    .prepare(
+      'SELECT * FROM commercial_price_matches WHERE proposal_id = ? ORDER BY created_at DESC LIMIT 20',
+    )
+    .bind(proposalId)
+    .all<Record<string, unknown>>();
+  return result.results ?? [];
+}
+
+export async function listCommercialTaxExemptions(
+  db: D1Database,
+  actor: AdminActor,
+  customerId: string,
+): Promise<Array<Record<string, unknown>>> {
+  if (actor.role !== 'owner') throw new AdminAuthError(403, 'owner_required');
+  const result = await db
+    .prepare(
+      `SELECT id, customer_id, certificate_number, status, effective_date, expiration_date,
+              document_reference, notes, verified_by_admin_user_id, verified_at, created_at, updated_at
+       FROM commercial_tax_exemptions WHERE customer_id = ? ORDER BY created_at DESC LIMIT 20`,
+    )
+    .bind(customerId)
+    .all<Record<string, unknown>>();
+  return result.results ?? [];
+}
+
+export async function saveCommercialTaxExemption(
+  db: D1Database,
+  actor: AdminActor,
+  input: Record<string, unknown>,
+): Promise<{ id: string }> {
+  if (actor.role !== 'owner') throw new AdminAuthError(403, 'owner_required');
+  const customerId = text(input.customerId, 100);
+  if (!customerId) throw new AdminAuthError(400, 'customer_required');
+  const customer = await db
+    .prepare('SELECT id FROM customers WHERE id = ? LIMIT 1')
+    .bind(customerId)
+    .first();
+  if (!customer) throw new AdminAuthError(404, 'customer_not_found');
+  const certificateNumber = text(input.certificateNumber, 120);
+  const status = ['verified', 'pending', 'expired', 'missing', 'revoked'].includes(
+    text(input.status, 20),
+  )
+    ? text(input.status, 20)
+    : 'pending';
+  const effectiveDate = text(input.effectiveDate, 10);
+  const expirationDate = text(input.expirationDate, 10);
+  if (effectiveDate && !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
+    throw new AdminAuthError(400, 'exemption_effective_date_invalid');
+  }
+  if (expirationDate && !/^\d{4}-\d{2}-\d{2}$/.test(expirationDate)) {
+    throw new AdminAuthError(400, 'exemption_expiration_date_invalid');
+  }
+  if (status === 'verified' && !certificateNumber) {
+    throw new AdminAuthError(400, 'exemption_certificate_required');
+  }
+  if (status === 'verified' && !expirationDate) {
+    throw new AdminAuthError(400, 'exemption_expiration_required');
+  }
+  const timestamp = new Date().toISOString();
+  const id = `taxex_${crypto.randomUUID()}`;
+  await db
+    .prepare(
+      `INSERT INTO commercial_tax_exemptions
+       (id, customer_id, certificate_number, status, effective_date, expiration_date,
+        document_reference, notes, verified_by_admin_user_id, verified_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(
+      id,
+      customerId,
+      certificateNumber,
+      status,
+      effectiveDate || null,
+      expirationDate || null,
+      text(input.documentReference, 500),
+      text(input.notes, 2000),
+      status === 'verified' ? actor.id : null,
+      status === 'verified' ? timestamp : null,
+    )
+    .run();
+  await audit(db, {
+    actorUserId: actor.id,
+    action: 'commercial.tax_exemption_saved',
+    entityType: 'commercial_tax_exemption',
+    entityId: id,
+    detail: customerId,
+  });
+  return { id };
+}
+
+export async function revokeCommercialTaxExemption(
+  db: D1Database,
+  actor: AdminActor,
+  id: string,
+): Promise<void> {
+  if (actor.role !== 'owner') throw new AdminAuthError(403, 'owner_required');
+  const existing = await db
+    .prepare('SELECT id FROM commercial_tax_exemptions WHERE id = ? LIMIT 1')
+    .bind(id)
+    .first();
+  if (!existing) throw new AdminAuthError(404, 'exemption_not_found');
+  const timestamp = new Date().toISOString();
+  await db
+    .prepare(
+      "UPDATE commercial_tax_exemptions SET status = 'revoked', updated_at = ? WHERE id = ?",
+    )
+    .bind(timestamp, id)
+    .run();
+  await audit(db, {
+    actorUserId: actor.id,
+    action: 'commercial.tax_exemption_revoked',
+    entityType: 'commercial_tax_exemption',
+    entityId: id,
+  });
+}
 export async function listCommercialContracts(
   db: D1Database,
   actor: AdminActor,
@@ -1285,7 +2254,13 @@ export async function listCommercialContracts(
     )
     .bind(...(scopeSql ? [actor.branchId] : []))
     .all<Record<string, unknown>>();
-  return result.results ?? [];
+  const rows = result.results ?? [];
+  if (actor.role === 'owner') return rows;
+  return rows.map((row) => {
+    const sanitized = { ...row };
+    delete sanitized.price_match_json;
+    return sanitized;
+  });
 }
 
 export async function generateContractInvoice(
@@ -1351,20 +2326,39 @@ export async function generateContractInvoice(
     .first<{ invoice_id: string }>();
   if (overlap) throw new AdminAuthError(409, 'contract_period_already_invoiced');
 
-  let snapshot: Record<string, unknown> = {};
-  try {
-    const parsed = JSON.parse(String(contract.snapshot_json ?? '{}')) as unknown;
-    if (parsed && typeof parsed === 'object') snapshot = parsed as Record<string, unknown>;
-  } catch {
-    snapshot = {};
-  }
   let storedScope: unknown = {};
   try {
     storedScope = JSON.parse(String(contract.scope_json ?? '{}'));
   } catch {
     storedScope = {};
   }
-  const scope = normalizeScope(snapshot.scope ?? storedScope);
+  const scope = normalizeScope(storedScope);
+  let rules: CommercialDiscountRule[] = [];
+  try {
+    rules = JSON.parse(String(contract.discount_rules_json ?? '[]')) as CommercialDiscountRule[];
+  } catch {
+    rules = [];
+  }
+  const taxRateBps = Math.min(10000, Math.max(0, Math.round(Number(contract.tax_rate_bps) || 0)));
+  const pricing = calculateCommercialPricing({
+    scope,
+    serviceType: 'commercial',
+    taxRateBps,
+    agreementTerm: normalizedAgreementTerm(contract.agreement_term),
+    agreementStartDate: String(contract.agreement_start_date ?? contract.start_date ?? ''),
+    agreementEndDate: String(contract.agreement_end_date ?? ''),
+    discountRules: rules,
+    legacyDiscountCents: Number(contract.discount_cents) || 0,
+    firstInvoice,
+    periodStart,
+  });
+  let contractTaxSnapshot: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(String(contract.tax_snapshot_json ?? '{}')) as unknown;
+    if (parsed && typeof parsed === 'object') contractTaxSnapshot = parsed as Record<string, unknown>;
+  } catch {
+    contractTaxSnapshot = {};
+  }
   const lines: Array<Record<string, unknown>> = [];
   let recurringSubtotal = 0;
   for (const location of scope.locations) {
@@ -1418,30 +2412,31 @@ export async function generateContractInvoice(
     throw new AdminAuthError(409, 'contract_has_no_recurring_lines');
   }
   if (lines.length === 0) throw new AdminAuthError(409, 'contract_has_no_invoice_lines');
-  const subtotal = recurringSubtotal + oneTimeSubtotal;
-  const discount = firstInvoice
-    ? Math.min(subtotal, Math.max(0, Math.round(Number(contract.discount_cents) || 0)))
-    : 0;
-  if (discount > 0) {
+  for (const discount of pricing.appliedDiscounts) {
+    if (discount.amountCents <= 0) continue;
     lines.push({
-      description: 'Approved proposal discount',
+      description:
+        discount.offer === 'custom'
+          ? 'Approved proposal discount'
+          : `${discount.label} (${(discount.rateBps / 100).toFixed(2)}%)`,
       quantity: 1,
-      unitAmountCents: discount,
+      unitAmountCents: discount.amountCents,
       kind: 'discount',
     });
   }
-  const taxRateBps = Math.min(10000, Math.max(0, Math.round(Number(contract.tax_rate_bps) || 0)));
-  const taxable = Math.max(0, subtotal - discount);
-  const tax = Math.round((taxable * taxRateBps) / 10000);
+  const tax = firstInvoice ? pricing.taxCents : pricing.ongoingTaxCents;
+  const taxLabel = String(contract.tax_jurisdiction_label ?? '');
   if (tax > 0) {
     lines.push({
-      description: `Sales tax (${(taxRateBps / 100).toFixed(2)}%)`,
+      description: `Sales tax (${(taxRateBps / 100).toFixed(2)}%${taxLabel ? ` ${taxLabel}` : ''})`,
       quantity: 1,
       unitAmountCents: tax,
       kind: 'tax',
     });
   }
-  const expectedTotalCents = taxable + tax;
+  const expectedTotalCents = firstInvoice
+    ? pricing.firstInvoiceTotalCents
+    : pricing.ongoingInvoiceTotalCents;
   if (
     firstInvoice &&
     Number(contract.first_invoice_total_cents) > 0 &&
@@ -1449,9 +2444,35 @@ export async function generateContractInvoice(
   ) {
     throw new AdminAuthError(409, 'contract_snapshot_mismatch');
   }
+  if (
+    !firstInvoice &&
+    Number(contract.ongoing_invoice_total_cents) > 0 &&
+    expectedTotalCents !== Number(contract.ongoing_invoice_total_cents)
+  ) {
+    throw new AdminAuthError(409, 'contract_snapshot_mismatch');
+  }
   const issueDate = branchToday(contract.branch_id ? String(contract.branch_id) : null);
-  const dueDate = paymentTermsDueDate(issueDate, String(contract.payment_terms ?? 'Net 15'));
+  // The first invoice is due immediately. Net 15 (only when approved) applies
+  // to subsequent invoices, so a proposal screenshot cannot create two
+  // contradictory deadlines.
+  const dueDate = firstInvoice
+    ? issueDate
+    : paymentTermsDueDate(issueDate, String(contract.payment_terms ?? 'Net 15'));
   const timestamp = new Date().toISOString();
+  const firstCleaningRule = rules.find((rule) => rule.offer === 'first_cleaning_10');
+  const firstCleaningApplied = pricing.appliedDiscounts.some(
+    (discount) => discount.offer === 'first_cleaning_10' && discount.scope === 'first_cleaning',
+  );
+  const exceptionApprovedBy =
+    firstCleaningRule?.eligibility &&
+    typeof firstCleaningRule.eligibility.exceptionApprovedByAdminUserId === 'string'
+      ? firstCleaningRule.eligibility.exceptionApprovedByAdminUserId
+      : null;
+  const exceptionReason =
+    firstCleaningRule?.eligibility &&
+    typeof firstCleaningRule.eligibility.exceptionReason === 'string'
+      ? firstCleaningRule.eligibility.exceptionReason
+      : '';
   let invoice: { id: string; number: string; totalCents: number };
   try {
     invoice = await createInvoice(db, actor, {
@@ -1468,11 +2489,77 @@ export async function generateContractInvoice(
           .prepare('UPDATE invoices SET commercial_contract_id = ?, updated_at = ? WHERE id = ?')
           .bind(contractId, timestamp, created.id),
         db
+          .prepare('UPDATE invoices SET tax_snapshot_json = ? WHERE id = ?')
+          .bind(
+            JSON.stringify({
+              ...(contractTaxSnapshot as Record<string, unknown>),
+              invoice: {
+                firstInvoice,
+                rateBps: taxRateBps,
+                taxableBaseCents: firstInvoice
+                  ? pricing.firstInvoiceTaxableBaseCents
+                  : pricing.ongoingTaxableBaseCents,
+                taxCents: tax,
+                treatment: String(contract.tax_treatment ?? ''),
+                jurisdictionLabel: taxLabel,
+              },
+            }),
+            created.id,
+          ),
+        db
           .prepare(
             `INSERT INTO commercial_contract_invoices (id, contract_id, invoice_id, period_start, period_end)
              VALUES (?, ?, ?, ?, ?)`,
           )
           .bind(`ci_${crypto.randomUUID()}`, contractId, created.id, periodStart, periodEnd),
+        ...pricing.appliedDiscounts.map((discount) =>
+          db
+            .prepare(
+              `INSERT INTO commercial_discount_applications
+               (id, customer_id, proposal_id, contract_id, invoice_id, offer, rate_bps, scope, pool,
+                base_cents, amount_cents, service_period_start, service_period_end, eligibility_json,
+                rule_version, status, exception_approved_by_admin_user_id, exception_reason)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'applied', ?, ?)`,
+            )
+            .bind(
+              `cda_${crypto.randomUUID()}`,
+              contract.customer_id,
+              contract.proposal_id,
+              contractId,
+              created.id,
+              discount.offer,
+              discount.rateBps,
+              discount.scope,
+              discount.pool,
+              discount.baseCents,
+              discount.amountCents,
+              periodStart,
+              periodEnd,
+              JSON.stringify({
+                ...(discount.offer === 'first_cleaning_10' && firstCleaningRule?.eligibility
+                  ? firstCleaningRule.eligibility
+                  : {}),
+                ruleVersion: pricing.ruleVersion,
+              }),
+              pricing.ruleVersion,
+              discount.offer === 'first_cleaning_10' && discount.scope === 'first_cleaning'
+                ? exceptionApprovedBy
+                : null,
+              discount.offer === 'first_cleaning_10' && discount.scope === 'first_cleaning'
+                ? exceptionReason
+                : '',
+            ),
+        ),
+        ...(firstCleaningApplied
+          ? [
+              db
+                .prepare(
+                  `UPDATE commercial_contracts SET first_cleaning_redeemed_at = COALESCE(first_cleaning_redeemed_at, ?),
+                     updated_at = ? WHERE id = ?`,
+                )
+                .bind(timestamp, timestamp, contractId),
+            ]
+          : []),
         db
           .prepare(
             `UPDATE commercial_contracts SET last_invoice_at = ?, next_invoice_date = ?, updated_at = ?
@@ -1482,7 +2569,11 @@ export async function generateContractInvoice(
       ],
     });
   } catch (error) {
-    if (/unique|constraint/i.test((error as Error).message ?? '')) {
+    const message = (error as Error).message ?? '';
+    if (/idx_commercial_first_cleaning_once|commercial_discount_applications.*first_cleaning/i.test(message)) {
+      throw new AdminAuthError(409, 'first_cleaning_already_redeemed');
+    }
+    if (/unique|constraint/i.test(message)) {
       throw new AdminAuthError(409, 'contract_period_already_invoiced');
     }
     throw error;

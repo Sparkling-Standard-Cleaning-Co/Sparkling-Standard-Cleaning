@@ -1,7 +1,12 @@
-// Commercial accounts, custom proposal builder, agreement sending and billing.
+﻿// Commercial accounts, custom proposal builder, agreement sending and billing.
 // Shared admin authentication is server-enforced; this module uses the CSRF
 // token exposed by the main admin controller.
 import { adminConfirm } from './admin-dialog';
+import {
+  COMMERCIAL_TAX_CLASS_LABELS,
+  COMMERCIAL_TAX_REGISTRATION,
+  type CommercialTaxClass,
+} from '../lib/commercial/tax';
 import {
   COMMERCIAL_SERVICE_LABELS,
   PAYMENT_ARRANGEMENT_LABELS,
@@ -19,11 +24,17 @@ interface CommercialScope {
     areas: Array<{
       name: string;
       notes: string;
-      tasks: Array<{ name: string; frequency: string; monthlyCents: number }>;
+      tasks: Array<{
+        name: string;
+        frequency: string;
+        monthlyCents: number;
+        visitsPerMonth: number;
+        taxClass?: string;
+      }>;
     }>;
   }>;
-  oneTimeCharges: Array<{ label: string; amountCents: number }>;
-  addOns: Array<{ label: string; amountCents: number; recurring: boolean }>;
+  oneTimeCharges: Array<{ label: string; amountCents: number; category: string; taxClass?: string }>;
+  addOns: Array<{ label: string; amountCents: number; recurring: boolean; taxClass?: string }>;
   supplies: string;
   equipment: string;
   crewRequirements: string;
@@ -45,6 +56,9 @@ interface CommercialState {
   editingProposal: Record<string, unknown> | null;
   scope: CommercialScope;
   propertyId: string;
+  taxPreview: Record<string, unknown> | null;
+  taxRegistration: Record<string, unknown> | null;
+  exemptions: Array<Record<string, unknown>>;
 }
 
 function escUi(value: unknown): string {
@@ -103,10 +117,94 @@ interface CommercialScheduleContext {
 let commercialScheduleState: CommercialScheduleContext | null = null;
 
 let commercialPacketAssets: Array<Record<string, unknown>> = [];
+let commercialAssetFamilies: Array<Record<string, unknown>> = [];
 let commercialPacketDeliveries: Array<Record<string, unknown>> = [];
 let commercialPacketLoaded = false;
 let commercialPacketLoading = false;
 let commercialPacketPreview: Record<string, unknown> | null = null;
+
+const AGREEMENT_TERM_OPTIONS = [
+  ['month_to_month', 'Month-to-month (0%)'],
+  ['six_month', 'Six-month agreement (5%)'],
+  ['annual', 'Annual agreement (7.5%)'],
+  ['custom', 'Custom owner-approved term'],
+] as const;
+
+function commercialDiscountRuleFromForm(): Array<Record<string, unknown>> {
+  const checked = (name: string): boolean =>
+    document.querySelector<HTMLInputElement>(`[data-commercial-field="${name}"]`)?.checked ?? false;
+  const proposal = commercialState.editingProposal ?? {};
+  const rules: Array<Record<string, unknown>> = [];
+  if (checked('discountFirstCleaning')) rules.push({ offer: 'first_cleaning_10' });
+  if (checked('discountSixMonth')) rules.push({ offer: 'six_month_5' });
+  if (checked('discountAnnual')) rules.push({ offer: 'annual_7_5' });
+  if (checked('discountChurch')) rules.push({ offer: 'church_10' });
+  if (checked('discountPriceMatch')) {
+    const priceMatch = (proposal.priceMatch ?? {}) as Record<string, unknown>;
+    if (priceMatch.id) {
+      rules.push({
+        offer: 'price_match',
+        rateBps: Number(priceMatch.approved_rate_bps ?? priceMatch.approvedRateBps ?? 0),
+        priceMatchId: String(priceMatch.id),
+      });
+    }
+  }
+  return rules;
+}
+
+function commercialInternalCostFromForm(): Record<string, number> {
+  const value = (name: string): number | undefined => {
+    const raw = document.querySelector<HTMLInputElement>(`[data-commercial-field="${name}"]`)?.value;
+    if (raw === undefined || raw === '') return undefined;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  };
+  const cost: Record<string, number> = {};
+  const laborHours = value('costLaborHours');
+  if (laborHours !== undefined) cost.laborHours = laborHours;
+  const laborRate = value('costLaborRate');
+  if (laborRate !== undefined) cost.laborCostPerHourCents = Math.round(laborRate * 100);
+  for (const [field, key] of [
+    ['costPayrollBurden', 'payrollBurdenBps'],
+    ['costWorkersComp', 'workersCompBps'],
+    ['costQualityAllowance', 'qualityAllowanceBps'],
+    ['costPaymentProcessing', 'paymentProcessingBps'],
+    ['costAdminOverhead', 'adminOverheadBps'],
+  ] as const) {
+    const parsed = value(field);
+    if (parsed !== undefined) cost[key] = Math.round(parsed * 100);
+  }
+  for (const [field, key] of [
+    ['costSupplies', 'suppliesCents'],
+    ['costEquipment', 'equipmentCents'],
+    ['costTravel', 'travelCents'],
+    ['costSupervision', 'supervisionCents'],
+  ] as const) {
+    const parsed = value(field);
+    if (parsed !== undefined) cost[key] = Math.round(parsed * 100);
+  }
+  return cost;
+}
+
+function commercialPriceMatchFromForm(): Record<string, unknown> | null {
+  const value = (name: string): string =>
+    document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+      `[data-commercial-field="${name}"]`,
+    )?.value.trim() ?? '';
+  const competitorName = value('priceMatchCompetitor');
+  if (!competitorName) return null;
+  return {
+    competitorName,
+    proposalDate: value('priceMatchDate'),
+    scopeSummary: value('priceMatchScope'),
+    frequency: value('priceMatchFrequency'),
+    quotedAmountCents: Math.round(Number(value('priceMatchQuoted') || 0) * 100),
+    comparableAmountCents: Math.round(Number(value('priceMatchComparable') || 0) * 100),
+    approvedRateBps: Math.round(Number(value('priceMatchRate') || 0) * 100),
+    notes: value('priceMatchNotes'),
+    status: 'approved',
+  };
+}
 
 const COMMERCIAL_PACKET_PRESETS: Record<
   string,
@@ -158,6 +256,9 @@ let commercialState: CommercialState = {
   editingProposal: null,
   scope: emptyCommercialScope(),
   propertyId: '',
+  taxPreview: null,
+  taxRegistration: null,
+  exemptions: [],
 };
 
 function commercialSetStatus(message: string, kind: 'info' | 'error' | 'success' = 'info'): void {
@@ -223,6 +324,7 @@ export async function loadCommercial(): Promise<void> {
     facilities?: Array<Record<string, unknown>>;
     proposals?: Array<Record<string, unknown>>;
     contracts?: Array<Record<string, unknown>>;
+    taxRegistration?: Record<string, unknown>;
   }>('/api/admin/commercial');
   commercialState = {
     ...commercialState,
@@ -233,6 +335,9 @@ export async function loadCommercial(): Promise<void> {
     contracts: data.contracts ?? [],
     editingId: '',
     editingProposal: null,
+    taxPreview: null,
+    taxRegistration: (data.taxRegistration as Record<string, unknown> | undefined) ?? null,
+    exemptions: [],
   };
   commercialSetStatus('');
   renderCommercial();
@@ -444,20 +549,25 @@ async function loadCommercialPacketTools(force = false): Promise<void> {
   if (commercialPacketLoading || (commercialPacketLoaded && !force)) return;
   commercialPacketLoading = true;
   try {
-    const [assets, deliveries] = await Promise.all([
+    const [assets, deliveries, families] = await Promise.all([
       commercialApi<{ assets?: Array<Record<string, unknown>> }>(
         '/api/admin/commercial?view=sales_assets',
       ),
       commercialApi<{ deliveries?: Array<Record<string, unknown>> }>(
         '/api/admin/commercial?view=deliveries',
       ),
+      commercialApi<{ families?: Array<Record<string, unknown>> }>(
+        '/api/admin/commercial-assets?view=families',
+      ),
     ]);
     commercialPacketAssets = assets.assets ?? [];
     commercialPacketDeliveries = deliveries.deliveries ?? [];
+    commercialAssetFamilies = families.families ?? [];
     commercialPacketLoaded = true;
   } catch {
     commercialPacketAssets = [];
     commercialPacketDeliveries = [];
+    commercialAssetFamilies = [];
   } finally {
     commercialPacketLoading = false;
     renderCommercialPacketTools();
@@ -472,15 +582,83 @@ function renderCommercialPacketTools(): void {
     return;
   }
   const assetRows = commercialPacketAssets
+    .filter((asset) => {
+      const kind = String(asset.kind ?? '');
+      return (
+        String(asset.visibility ?? '') !== 'private' &&
+        !kind.startsWith('private_') &&
+        !['walkthrough_form', 'inspection_form'].includes(kind)
+      );
+    })
     .map((asset) => {
       const id = String(asset.id ?? '');
-      const privateAsset =
-        String(asset.visibility ?? '') === 'private' ||
-        String(asset.kind ?? '').startsWith('private_') ||
-        ['walkthrough_form', 'inspection_form'].includes(String(asset.kind ?? ''));
-      return `<label class="admin-check"><input type="checkbox" data-packet-asset value="${escUi(id)}"${privateAsset ? ' data-private="true"' : ''} /> <span>${escUi(asset.title)}${privateAsset ? ' <span class="admin-status">Private</span>' : ''}</span><br /><span class="admin-muted">${escUi(asset.kind)} - ${escUi(asset.filename)}</span></label>`;
+      const version = String(asset.version_label ?? '');
+      return `<label class="admin-check"><input type="checkbox" data-packet-asset value="${escUi(id)}" /> <span>${escUi(asset.title)}${version ? ` <span class="admin-status">${escUi(version)}</span>` : ''}</span><br /><span class="admin-muted">${escUi(asset.kind)} - ${escUi(asset.filename)}</span></label>`;
     })
     .join('');
+  const assetLibrary = commercialAssetFamilies
+    .map((family) => {
+      const active = (family.active ?? null) as Record<string, unknown> | null;
+      const versions = Array.isArray(family.versions) ? (family.versions as Array<Record<string, unknown>>) : [];
+      const familyKey = String(family.familyKey ?? '');
+      const kind = String(family.kind ?? '');
+      const confidentiality = String(family.confidentiality ?? '');
+      const versionRows = versions
+        .map((version) => {
+          const isActive = String(version.status) === 'active';
+          return `<tr>
+            <td>${escUi(version.version_label || '(unlabelled)')}${isActive ? ' <span class="admin-status">Active</span>' : ''}<br /><span class="admin-muted">${escUi(version.filename)} · ${escUi(version.created_at)}</span></td>
+            <td>${escUi(version.status)}${version.archived_reason ? `<br /><span class="admin-muted">${escUi(version.archived_reason)}</span>` : ''}</td>
+            <td><div class="admin-actions">
+              <button class="btn btn--ghost btn--small" type="button" data-commercial-action="asset-preview" data-id="${escUi(version.id)}">Preview</button>
+              <a class="btn btn--ghost btn--small" href="/api/admin/commercial-assets?view=download&id=${encodeURIComponent(String(version.id))}">Download</a>
+              ${isActive ? '' : `<button class="btn btn--ghost btn--small" type="button" data-commercial-action="asset-restore" data-id="${escUi(version.id)}" data-replace-current="${active ? 'true' : 'false'}">Restore</button>`}
+            </div>
+            ${isActive ? '' : `<details style="margin-top:.35rem;"><summary>Map to family / set version</summary><form class="admin-form admin-form--grid" data-commercial-asset-family data-id="${escUi(version.id)}" style="max-width:none;"><label>Family key <input name="familyKey" value="${escUi(familyKey)}" /></label><label>Version label <input name="versionLabel" value="${escUi(version.version_label ?? '')}" /></label><div class="admin-actions"><button class="btn btn--ghost btn--small" type="submit">Save mapping</button></div></form></details>`}
+            </td>
+          </tr>`;
+        })
+        .join('');
+      return `<details class="admin-record" style="margin-bottom:.6rem;">
+        <summary><strong>${escUi(family.title || kind)}</strong> <span class="admin-muted">${escUi(kind)} · ${escUi(familyKey)} · ${Array.isArray(family.versions) ? family.versions.length : 0} version(s)</span>${confidentiality !== 'customer_facing' ? ` <span class="admin-status">${escUi(confidentiality)}</span>` : ''}</summary>
+        ${active ? `<p class="admin-muted">Active: ${escUi(active.version_label)} · ${escUi(active.filename)} · SHA-256 ${escUi(String(active.sha256 ?? '').slice(0, 16))}…</p>` : '<p class="admin-status">No active version.</p>'}
+        <div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Version</th><th>Status</th><th>Actions</th></tr></thead><tbody>${versionRows}</tbody></table></div>
+        <div class="admin-form admin-form--grid">
+          <form class="admin-form admin-form--grid" data-commercial-asset-replace data-id="${escUi(active?.id ?? '')}" style="grid-column:1/-1;max-width:none;">
+            <label>Replace active PDF <input type="file" name="file" accept="application/pdf" required /></label>
+            <label>New version label <input name="versionLabel" placeholder="Version 3.1" required /></label>
+            <label>Effective date <input name="effectiveDate" type="date" /></label>
+            <label>Notes <input name="notes" placeholder="Reason for replacement" /></label>
+            <div class="admin-field--wide admin-actions"><button class="btn btn--secondary btn--small" type="submit" ${active ? '' : 'disabled'}>Replace active version</button></div>
+          </form>
+          ${active ? `<form class="admin-form admin-form--grid" data-commercial-asset-archive data-id="${escUi(active.id)}" style="grid-column:1/-1;max-width:none;">
+            <label>Archive reason <input name="reason" placeholder="Superseded, withdrawn, incorrect version" /></label>
+            <div class="admin-actions"><button class="btn btn--ghost btn--small" type="submit">Archive active version</button></div>
+          </form>` : ''}
+        </div>
+      </details>`;
+    })
+    .join('');
+  const privateAssets = commercialPacketAssets.filter((asset) => {
+    const kind = String(asset.kind ?? '');
+    return String(asset.visibility ?? '') === 'private' || kind.startsWith('private_');
+  });
+  const vendorAssetRows = privateAssets
+    .map((asset) => `<label class="admin-check"><input type="checkbox" data-vendor-asset value="${escUi(asset.id)}" /> <span>${escUi(asset.title)} <span class="admin-status">${escUi(asset.version_label || 'private')}</span></span><br /><span class="admin-muted">${escUi(asset.kind)} - ${escUi(asset.filename)}</span></label>`)
+    .join('');
+  const vendorPanel = `<details class="admin-detail-toggle" style="margin-top:1rem;" data-vendor-delivery>
+    <summary>Authorized vendor credential delivery</summary>
+    <p class="admin-muted">Certificates, W-9s, bonds and registration records are never added to a general marketing packet. Record the authorized recipient and purpose, then send only the selected private documents.</p>
+    ${vendorAssetRows || '<p class="admin-muted">No private vendor documents are registered.</p>'}
+    <div class="admin-form admin-form--grid">
+      <label>Recipient name <input data-vendor-field="recipientName" /></label>
+      <label>Recipient email <input type="email" data-vendor-field="recipientEmail" /></label>
+      <label>Organization <input data-vendor-field="recipientOrganization" /></label>
+      <label>Purpose <input data-vendor-field="purpose" placeholder="Vendor onboarding verification" /></label>
+    </div>
+    <div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-commercial-action="send-vendor-documents">Send authorized vendor documents</button></div>
+  </details>`;
+  const assetPreview = '<div data-commercial-asset-preview style="margin-top:1rem;"></div>';
   const customerOptions = commercialState.customers
     .map((customer) => `<option value="${escUi(customer.id)}" data-email="${escUi(customer.email ?? '')}" data-name="${escUi(commercialCustomerLabel(customer))}">${escUi(commercialCustomerLabel(customer))}</option>`)
     .join('');
@@ -528,6 +706,11 @@ function renderCommercialPacketTools(): void {
     ${preview}
     <h4>Recent packet deliveries</h4>
     ${deliveryRows || '<p class="admin-muted">No packet deliveries recorded.</p>'}
+    <h4 style="margin-top:1rem;">Commercial asset library</h4>
+    <p class="admin-muted">One active version per logical document family. Replacement is atomic; historical versions and R2 bytes are preserved. Preview opens full-size in this workspace.</p>
+    ${assetLibrary || '<p class="admin-muted">No asset families registered.</p>'}
+    ${assetPreview}
+    ${vendorPanel}
     ${commercialPacketUploadForm()}
   `;
   if (commercialPacketPreview?.html) {
@@ -553,8 +736,12 @@ function commercialPacketUploadForm(): string {
         <option value="other">Other</option>
       </select></label>
       <label>Title <input name="title" required /></label>
+      <label>Family key <input name="familyKey" placeholder="leave_behind" /></label>
+      <label>Version label <input name="versionLabel" placeholder="Version 3.1" /></label>
+      <label>Packet role <input name="packetRole" placeholder="leave_behind, capability, vendor_packet" /></label>
       <label>Effective date <input name="effectiveDate" type="date" /></label>
       <label>Expiration date <input name="expirationDate" type="date" /></label>
+      <label class="admin-field--wide">Notes <input name="notes" placeholder="Owner review notes" /></label>
       <div class="admin-field--wide admin-actions"><button class="btn btn--secondary btn--small" type="submit">Upload PDF</button></div>
     </form>
   </details>`;
@@ -579,6 +766,9 @@ function packetFormValues(): Record<string, unknown> {
     introduction: document.querySelector<HTMLTextAreaElement>('[data-packet-introduction]')?.value.trim() ?? '',
     assetIds,
     includePrivate,
+    ...(Array.isArray(commercialPacketPreview?.snapshot)
+      ? { expectedSnapshot: commercialPacketPreview.snapshot }
+      : {}),
   };
 }
 
@@ -597,11 +787,59 @@ async function uploadCommercialAsset(form: HTMLFormElement): Promise<void> {
   await loadCommercialPacketTools(true);
 }
 
+async function replaceCommercialAssetUi(form: HTMLFormElement): Promise<void> {
+  const data = new FormData(form);
+  data.set('replacesId', form.dataset.id ?? '');
+  const csrf = (window as unknown as { __ssAdminCsrf?: string }).__ssAdminCsrf ?? '';
+  const response = await fetch('/api/admin/commercial-assets', {
+    method: 'POST',
+    headers: { 'X-CSRF-Token': csrf },
+    body: data,
+  });
+  const payload = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!response.ok || !payload.ok) throw new Error(payload.error ?? 'asset_replace_failed');
+  commercialSetStatus('Active document replaced. The prior version remains in history.', 'success');
+  commercialPacketLoaded = false;
+  await loadCommercialPacketTools(true);
+}
+
+async function archiveCommercialAssetUi(form: HTMLFormElement): Promise<void> {
+  const reason = new FormData(form).get('reason')?.toString().trim() ?? '';
+  await commercialApi('/api/admin/commercial-assets', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'archive', id: form.dataset.id ?? '', reason }),
+  });
+  commercialSetStatus('Document version archived. Its bytes and history remain available.', 'success');
+  commercialPacketLoaded = false;
+  await loadCommercialPacketTools(true);
+}
+
 function commercialScopeFromProposal(proposal: Record<string, unknown>): CommercialScope {
   const scope = (proposal.scope ?? {}) as Partial<CommercialScope>;
+  const locations = Array.isArray(scope.locations)
+    ? scope.locations.map((location) => ({
+        ...location,
+        areas: Array.isArray(location.areas)
+          ? location.areas.map((area) => ({
+              ...area,
+              tasks: Array.isArray(area.tasks)
+                ? area.tasks.map((task) => ({
+                    ...task,
+                    visitsPerMonth: Number(task.visitsPerMonth) > 0 ? Number(task.visitsPerMonth) : 1,
+                  }))
+                : [],
+            }))
+          : [],
+      }))
+    : [];
   return {
-    locations: Array.isArray(scope.locations) ? scope.locations : [],
-    oneTimeCharges: Array.isArray(scope.oneTimeCharges) ? scope.oneTimeCharges : [],
+    locations,
+    oneTimeCharges: Array.isArray(scope.oneTimeCharges)
+      ? scope.oneTimeCharges.map((charge) => ({
+          ...charge,
+          category: String(charge.category ?? 'other'),
+        }))
+      : [],
     addOns: Array.isArray(scope.addOns) ? scope.addOns : [],
     supplies: String(scope.supplies ?? ''),
     equipment: String(scope.equipment ?? ''),
@@ -613,21 +851,48 @@ function commercialScopeFromProposal(proposal: Record<string, unknown>): Commerc
   };
 }
 
+function commercialTaxClassOptions(selected: unknown): string {
+  return (Object.keys(COMMERCIAL_TAX_CLASS_LABELS) as CommercialTaxClass[])
+    .map(
+      (value) =>
+        `<option value="${escUi(value)}"${String(selected ?? '') === value ? ' selected' : ''}>${escUi(COMMERCIAL_TAX_CLASS_LABELS[value])}</option>`,
+    )
+    .join('');
+}
+
 function commercialTaskRow(
   taskIndex: number,
-  task: { name: string; frequency: string; monthlyCents: number },
+  task: {
+    name: string;
+    frequency: string;
+    monthlyCents: number;
+    visitsPerMonth: number;
+    taxClass?: string;
+  },
 ): string {
   return `<tr data-commercial-task data-task-index="${taskIndex}">
     <td><input data-task-field="name" value="${escUi(task.name)}" placeholder="Task" /></td>
     <td><input data-task-field="frequency" value="${escUi(task.frequency)}" placeholder="e.g. 3x weekly" /></td>
+    <td><input data-task-field="visits" type="number" min="1" max="31" step="1" value="${escUi(task.visitsPerMonth || 1)}" /></td>
     <td><input data-task-field="monthly" type="number" min="0" step="0.01" value="${escUi(commercialDollars(task.monthlyCents))}" /></td>
+    <td><select data-task-field="taxClass">${commercialTaxClassOptions(task.taxClass)}</select></td>
     <td><button class="btn btn--ghost btn--small" type="button" data-commercial-action="remove-task" data-task="${taskIndex}">Remove</button></td>
   </tr>`;
 }
 
 function commercialAreaBlock(
   areaIndex: number,
-  area: { name: string; notes: string; tasks: Array<{ name: string; frequency: string; monthlyCents: number }> },
+  area: {
+    name: string;
+    notes: string;
+    tasks: Array<{
+      name: string;
+      frequency: string;
+      monthlyCents: number;
+      visitsPerMonth: number;
+      taxClass?: string;
+    }>;
+  },
 ): string {
   const rows = area.tasks
     .map((task, taskIndex) => commercialTaskRow(taskIndex, task))
@@ -637,7 +902,7 @@ function commercialAreaBlock(
       <label>Area / room group <input data-area-field="name" value="${escUi(area.name)}" placeholder="Offices, restrooms, lobby" /></label>
       <label>Area notes <input data-area-field="notes" value="${escUi(area.notes)}" /></label>
     </div>
-    <div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Task</th><th>Frequency</th><th>Price / period</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Task</th><th>Frequency</th><th>Visits / month</th><th>Price / period</th><th>Sales-tax treatment</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-commercial-action="add-task">Add task</button><button class="btn btn--ghost btn--small" type="button" data-commercial-action="remove-area">Remove area</button></div>
   </div>`;
 }
@@ -662,11 +927,116 @@ function commercialLocationBlock(
 
 function commercialChargeRow(
   index: number,
-  charge: { label: string; amountCents: number },
+  charge: { label: string; amountCents: number; category: string; taxClass?: string },
 ): string {
-  return `<tr data-commercial-charge data-charge-index="${index}"><td><input data-charge-field="label" value="${escUi(charge.label)}" placeholder="Charge description" /></td><td><input data-charge-field="amount" type="number" min="0" step="0.01" value="${escUi(commercialDollars(charge.amountCents))}" /></td><td><button class="btn btn--ghost btn--small" type="button" data-commercial-action="remove-charge" data-charge="${index}">Remove</button></td></tr>`;
+  const categories = [
+    ['cleaning', 'Cleaning service'],
+    ['addon', 'Add-on'],
+    ['fee', 'Fee'],
+    ['travel', 'Travel'],
+    ['other', 'Other / non-service'],
+  ];
+  return `<tr data-commercial-charge data-charge-index="${index}"><td><input data-charge-field="label" value="${escUi(charge.label)}" placeholder="Charge description" /></td><td><select data-charge-field="category">${categories.map(([value, label]) => `<option value="${value}"${charge.category === value ? ' selected' : ''}>${label}</option>`).join('')}</select></td><td><input data-charge-field="amount" type="number" min="0" step="0.01" value="${escUi(commercialDollars(charge.amountCents))}" /></td><td><select data-charge-field="taxClass">${commercialTaxClassOptions(charge.taxClass)}</select></td><td><button class="btn btn--ghost btn--small" type="button" data-commercial-action="remove-charge" data-charge="${index}">Remove</button></td></tr>`;
 }
 
+function commercialCurrentCustomerId(): string {
+  return (
+    commercialState.editingProposal?.customer_id?.toString() ??
+    document.querySelector<HTMLSelectElement>('[data-commercial-field="customerId"]')?.value ??
+    ''
+  );
+}
+
+function commercialCurrentPropertyId(): string {
+  return (
+    document.querySelector<HTMLSelectElement>('[data-commercial-field="propertyId"]')?.value ??
+    commercialState.editingProposal?.property_id?.toString() ??
+    ''
+  );
+}
+
+function commercialCurrentServiceType(): string {
+  return (
+    document.querySelector<HTMLSelectElement>('[data-commercial-field="serviceType"]')?.value ??
+    commercialState.editingProposal?.service_type?.toString() ??
+    'commercial'
+  );
+}
+
+async function refreshCommercialTaxPreview(): Promise<void> {
+  const customerId = commercialCurrentCustomerId();
+  const target = document.querySelector<HTMLElement>('[data-commercial-tax-panel]');
+  if (!target) return;
+  if (!customerId) {
+    target.textContent = 'Choose a customer and facility to determine the service-location tax jurisdiction.';
+    return;
+  }
+  try {
+    const [preview, exemptions] = await Promise.all([
+      commercialPost({
+        action: 'preview_tax',
+        customerId,
+        propertyId: commercialCurrentPropertyId(),
+        serviceType: commercialCurrentServiceType(),
+        scope: collectCommercialScope(),
+      }),
+      commercialApi<{ exemptions?: Array<Record<string, unknown>> }>(
+        `/api/admin/commercial?view=tax_exemptions&customerId=${encodeURIComponent(customerId)}`,
+      ).catch(() => ({ exemptions: [] as Array<Record<string, unknown>> })),
+    ]);
+    commercialState.taxPreview = (preview.tax as Record<string, unknown> | undefined) ?? null;
+    commercialState.exemptions = exemptions.exemptions ?? [];
+    renderCommercialTaxPanel();
+  } catch (error) {
+    target.textContent = friendlyUi(error);
+    target.dataset.state = 'error';
+  }
+}
+
+function renderCommercialTaxPanel(): void {
+  const target = document.querySelector<HTMLElement>('[data-commercial-tax-panel]');
+  if (!target) return;
+  const tax = commercialState.taxPreview;
+  const proposal = commercialState.editingProposal;
+  const registration = commercialState.taxRegistration ?? { ...COMMERCIAL_TAX_REGISTRATION };
+  const jurisdiction = (tax?.jurisdiction ?? {}) as Record<string, unknown>;
+  const treatment = String(tax?.treatment ?? '');
+  const ratePercent = Number(tax?.rateBps ?? 0) / 100;
+  const canPublish = tax?.canPublish === true;
+  const exemptionRows = commercialState.exemptions
+    .map(
+      (row) =>
+        `<li><strong>${escUi(row.certificate_number || 'No certificate number')}</strong> — ${escUi(titleUi(String(row.status ?? 'pending')))}${row.expiration_date ? ` — expires ${escUi(row.expiration_date)}` : ''}${row.document_reference ? ` — ${escUi(row.document_reference)}` : ''} <button class="btn btn--ghost btn--small" type="button" data-commercial-action="revoke-tax-exemption" data-exemption="${escUi(row.id)}">Revoke</button></li>`,
+    )
+    .join('');
+  const override = (proposal?.taxOverride ?? {}) as Record<string, unknown>;
+  target.innerHTML = `<div class="admin-record" style="margin:0;">
+    <h4 style="margin-top:0;">Service-location sales tax</h4>
+    <p><strong>Jurisdiction:</strong> ${escUi(String(jurisdiction.label ?? 'Not established'))} &middot;
+      <strong>Rate:</strong> ${ratePercent > 0 ? `${ratePercent.toFixed(2)}%` : '0.00%'} &middot;
+      <strong>Status:</strong> ${escUi(titleUi(treatment || 'not calculated'))} &middot;
+      <strong>Publishable:</strong> ${canPublish ? 'yes' : 'no'}</p>
+    <p class="admin-muted">${escUi(String(tax?.note ?? 'Tax is determined from the verified facility address and the classification of each service line.'))}</p>
+    ${jurisdiction.source ? `<p class="admin-muted">Rate source: ${escUi(String(jurisdiction.source))}${jurisdiction.effectiveThrough ? `; verified through ${escUi(String(jurisdiction.effectiveThrough))}` : ''}</p>` : ''}
+    ${treatment === 'review_required' ? '<p class="admin-status" data-state="error">Tax review is required. Classify every service line or record a documented owner override before publishing.</p>' : ''}
+    ${treatment === 'exempt' ? '<p class="admin-status" data-state="success">Exempt sale using a current certificate. Confirm the exempt organization pays directly.</p>' : ''}
+    <p class="admin-muted"><strong>Registration:</strong> ${escUi(String(registration.label ?? 'Florida sales-tax registration not verified in this system'))}. ${escUi(String(registration.ownerAction ?? ''))}</p>
+    <details class="admin-detail-toggle" style="margin-top:0.75rem;"><summary>Private exemption certificate (owner only)</summary>
+      <p class="admin-muted">The 10% church discount is not a tax exemption. A current Florida Consumer's Certificate of Exemption (Form DR-14) is required, and the exempt organization must pay directly. Certificate data is private.</p>
+      <ul>${exemptionRows || '<li>No exemption certificate recorded.</li>'}</ul>
+      <div class="admin-form admin-form--grid">
+        <label>Certificate number <input data-tax-exemption-field="certificateNumber" /></label>
+        <label>Status <select data-tax-exemption-field="status"><option value="verified">Verified</option><option value="pending">Pending</option><option value="expired">Expired</option><option value="missing">Missing</option></select></label>
+        <label>Effective date <input data-tax-exemption-field="effectiveDate" type="date" /></label>
+        <label>Expiration date <input data-tax-exemption-field="expirationDate" type="date" /></label>
+        <label class="admin-field--wide">Private document reference <input data-tax-exemption-field="documentReference" placeholder="Private R2 key or owner record reference" /></label>
+        <label class="admin-field--wide">Notes <textarea data-tax-exemption-field="notes" rows="2"></textarea></label>
+      </div>
+      <div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-commercial-action="save-tax-exemption">Save exemption certificate</button></div>
+    </details>
+    ${override.zeroTax ? '<p class="admin-muted">Documented owner override recorded. Reason and evidence are retained with the proposal.</p>' : ''}
+  </div>`;
+}
 async function renderCommercialEditor(): Promise<void> {
   const target = document.querySelector<HTMLElement>('[data-commercial-editor]');
   if (!target) return;
@@ -679,7 +1049,7 @@ async function renderCommercialEditor(): Promise<void> {
   const addOns = scope.addOns
     .map(
       (addOn, index) =>
-        `<tr data-commercial-addon data-addon-index="${index}"><td><input data-addon-field="label" value="${escUi(addOn.label)}" /></td><td><input data-addon-field="amount" type="number" min="0" step="0.01" value="${escUi(commercialDollars(addOn.amountCents))}" /></td><td><label><input type="checkbox" data-addon-field="recurring"${addOn.recurring ? ' checked' : ''} /> Recurring</label></td><td><button class="btn btn--ghost btn--small" type="button" data-commercial-action="remove-addon" data-addon="${index}">Remove</button></td></tr>`,
+        `<tr data-commercial-addon data-addon-index="${index}"><td><input data-addon-field="label" value="${escUi(addOn.label)}" /></td><td><input data-addon-field="amount" type="number" min="0" step="0.01" value="${escUi(commercialDollars(addOn.amountCents))}" /></td><td><label><input type="checkbox" data-addon-field="recurring"${addOn.recurring ? ' checked' : ''} /> Recurring</label></td><td><select data-addon-field="taxClass">${commercialTaxClassOptions(addOn.taxClass)}</select></td><td><button class="btn btn--ghost btn--small" type="button" data-commercial-action="remove-addon" data-addon="${index}">Remove</button></td></tr>`,
     )
     .join('');
   const customerOptions = commercialState.customers
@@ -692,6 +1062,61 @@ async function renderCommercialEditor(): Promise<void> {
   const revisionAllowed = Boolean(proposal) && status !== 'accepted' && status !== 'archived';
   const serviceType = (String(proposal?.service_type ?? 'commercial') as CommercialServiceType) || 'commercial';
   const defaultTerms = String(proposal?.terms ?? '') || standardCommercialTerms(serviceType);
+  const agreementTerm = String(proposal?.agreement_term ?? 'month_to_month');
+  const activeRules = Array.isArray(proposal?.discountRules)
+    ? (proposal.discountRules as Array<Record<string, unknown>>)
+    : [];
+  const hasOffer = (offer: string): boolean =>
+    activeRules.some((rule) => String(rule.offer) === offer);
+  const priceMatch = (proposal?.priceMatch ?? {}) as Record<string, unknown>;
+  const internalCost = (proposal?.internalCost ?? {}) as Record<string, unknown>;
+  const margin = (proposal?.margin ?? {}) as Record<string, unknown>;
+  const marginWarnings = Array.isArray(margin.warnings) ? (margin.warnings as string[]) : [];
+  const marginPercent = (bps: unknown): string =>
+    Number.isFinite(Number(bps)) ? `${(Number(bps) / 100).toFixed(1)}%` : 'not calculated';
+  const pricingSummary = `<div class="admin-record" style="margin:0.75rem 0;">
+    <p><strong>First invoice savings:</strong> ${moneyUi(proposal?.first_invoice_discount_cents ?? 0)} &middot;
+    <strong>Ongoing savings:</strong> ${moneyUi(proposal?.recurring_discount_cents ?? 0)} &middot;
+    <strong>First invoice:</strong> ${moneyUi(proposal?.first_invoice_total_cents ?? 0)} &middot;
+    <strong>Ongoing invoice:</strong> ${moneyUi(proposal?.ongoing_invoice_total_cents ?? 0)}</p>
+    <p class="admin-muted">Savings: ${escUi((proposal?.appliedOfferLabels as string[] | undefined)?.join(', ') || 'none applied')}. At most one discount applies to each eligible service charge; the largest eligible discount controls.</p>
+  </div>`;
+  const marginPanel = proposal
+    ? `<details class="admin-detail-toggle" style="margin-top:0.75rem;"><summary>Internal profitability review (owner only)</summary>
+      <p class="admin-muted">Net recurring revenue after savings: <strong>${moneyUi(margin.netRevenueCents ?? 0)}</strong>; gross margin: <strong>${marginPercent(margin.grossMarginBps)}</strong>; operating margin after allocated overhead: <strong>${marginPercent(margin.operatingMarginBps)}</strong>.</p>
+      ${marginWarnings.length ? `<p class="admin-status" data-state="error">Review required: ${escUi(marginWarnings.join(', '))}</p>` : '<p class="admin-muted">No margin threshold warning recorded.</p>'}
+      <div class="admin-form admin-form--grid">
+        <label>Estimated labor hours <input data-commercial-field="costLaborHours" type="number" min="0" step="0.01" value="${escUi(internalCost.laborHours ?? '')}" /></label>
+        <label>Labor cost / hour $ <input data-commercial-field="costLaborRate" type="number" min="0" step="0.01" value="${escUi(internalCost.laborCostPerHourCents ? Number(internalCost.laborCostPerHourCents) / 100 : '')}" /></label>
+        <label>Payroll burden % <input data-commercial-field="costPayrollBurden" type="number" min="0" step="0.01" value="${escUi(internalCost.payrollBurdenBps ? Number(internalCost.payrollBurdenBps) / 100 : '')}" /></label>
+        <label>Workers comp % <input data-commercial-field="costWorkersComp" type="number" min="0" step="0.01" value="${escUi(internalCost.workersCompBps ? Number(internalCost.workersCompBps) / 100 : '')}" /></label>
+        <label>Supplies $ <input data-commercial-field="costSupplies" type="number" min="0" step="0.01" value="${escUi(internalCost.suppliesCents ? Number(internalCost.suppliesCents) / 100 : '')}" /></label>
+        <label>Equipment allocation $ <input data-commercial-field="costEquipment" type="number" min="0" step="0.01" value="${escUi(internalCost.equipmentCents ? Number(internalCost.equipmentCents) / 100 : '')}" /></label>
+        <label>Travel $ <input data-commercial-field="costTravel" type="number" min="0" step="0.01" value="${escUi(internalCost.travelCents ? Number(internalCost.travelCents) / 100 : '')}" /></label>
+        <label>Supervision $ <input data-commercial-field="costSupervision" type="number" min="0" step="0.01" value="${escUi(internalCost.supervisionCents ? Number(internalCost.supervisionCents) / 100 : '')}" /></label>
+        <label>Quality correction allowance % <input data-commercial-field="costQualityAllowance" type="number" min="0" step="0.01" value="${escUi(internalCost.qualityAllowanceBps ? Number(internalCost.qualityAllowanceBps) / 100 : '')}" /></label>
+        <label>Payment processing % <input data-commercial-field="costPaymentProcessing" type="number" min="0" step="0.01" value="${escUi(internalCost.paymentProcessingBps ? Number(internalCost.paymentProcessingBps) / 100 : '')}" /></label>
+        <label>Allocated admin overhead % <input data-commercial-field="costAdminOverhead" type="number" min="0" step="0.01" value="${escUi(internalCost.adminOverheadBps ? Number(internalCost.adminOverheadBps) / 100 : '')}" /></label>
+      </div>
+      <p class="admin-muted">These figures are internal only. Customer proposals and signed agreements never include cost or margin calculations.</p>
+    </details>`
+    : '';
+  const priceMatchPanel = proposal
+    ? `<details class="admin-detail-toggle" style="margin-top:0.75rem;"><summary>Competitive price match review</summary>
+      <p class="admin-muted">Owner approval is required. A price match competes with other savings on the same charge; it is not stacked on top.</p>
+      <div class="admin-form admin-form--grid">
+        <label>Competitor <input data-commercial-field="priceMatchCompetitor" value="${escUi(priceMatch.competitor_name ?? priceMatch.competitorName ?? '')}" /></label>
+        <label>Proposal date <input data-commercial-field="priceMatchDate" type="date" value="${escUi(priceMatch.competitor_proposal_date ?? priceMatch.proposalDate ?? '')}" /></label>
+        <label>Frequency <input data-commercial-field="priceMatchFrequency" value="${escUi(priceMatch.frequency ?? '')}" /></label>
+        <label>Competitor quoted $ <input data-commercial-field="priceMatchQuoted" type="number" min="0" step="0.01" value="${escUi(priceMatch.quoted_amount_cents ? Number(priceMatch.quoted_amount_cents) / 100 : '')}" /></label>
+        <label>Comparable scope value $ <input data-commercial-field="priceMatchComparable" type="number" min="0" step="0.01" value="${escUi(priceMatch.comparable_amount_cents ? Number(priceMatch.comparable_amount_cents) / 100 : '')}" /></label>
+        <label>Approved adjustment % <input data-commercial-field="priceMatchRate" type="number" min="0" step="0.01" value="${escUi(priceMatch.approved_rate_bps ? Number(priceMatch.approved_rate_bps) / 100 : '')}" /></label>
+        <label class="admin-field--wide">Comparable scope summary <textarea data-commercial-field="priceMatchScope" rows="2">${escUi(priceMatch.scope_summary ?? priceMatch.scopeSummary ?? '')}</textarea></label>
+        <label class="admin-field--wide">Owner notes <textarea data-commercial-field="priceMatchNotes" rows="2">${escUi(priceMatch.supporting_notes ?? priceMatch.notes ?? '')}</textarea></label>
+      </div>
+      <div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-commercial-action="save-price-match">Save approved price match</button></div>
+    </details>`
+    : '<p class="admin-muted">Save the proposal draft before recording a competitive price match.</p>';
   target.innerHTML = `<div class="admin-card">
     <div class="admin-detail-head"><h3>${proposal ? `Proposal ${escUi(proposal.proposal_number)} (v${escUi(proposal.version)})` : 'New commercial proposal'}</h3><div class="admin-actions">${commercialState.editingId ? '<button class="btn btn--secondary btn--small" type="button" data-commercial-action="preview">Preview / print</button>' : ''}<button class="btn btn--ghost btn--small" type="button" data-commercial-action="close-editor">Close</button></div></div>
     <div class="admin-form admin-form--grid">
@@ -711,21 +1136,42 @@ async function renderCommercialEditor(): Promise<void> {
       <label>Billing frequency <select data-commercial-field="billingFrequency">${['monthly', 'quarterly', 'semiannual', 'annual', 'per_visit'].map((value) => `<option value="${value}"${String(proposal?.billing_frequency ?? 'monthly') === value ? ' selected' : ''}>${escUi(titleUi(value))}</option>`).join('')}</select></label>
       <label>Payment terms <input data-commercial-field="paymentTerms" value="${escUi(proposal?.payment_terms ?? 'Net 15')}" /></label>
       <label>Payment arrangement <select data-commercial-field="paymentArrangement">${(Object.keys(PAYMENT_ARRANGEMENT_LABELS) as PaymentArrangement[]).map((value) => `<option value="${value}"${String(proposal?.payment_arrangement ?? 'pay_now') === value ? ' selected' : ''}>${escUi(PAYMENT_ARRANGEMENT_LABELS[value])}</option>`).join('')}</select></label>
-      <label>Tax rate % <input data-commercial-field="taxRateBps" type="number" min="0" max="100" step="0.01" value="${escUi((Number(proposal?.tax_rate_bps ?? 0) / 100).toFixed(2))}" /></label>
-      <label>Discount $ <input data-commercial-field="discount" type="number" min="0" step="0.01" value="${escUi(commercialDollars(proposal?.discount_cents ?? 0))}" /></label>
+      <label>Agreement term <select data-commercial-field="agreementTerm">${AGREEMENT_TERM_OPTIONS.map(([value, label]) => `<option value="${value}"${agreementTerm === value ? ' selected' : ''}>${label}</option>`).join('')}</select></label>
+      <label>Agreement start <input data-commercial-field="agreementStartDate" type="date" value="${escUi(proposal?.agreement_start_date ?? '')}" /></label>
+      <label>Custom term end <input data-commercial-field="agreementEndDate" type="date" value="${escUi(proposal?.agreement_end_date ?? '')}" /></label>
+      <div class="admin-field--wide" data-commercial-tax-panel>Select a facility and service lines to determine the service-location tax jurisdiction.</div>
       <label>Expiration date <input data-commercial-field="expirationDate" type="date" value="${escUi(proposal?.expiration_date ?? '')}" /></label>
       <label class="admin-field--wide"><span><input type="checkbox" data-commercial-field="accessCustody"${Number(proposal?.access_custody ?? 0) === 1 ? ' checked' : ''} /> Sparkling Standard will retain keys, fobs, badges or access cards</span></label>
     </div>
+    <h4>Commercial savings</h4>
+    <p class="admin-muted">Select eligible offers. The server applies at most one discount to each service charge and uses the largest eligible rate. First cleaning applies to the first eligible cleaning occurrence, not the whole first invoice.</p>
+    <div class="admin-form admin-form--grid">
+      <label><span><input type="checkbox" data-commercial-field="discountFirstCleaning"${hasOffer('first_cleaning_10') ? ' checked' : ''} /> 10% first commercial cleaning</span></label>
+      <label><span><input type="checkbox" data-commercial-field="discountSixMonth"${hasOffer('six_month_5') ? ' checked' : ''} /> 5% six-month agreement</span></label>
+      <label><span><input type="checkbox" data-commercial-field="discountAnnual"${hasOffer('annual_7_5') ? ' checked' : ''} /> 7.5% annual agreement</span></label>
+      <label><span><input type="checkbox" data-commercial-field="discountChurch"${hasOffer('church_10') ? ' checked' : ''} /> 10% church cleaning</span></label>
+      <label><span><input type="checkbox" data-commercial-field="discountPriceMatch"${hasOffer('price_match') ? ' checked' : ''}${priceMatch.id ? '' : ' disabled'} /> Competitive price match</span></label>
+      <label>Manual owner exception $ <input data-commercial-field="discount" type="number" min="0" step="0.01" value="${escUi(commercialDollars(proposal?.discount_cents ?? 0))}" /></label>
+    </div>
+    ${pricingSummary}
+    <details class="admin-detail-toggle" style="margin-top:0.75rem;"><summary>Sales-tax override (owner only)</summary>
+      <p class="admin-muted">A zero-tax override is only for a documented, legally justified exception. It requires a reason and supporting evidence. An unresolved classification cannot be published without this documented override.</p>
+      <label><span><input type="checkbox" data-commercial-field="taxOverrideZero"${proposal?.taxOverride && (proposal.taxOverride as Record<string, unknown>).zeroTax === true ? ' checked' : ''} /> Apply a documented zero-tax override</span></label>
+      <label>Override reason <textarea data-commercial-field="taxOverrideReason" rows="2">${escUi((proposal?.taxOverride as Record<string, unknown> | undefined)?.reason ?? '')}</textarea></label>
+      <label>Supporting evidence / reference <textarea data-commercial-field="taxOverrideEvidence" rows="2">${escUi((proposal?.taxOverride as Record<string, unknown> | undefined)?.evidence ?? '')}</textarea></label>
+    </details>
+    ${marginPanel}
+    ${priceMatchPanel}
     <label>Proposal introduction <textarea data-commercial-field="notes" rows="2">${escUi(proposal?.notes ?? '')}</textarea></label>
     <h4>Locations, areas and tasks</h4>
-    <p class="admin-muted">Each task carries its own frequency and price per billing period. One-time charges are added separately. The server recalculates all totals.</p>
+    <p class="admin-muted">Each task carries its own frequency, visits per month and price per billing period. One-time charges are added separately. The server recalculates all totals.</p>
     ${locations || '<p class="admin-muted">Add the first facility location.</p>'}
     <div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-commercial-action="add-location">Add location</button></div>
     <h4>One-time charges</h4>
-    <div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Description</th><th>Amount</th><th></th></tr></thead><tbody>${charges}</tbody></table></div>
+    <div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Description</th><th>Category</th><th>Amount</th><th>Sales-tax treatment</th><th></th></tr></thead><tbody>${charges}</tbody></table></div>
     <div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-commercial-action="add-charge">Add one-time charge</button></div>
     <h4>Add-ons</h4>
-    <div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Add-on</th><th>Amount</th><th>Recurring</th><th></th></tr></thead><tbody>${addOns}</tbody></table></div>
+    <div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Add-on</th><th>Amount</th><th>Recurring</th><th>Sales-tax treatment</th><th></th></tr></thead><tbody>${addOns}</tbody></table></div>
     <div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-commercial-action="add-addon">Add add-on</button></div>
     <div class="admin-form admin-form--grid">
       <label>Supplies responsibility <input data-commercial-field="supplies" value="${escUi(scope.supplies)}" /></label>
@@ -744,6 +1190,7 @@ async function renderCommercialEditor(): Promise<void> {
       ${revisionAllowed ? '<button class="btn btn--ghost btn--small" type="button" data-commercial-action="revision">Create revision</button>' : ''}
     </div>
   </div>`;
+  void refreshCommercialTaxPreview();
 }
 
 function collectCommercialScope(): CommercialScope {
@@ -757,16 +1204,26 @@ function collectCommercialScope(): CommercialScope {
     locationEl.querySelectorAll<HTMLElement>('[data-commercial-area]').forEach((areaEl) => {
       const areaField = (name: string): string =>
         areaEl.querySelector<HTMLInputElement>(`[data-area-field="${name}"]`)?.value.trim() ?? '';
-      const tasks: Array<{ name: string; frequency: string; monthlyCents: number }> = [];
+      const tasks: Array<{
+        name: string;
+        frequency: string;
+        monthlyCents: number;
+        visitsPerMonth: number;
+        taxClass?: string;
+      }> = [];
       areaEl.querySelectorAll<HTMLElement>('[data-commercial-task]').forEach((taskEl) => {
         const taskField = (name: string): string =>
-          taskEl.querySelector<HTMLInputElement>(`[data-task-field="${name}"]`)?.value.trim() ?? '';
+          taskEl.querySelector<HTMLInputElement | HTMLSelectElement>(
+            `[data-task-field="${name}"]`,
+          )?.value.trim() ?? '';
         const name = taskField('name');
         if (!name) return;
         tasks.push({
           name,
           frequency: taskField('frequency'),
           monthlyCents: Math.round(Number(taskField('monthly') || 0) * 100),
+          visitsPerMonth: Math.max(1, Math.min(31, Math.round(Number(taskField('visits') || 1)))),
+          taxClass: taskField('taxClass'),
         });
       });
       areas.push({ name: areaField('name'), notes: areaField('notes'), tasks });
@@ -781,10 +1238,13 @@ function collectCommercialScope(): CommercialScope {
   });
   document.querySelectorAll<HTMLElement>('[data-commercial-charge]').forEach((row) => {
     const label = row.querySelector<HTMLInputElement>('[data-charge-field="label"]')?.value.trim() ?? '';
+    const category =
+      row.querySelector<HTMLSelectElement>('[data-charge-field="category"]')?.value ?? 'other';
     const amount = Math.round(
       Number(row.querySelector<HTMLInputElement>('[data-charge-field="amount"]')?.value ?? 0) * 100,
     );
-    if (label || amount > 0) scope.oneTimeCharges.push({ label, amountCents: amount });
+    const taxClass = row.querySelector<HTMLSelectElement>('[data-charge-field="taxClass"]')?.value ?? '';
+    if (label || amount > 0) scope.oneTimeCharges.push({ label, amountCents: amount, category, taxClass });
   });
   document.querySelectorAll<HTMLElement>('[data-commercial-addon]').forEach((row) => {
     const label = row.querySelector<HTMLInputElement>('[data-addon-field="label"]')?.value.trim() ?? '';
@@ -792,7 +1252,8 @@ function collectCommercialScope(): CommercialScope {
       Number(row.querySelector<HTMLInputElement>('[data-addon-field="amount"]')?.value ?? 0) * 100,
     );
     const recurring = row.querySelector<HTMLInputElement>('[data-addon-field="recurring"]')?.checked ?? false;
-    if (label || amount > 0) scope.addOns.push({ label, amountCents: amount, recurring });
+    const taxClass = row.querySelector<HTMLSelectElement>('[data-addon-field="taxClass"]')?.value ?? '';
+    if (label || amount > 0) scope.addOns.push({ label, amountCents: amount, recurring, taxClass });
   });
   const value = (name: string): string =>
     document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
@@ -824,6 +1285,10 @@ function stashCommercialFields(): void {
     payment_arrangement: value('paymentArrangement'),
     tax_rate_bps: Math.round(Number(value('taxRateBps') || 0) * 100),
     discount_cents: Math.round(Number(value('discount') || 0) * 100),
+    agreement_term: value('agreementTerm'),
+    agreement_start_date: value('agreementStartDate'),
+    agreement_end_date: value('agreementEndDate'),
+    discountRules: commercialDiscountRuleFromForm(),
     expiration_date: value('expirationDate'),
     notes: value('notes'),
     terms: value('terms'),
@@ -840,6 +1305,19 @@ function stashCommercialFields(): void {
   };
 }
 
+function commercialTaxOverrideFromForm(): Record<string, unknown> | null {
+  const zeroTax =
+    document.querySelector<HTMLInputElement>('[data-commercial-field="taxOverrideZero"]')?.checked ??
+    false;
+  if (!zeroTax) return null;
+  const value = (name: string): string =>
+    document.querySelector<HTMLTextAreaElement>(`[data-commercial-field="${name}"]`)?.value.trim() ?? '';
+  return {
+    zeroTax: true,
+    reason: value('taxOverrideReason'),
+    evidence: value('taxOverrideEvidence'),
+  };
+}
 function commercialPayload(): Record<string, unknown> {
   const value = (name: string): string =>
     document.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
@@ -853,8 +1331,16 @@ function commercialPayload(): Record<string, unknown> {
     billingFrequency: value('billingFrequency'),
     paymentTerms: value('paymentTerms'),
     paymentArrangement: value('paymentArrangement') || 'pay_now',
-    taxRateBps: Math.round(Number(value('taxRateBps') || 0) * 100),
+    taxOverride: commercialTaxOverrideFromForm(),
     discountCents: Math.round(Number(value('discount') || 0) * 100),
+    agreementTerm: value('agreementTerm') || 'month_to_month',
+    agreementStartDate: value('agreementStartDate'),
+    agreementEndDate: value('agreementEndDate'),
+    discountRules: commercialDiscountRuleFromForm(),
+    ...(commercialState.editingProposal?.priceMatch
+      ? { priceMatch: commercialState.editingProposal.priceMatch }
+      : {}),
+    internalCost: commercialInternalCostFromForm(),
     expirationDate: value('expirationDate'),
     notes: value('notes'),
     terms: value('terms'),
@@ -1321,6 +1807,63 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
     const editor = document.querySelector<HTMLElement>('[data-commercial-editor]');
     if (editor) editor.innerHTML = '';
   }
+  if (action === 'save-price-match') {
+    if (!commercialState.editingId) {
+      commercialSetStatus('Save the proposal draft before recording a price match.', 'error');
+      return;
+    }
+    const match = commercialPriceMatchFromForm();
+    if (!match) {
+      commercialSetStatus('Enter the competitor and comparable scope before saving a price match.', 'error');
+      return;
+    }
+    run(
+      commercialPost({
+        action: 'save_price_match',
+        proposalId: commercialState.editingId,
+        ...match,
+      }).then(async () => {
+        commercialSetStatus('Approved price match recorded. Select the price-match offer and save the proposal.', 'success');
+        await openCommercialProposal(commercialState.editingId);
+      }),
+    );
+  }
+  if (action === 'save-tax-exemption') {
+    const customerId = commercialCurrentCustomerId();
+    const field = (name: string): string =>
+      document.querySelector<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(
+        `[data-tax-exemption-field="${name}"]`,
+      )?.value.trim() ?? '';
+    if (!customerId) {
+      commercialSetStatus('Choose the customer before saving a tax-exemption certificate.', 'error');
+      return;
+    }
+    run(
+      commercialPost({
+        action: 'save_tax_exemption',
+        customerId,
+        certificateNumber: field('certificateNumber'),
+        status: field('status') || 'pending',
+        effectiveDate: field('effectiveDate'),
+        expirationDate: field('expirationDate'),
+        documentReference: field('documentReference'),
+        notes: field('notes'),
+      }).then(async () => {
+        commercialSetStatus('Private exemption certificate record saved.', 'success');
+        await refreshCommercialTaxPreview();
+      }),
+    );
+  }
+  if (action === 'revoke-tax-exemption') {
+    const exemptionId = target?.dataset.exemption ?? '';
+    if (!exemptionId) return;
+    run(
+      commercialPost({ action: 'revoke_tax_exemption', id: exemptionId }).then(async () => {
+        commercialSetStatus('Exemption certificate revoked. Tax will apply unless another current certificate is verified.', 'success');
+        await refreshCommercialTaxPreview();
+      }),
+    );
+  }
   if (action === 'save' || action === 'save-publish') {
     commercialState.scope = collectCommercialScope();
     run(saveCommercialProposal(action === 'save-publish'));
@@ -1344,18 +1887,93 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
     if (action === 'remove-location') commercialState.scope.locations.splice(locationIndex, 1);
     if (action === 'add-area') location?.areas.push({ name: '', notes: '', tasks: [] });
     if (action === 'remove-area') location?.areas.splice(areaIndex, 1);
-    if (action === 'add-task') location?.areas[areaIndex]?.tasks.push({ name: '', frequency: '', monthlyCents: 0 });
+    if (action === 'add-task') location?.areas[areaIndex]?.tasks.push({ name: '', frequency: '', monthlyCents: 0, visitsPerMonth: 1 });
     if (action === 'remove-task') location?.areas[areaIndex]?.tasks.splice(taskIndex, 1);
     void renderCommercialEditor();
   }
   if (action === 'add-charge' || action === 'remove-charge' || action === 'add-addon' || action === 'remove-addon') {
     stashCommercialFields();
     commercialState.scope = collectCommercialScope();
-    if (action === 'add-charge') commercialState.scope.oneTimeCharges.push({ label: '', amountCents: 0 });
+    if (action === 'add-charge') commercialState.scope.oneTimeCharges.push({ label: '', amountCents: 0, category: 'other' });
     if (action === 'remove-charge') commercialState.scope.oneTimeCharges.splice(Number(target?.dataset.charge ?? 0), 1);
     if (action === 'add-addon') commercialState.scope.addOns.push({ label: '', amountCents: 0, recurring: true });
     if (action === 'remove-addon') commercialState.scope.addOns.splice(Number(target?.dataset.addon ?? 0), 1);
     void renderCommercialEditor();
+  }
+  if (action === 'asset-preview') {
+    const previewPanel = document.querySelector<HTMLElement>('[data-commercial-asset-preview]');
+    if (previewPanel) {
+      previewPanel.innerHTML = `<div class="admin-record" style="padding:0;">
+        <div class="admin-detail-head" style="padding:.65rem .8rem;"><strong>Full-size asset preview</strong><button class="btn btn--ghost btn--small" type="button" data-commercial-action="asset-preview-close">Close preview</button></div>
+        <iframe title="Commercial asset full-size preview" src="/api/admin/commercial-assets?view=preview&id=${encodeURIComponent(id)}" style="width:100%;height:85vh;border:0;background:#fff;"></iframe>
+      </div>`;
+      previewPanel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }
+  if (action === 'asset-preview-close') {
+    const previewPanel = document.querySelector<HTMLElement>('[data-commercial-asset-preview]');
+    if (previewPanel) previewPanel.innerHTML = '';
+  }
+  if (action === 'asset-restore') {
+    const replaceCurrent = target?.dataset.replaceCurrent === 'true';
+    void adminConfirm({
+      title: 'Restore this document version?',
+      body: `<p>${replaceCurrent ? 'The current active version will be archived and this version will become active.' : 'This version will become the active version for its family.'}</p>`,
+      confirmLabel: 'Restore version',
+    }).then((ok) => {
+      if (!ok) return;
+      run(
+        commercialApi('/api/admin/commercial-assets', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'restore', id, replaceCurrent }),
+        }).then(() => {
+          commercialSetStatus('Document version restored. One active version remains.', 'success');
+          commercialPacketLoaded = false;
+          return loadCommercialPacketTools(true);
+        }),
+      );
+    });
+  }
+  if (action === 'send-vendor-documents') {
+    const field = (name: string): string =>
+      document.querySelector<HTMLInputElement>(`[data-vendor-field="${name}"]`)?.value.trim() ?? '';
+    const assetIds = [...document.querySelectorAll<HTMLInputElement>('[data-vendor-asset]:checked')].map((input) => input.value);
+    if (!field('recipientEmail') || !field('purpose')) {
+      commercialSetStatus('Enter the authorized recipient email and documented purpose.', 'error');
+      return;
+    }
+    if (assetIds.length === 0) {
+      commercialSetStatus('Select the private vendor documents to send.', 'error');
+      return;
+    }
+    void adminConfirm({
+      title: 'Send authorized vendor documents?',
+      body: `<p>Send ${assetIds.length} private vendor document${assetIds.length === 1 ? '' : 's'} to <strong>${escUi(field('recipientEmail'))}</strong> for the recorded purpose.</p><p>This is not a marketing packet.</p>`,
+      confirmLabel: 'Send documents',
+    }).then((ok) => {
+      if (!ok) return;
+      run(
+        commercialApi<{ status?: string; error?: string }>('/api/admin/commercial-assets', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'send_vendor_documents',
+            recipientName: field('recipientName'),
+            recipientEmail: field('recipientEmail'),
+            recipientOrganization: field('recipientOrganization'),
+            purpose: field('purpose'),
+            assetIds,
+          }),
+        }).then((result) => {
+          commercialSetStatus(
+            result.status === 'sent'
+              ? 'Vendor documents accepted by the email provider.'
+              : `Vendor documents not sent: ${String(result.status ?? result.error ?? 'unknown')}.`,
+            result.status === 'sent' ? 'success' : 'error',
+          );
+          return loadCommercialPacketTools(true);
+        }),
+      );
+    });
   }
   if (action === 'packet-preset') {
     const preset = COMMERCIAL_PACKET_PRESETS[target?.dataset.preset ?? ''];
@@ -1476,10 +2094,32 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
   }
   if (action === 'contract') {
     run(
-      commercialPost({ action: 'create_contract', proposalId: id }).then(() => {
+      (async () => {
+        try {
+          await commercialPost({ action: 'create_contract', proposalId: id });
+        } catch (error) {
+          if (!String((error as Error).message).includes('first_cleaning_already_redeemed')) {
+            throw error;
+          }
+          const reason = window.prompt(
+            'This customer already received the first-cleaning savings. Record the owner exception reason to activate this contract, or cancel.',
+          );
+          if (!reason?.trim()) {
+            commercialSetStatus(
+              'Contract not activated. The first-cleaning savings was already redeemed and no owner exception was recorded.',
+              'error',
+            );
+            return;
+          }
+          await commercialPost({
+            action: 'create_contract',
+            proposalId: id,
+            firstCleaningExceptionReason: reason.trim(),
+          });
+        }
         commercialSetStatus('Commercial contract created.', 'success');
-        return loadCommercial();
-      }),
+        await loadCommercial();
+      })(),
     );
   }
   if (action === 'approve-invoice-arrangement') {
@@ -1596,6 +2236,20 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
   if (!select) return;
   const property = document.querySelector<HTMLSelectElement>('[data-commercial-field="propertyId"]');
   if (property) property.innerHTML = commercialPropOptions('', select.value);
+  void refreshCommercialTaxPreview();
+});
+
+document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventListener('change', (event) => {
+  const target = event.target as HTMLElement;
+  if (
+    target.closest('[data-commercial-field="propertyId"]') ||
+    target.closest('[data-commercial-field="serviceType"]') ||
+    target.closest('[data-task-field="taxClass"]') ||
+    target.closest('[data-charge-field="taxClass"]') ||
+    target.closest('[data-addon-field="taxClass"]')
+  ) {
+    void refreshCommercialTaxPreview();
+  }
 });
 
 document.querySelector<HTMLInputElement>('[data-commercial-facility-search]')?.addEventListener('input', (event) => {
@@ -1610,6 +2264,36 @@ document.querySelector<HTMLElement>('[data-admin-view="commercial"]')?.addEventL
   if (form.matches('[data-commercial-asset-form]')) {
     event.preventDefault();
     void uploadCommercialAsset(form).catch((error) => commercialSetStatus(friendlyUi(error), 'error'));
+    return;
+  }
+  if (form.matches('[data-commercial-asset-replace]')) {
+    event.preventDefault();
+    void replaceCommercialAssetUi(form).catch((error) => commercialSetStatus(friendlyUi(error), 'error'));
+    return;
+  }
+  if (form.matches('[data-commercial-asset-archive]')) {
+    event.preventDefault();
+    void archiveCommercialAssetUi(form).catch((error) => commercialSetStatus(friendlyUi(error), 'error'));
+    return;
+  }
+  if (form.matches('[data-commercial-asset-family]')) {
+    event.preventDefault();
+    const data = new FormData(form);
+    void commercialApi('/api/admin/commercial-assets', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'assign_family',
+        id: form.dataset.id ?? '',
+        familyKey: data.get('familyKey'),
+        versionLabel: data.get('versionLabel'),
+      }),
+    })
+      .then(() => {
+        commercialSetStatus('Document family mapping saved.', 'success');
+        commercialPacketLoaded = false;
+        return loadCommercialPacketTools(true);
+      })
+      .catch((error) => commercialSetStatus(friendlyUi(error), 'error'));
     return;
   }
   if (form.matches('[data-commercial-facility-form]')) {

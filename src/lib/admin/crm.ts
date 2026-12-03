@@ -1,4 +1,4 @@
-import type { AdminActor } from './operations.ts';
+﻿import type { AdminActor } from './operations.ts';
 import { AdminAuthError, audit } from './operations.ts';
 import type { D1Database, D1PreparedStatement } from './d1.ts';
 import { hasPropertyInput, normalizePropertyInput, type NormalizedProperty } from './property-profile.ts';
@@ -760,6 +760,11 @@ export async function addProperty(
   }
   statements.push(propertyInsertStatement(db, { id, customerId, branchId: branch, property }));
   await runWriteBatch(db, statements);
+  await db
+    .prepare('UPDATE properties SET county = ?, county_source = ? WHERE id = ?')
+    .bind(property.county, property.countySource, id)
+    .run()
+    .catch(() => undefined);
   await audit(db, { actorUserId: actor.id, action: 'property.created', entityType: 'property', entityId: id });
   return { id };
 }
@@ -773,7 +778,7 @@ export async function updateProperty(
   const property = await db
     .prepare(
       `SELECT p.id, p.customer_id, p.status, p.line1, p.city, p.state, p.postal_code,
-              p.latitude, p.longitude, p.precision
+              p.county, p.county_source, p.latitude, p.longitude, p.precision
        FROM properties p
        JOIN customers c ON c.id = p.customer_id
        WHERE p.id = ? ${scope(actor, 'c.primary_branch_id').sql} LIMIT 1`,
@@ -787,6 +792,8 @@ export async function updateProperty(
       city: string;
       state: string;
       postal_code: string;
+      county: string | null;
+      county_source: string | null;
       latitude: number | null;
       longitude: number | null;
       precision: string;
@@ -805,6 +812,10 @@ export async function updateProperty(
       ? (property.precision as 'exact' | 'street' | 'approximate' | 'zip')
       : 'exact';
   }
+  if (!normalized.county && !input.county && !addressChanged) {
+    normalized.county = String(property.county ?? '');
+    normalized.countySource = String(property.county_source ?? '');
+  }
   const status =
     input.status === 'archived' ? 'archived' : input.status === 'active' ? 'active' : property.status;
   const statements: D1PreparedStatement[] = [];
@@ -813,6 +824,11 @@ export async function updateProperty(
   }
   statements.push(propertyUpdateStatement(db, { id: propertyId, status, property: normalized }));
   await runWriteBatch(db, statements);
+  await db
+    .prepare('UPDATE properties SET county = ?, county_source = ? WHERE id = ?')
+    .bind(normalized.county, normalized.countySource, propertyId)
+    .run()
+    .catch(() => undefined);
   await audit(db, { actorUserId: actor.id, action: 'property.updated', entityType: 'property', entityId: propertyId });
 }
 
