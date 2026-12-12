@@ -1358,10 +1358,23 @@ import {
                       <label>Exclusions <textarea name="serviceExclusions" rows="2" maxlength="4000"></textarea></label>
                       <label>Service date <input name="serviceDate" type="date" /></label>
                       <label>Arrival window <input name="arrivalWindow" maxlength="120" placeholder="8:00 a.m. to 10:00 a.m." /></label>
-                      <label>Price summary <input name="priceSummary" maxlength="2000" placeholder="$260.00" /></label>
+                      <label>Price summary (one-time total) <input name="priceSummary" maxlength="2000" placeholder="$260.00" /></label>
                       <label class="admin-field--wide">Line items <textarea name="priceLineItems" rows="2" maxlength="8000"></textarea></label>
                       <label>Tax <input name="priceTax" maxlength="1000" /></label>
                       <label>Discount <input name="priceDiscount" maxlength="1000" /></label>
+                    </div>
+                    <div class="admin-card" style="margin-top:.75rem;">
+                      <h4 style="margin:0 0 .35rem;">Recurring residential pricing</h4>
+                      <p class="admin-muted" style="margin:0 0 .75rem;">For recurring service, enter the initial Deep Cleaning price and the ongoing maintenance price separately. Both appear in the preview, signing page and executed agreement. Do not put the ongoing price in the one-time total.</p>
+                      <div class="admin-form admin-form--grid">
+                        <label>Initial Deep Cleaning price <input name="priceInitial" maxlength="200" placeholder="$335.00" /></label>
+                        <label>Recurring maintenance price per visit <input name="priceRecurringPerVisit" maxlength="200" placeholder="$180.00" /></label>
+                        <label>Recurring regular price per visit before discount <input name="priceRecurringRegular" maxlength="200" placeholder="$200.00" /></label>
+                        <label>Recurring discount per visit <input name="priceRecurringDiscount" maxlength="200" placeholder="$20.00" /></label>
+                        <label>Recurring discount label <input name="priceRecurringDiscountLabel" maxlength="300" placeholder="Community Support discount (10%)" /></label>
+                      </div>
+                    </div>
+                    <div class="admin-form admin-form--grid">
                       <label>Payment terms <textarea name="paymentTerms" rows="2" maxlength="4000"></textarea></label>
                       <label>Cancellation terms <textarea name="cancellationTerms" rows="2" maxlength="4000"></textarea></label>
                       <label class="admin-field--wide">Additional recipient instructions <textarea name="instructions" rows="2" maxlength="2000"></textarea></label>

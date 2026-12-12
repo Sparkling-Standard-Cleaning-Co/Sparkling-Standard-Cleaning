@@ -7768,6 +7768,11 @@ function documentSendPayload(): Record<string, unknown> {
     ['priceLineItems', 'price.line_items', 8000],
     ['priceTax', 'price.tax', 1000],
     ['priceDiscount', 'price.discount', 1000],
+    ['priceInitial', 'price.initial', 200],
+    ['priceRecurringPerVisit', 'price.recurring_per_visit', 200],
+    ['priceRecurringRegular', 'price.recurring_regular', 200],
+    ['priceRecurringDiscount', 'price.recurring_discount', 200],
+    ['priceRecurringDiscountLabel', 'price.recurring_discount_label', 300],
     ['paymentTerms', 'payment.terms', 4000],
     ['cancellationTerms', 'cancellation.terms', 4000],
   ];
@@ -8303,7 +8308,13 @@ async function openDocumentRequest(id: string): Promise<void> {
               .map((line) => `${esc(line.label)}: ${money(line.amountCents)}`)
               .join(' · ')
           : '';
-        pricingHtml = `<div class="admin-record"><p><strong>Signed price</strong> ${money(pricing.totalCents)} · Amount due now ${money(pricing.amountDueNowCents)}${Number(pricing.remainingBalanceCents) ? ` · Remaining ${money(pricing.remainingBalanceCents)}` : ''}</p>${pricing.propertyAddress ? `<p class="admin-muted">${esc(String(pricing.propertyAddress))}</p>` : ''}${lines ? `<p class="admin-muted">${lines}</p>` : ''}</div>`;
+        const recurring = pricing.recurring && typeof pricing.recurring === 'object'
+          ? (pricing.recurring as Record<string, unknown>)
+          : null;
+        const recurringText = recurring
+          ? ` · Recurring ${money(recurring.perVisitCents)} per ${esc(String(recurring.frequency || 'visit'))} visit${Number(recurring.discountCents) > 0 ? ` (regular ${money(recurring.regularPerVisitCents)}, discount ${money(recurring.discountCents)})` : ''}`
+          : '';
+        pricingHtml = `<div class="admin-record"><p><strong>Signed price</strong> ${money(pricing.totalCents)} · Amount due now ${money(pricing.amountDueNowCents)}${Number(pricing.remainingBalanceCents) ? ` · Remaining ${money(pricing.remainingBalanceCents)}` : ''}${recurringText}</p>${pricing.propertyAddress ? `<p class="admin-muted">${esc(String(pricing.propertyAddress))}</p>` : ''}${lines ? `<p class="admin-muted">${lines}</p>` : ''}</div>`;
       }
     } catch {
       pricingHtml = '';

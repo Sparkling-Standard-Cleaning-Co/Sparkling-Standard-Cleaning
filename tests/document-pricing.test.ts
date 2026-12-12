@@ -104,6 +104,37 @@ test('admin price entry becomes a persistent, structured snapshot', () => {
   assert.ok(pricingSnapshotText(snapshot).some((line) => line.includes('$335.00')));
 });
 
+test('admin recurring entry preserves the initial and per-visit prices separately', () => {
+  const snapshot = pricingSnapshotFromAdmin(
+    {
+      'price.initial': '$335.00',
+      'price.recurring_per_visit': '$180.00',
+      'price.recurring_regular': '$200.00',
+      'price.recurring_discount': '$20.00',
+      'price.recurring_discount_label': 'Community Support discount (10%)',
+      'price.tax': '$10.00',
+      'price.discount': '$15.00',
+      'property.address': '100 Example Street, Pensacola, FL 32502',
+    },
+    { serviceCode: 'recurring-residential', frequency: 'biweekly', paymentTerms: 'Initial visit due upon completion.' },
+  );
+  assert.equal(snapshot.totalCents, 33000);
+  assert.equal(snapshot.amountDueNowCents, 33000);
+  assert.equal(snapshot.basePriceCents, 33500);
+  assert.ok(snapshot.recurring);
+  assert.equal(snapshot.recurring.perVisitCents, 18000);
+  assert.equal(snapshot.recurring.regularPerVisitCents, 20000);
+  assert.equal(snapshot.recurring.discountCents, 2000);
+  assert.equal(snapshot.recurring.frequency, 'biweekly');
+  const variables = pricingDocumentVariables(snapshot);
+  assert.match(variables['price.summary'], /\$330\.00 total due for the initial visit/);
+  assert.match(variables['price.summary'], /\$180\.00 per biweekly visit/);
+  assert.match(variables['price.line_items'], /Initial Deep Cleaning: \$335\.00/);
+  assert.match(variables['price.line_items'], /Recurring rate: \$180\.00 per biweekly visit \(not charged today\)/);
+  const text = pricingSnapshotText(snapshot).join('\n');
+  assert.match(text, /Recurring rate: \$180\.00 per biweekly visit \(not charged today\)/);
+});
+
 test('a missing admin price is never invented', () => {
   const snapshot = pricingSnapshotFromAdmin({});
   assert.equal(snapshot.totalCents, null);

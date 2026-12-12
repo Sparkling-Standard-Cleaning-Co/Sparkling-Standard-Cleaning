@@ -376,13 +376,25 @@ export function pricingSnapshotFromAdmin(
   } = {},
 ): PricingSnapshot {
   const lineItems = pricingLinesFromText(fields['price.line_items']);
-  const summaryTotal = parseMoneyCents(fields['price.summary']);
   const tax = parseMoneyCents(fields['price.tax']) ?? 0;
   const discountRaw = parseMoneyCents(fields['price.discount']) ?? 0;
+  const initialPrice = parseMoneyCents(fields['price.initial']);
+  const recurringPerVisit = parseMoneyCents(fields['price.recurring_per_visit']);
+  const recurringRegular = parseMoneyCents(fields['price.recurring_regular']);
+  const recurringDiscount = parseMoneyCents(fields['price.recurring_discount']);
+  const derivedInitialTotal =
+    initialPrice !== null
+      ? Math.max(0, initialPrice - Math.abs(discountRaw) + Math.max(0, tax))
+      : null;
+  const summaryTotal = parseMoneyCents(fields['price.summary']) ?? derivedInitialTotal;
   const base =
+    initialPrice ??
     lineItems.find((line) => line.kind === 'charge')?.amountCents ??
     (summaryTotal !== null ? Math.max(0, summaryTotal - Math.max(0, tax) + Math.abs(discountRaw)) : null);
   const lines = [...lineItems];
+  if (initialPrice !== null && !lineItems.some((line) => line.kind === 'charge')) {
+    lines.push({ label: 'Initial Deep Cleaning', amountCents: initialPrice, kind: 'charge' });
+  }
   if (!lines.some((line) => line.kind === 'tax') && tax > 0) {
     lines.push({ label: 'Sales tax', amountCents: tax, kind: 'tax' });
   }
@@ -415,8 +427,24 @@ export function pricingSnapshotFromAdmin(
     amountDueNowCents: summaryTotal,
     remainingBalanceCents: 0,
     paymentTerms: options.paymentTerms || fields['payment.terms'] || 'Payment is due as stated in the signed agreement.',
+    ...(recurringPerVisit !== null
+      ? {
+          recurring: {
+            frequency: options.frequency || fields['service.frequency'] || 'recurring',
+            regularPerVisitCents: recurringRegular ?? recurringPerVisit,
+            discountCents:
+              recurringDiscount ??
+              Math.max(0, (recurringRegular ?? recurringPerVisit) - recurringPerVisit),
+            discountLabel: fields['price.recurring_discount_label'] || '',
+            perVisitCents: recurringPerVisit,
+          },
+        }
+      : {}),
     lines,
-    note: fields['price.summary'] ? 'Amount confirmed by the owner in the document composer.' : '',
+    note:
+      fields['price.summary'] || initialPrice !== null
+        ? 'Amount confirmed by the owner in the document composer.'
+        : '',
   });
 }
 
@@ -443,7 +471,9 @@ export function pricingDocumentVariables(snapshot: PricingSnapshot): Record<stri
     ...recurringLines,
   ].join('\n');
   const summary = total
-    ? `${total} total due under this agreement.${due && due !== total ? ` Amount due now: ${due}.` : ''}`
+    ? snapshot.recurring
+      ? `${total} total due for the initial visit under this agreement. Ongoing visits are ${formatPricingMoney(snapshot.recurring.perVisitCents)} per ${snapshot.recurring.frequency || 'recurring'} visit and are not charged today.`
+      : `${total} total due under this agreement.${due && due !== total ? ` Amount due now: ${due}.` : ''}`
     : 'The price is stated in the signed schedule.';
   return {
     'price.summary': summary,

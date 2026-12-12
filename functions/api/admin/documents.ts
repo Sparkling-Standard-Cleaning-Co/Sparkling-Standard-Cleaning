@@ -55,7 +55,7 @@ import {
   queueExecutedDocumentEmail,
 } from '../../../src/lib/documents/notifications.ts';
 import { readReminderSettings, saveReminderSettings } from '../../../src/lib/documents/reminders.ts';
-import { pricingSnapshotFromAdmin } from '../../../src/lib/documents/pricing-snapshot.ts';
+import { pricingDocumentVariables, pricingSnapshotFromAdmin } from '../../../src/lib/documents/pricing-snapshot.ts';
 import { displayVersion } from '../../../src/lib/documents/version-labels.ts';
 
 interface DocumentsBucket {
@@ -115,6 +115,11 @@ const ADMIN_VARIABLE_LIMITS: Record<string, number> = {
   'price.line_items': 8000,
   'price.tax': 1000,
   'price.discount': 1000,
+  'price.initial': 200,
+  'price.recurring_per_visit': 200,
+  'price.recurring_regular': 200,
+  'price.recurring_discount': 200,
+  'price.recurring_discount_label': 300,
   'payment.terms': 4000,
   'cancellation.terms': 4000,
   'agreement.version': 80,
@@ -681,10 +686,29 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       if (!branchAllowed(actor, await documentSubjectBranch(db, documentContext))) {
         return json({ ok: false, error: 'forbidden' }, 403);
       }
+      const explicitVariables = adminVariables(body);
+      const hasPricing = ['price.summary', 'price.line_items', 'price.tax', 'price.discount', 'price.initial', 'price.recurring_per_visit'].some(
+        (key) => Boolean(explicitVariables[key]?.trim()),
+      );
+      const pricingSnapshot = hasPricing
+        ? pricingSnapshotFromAdmin(explicitVariables, {
+            serviceCode: documentContext.serviceCode ?? '',
+            frequency: documentContext.frequency ?? '',
+            propertyAddress: explicitVariables['property.address'] ?? '',
+            serviceDate: explicitVariables['service.date'] ?? '',
+            arrivalWindow: explicitVariables['service.arrival_window'] ?? '',
+            scope: explicitVariables['service.scope'] ?? '',
+            addOns: explicitVariables['service.additions'] ?? '',
+            paymentTerms: explicitVariables['payment.terms'] ?? '',
+          })
+        : undefined;
+      const previewVariables = pricingSnapshot
+        ? { ...explicitVariables, ...pricingDocumentVariables(pricingSnapshot) }
+        : explicitVariables;
       const preview = await previewPacket(db, documentContext, {
         ...(text(body.bundleId, 100) ? { bundleId: text(body.bundleId, 100) } : {}),
         ...(text(body.instructions, 2000) ? { instructions: text(body.instructions, 2000) } : {}),
-        ...(Object.keys(adminVariables(body)).length ? { variables: adminVariables(body) } : {}),
+        ...(Object.keys(previewVariables).length ? { variables: previewVariables } : {}),
         ...(body.includeConditional === true ? { includeConditional: true } : {}),
       });
       if (!preview) return json({ ok: false, error: 'packet_not_found' }, 404);
@@ -710,7 +734,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         () => ({}) as Record<string, string>,
       );
       const variables = { ...baseVariables, ...explicitVariables };
-      const hasPricing = ['price.summary', 'price.line_items', 'price.tax', 'price.discount'].some(
+      const hasPricing = ['price.summary', 'price.line_items', 'price.tax', 'price.discount', 'price.initial', 'price.recurring_per_visit'].some(
         (key) => Boolean(variables[key]?.trim()),
       );
       const pricingSnapshot = hasPricing
