@@ -40,6 +40,8 @@ export interface AutomaticPaymentState {
     frequency: string | null;
     collectionTiming: 'before_service' | 'after_service' | 'on_billing_date';
     expiresAt: string | null;
+    recurringPlanId: string | null;
+    firstChargeDate: string | null;
     revokedAt: string | null;
     status: string;
     signedAt: string | null;
@@ -55,6 +57,8 @@ export interface AutomaticPaymentState {
     frequency: string | null;
     collectionTiming: 'before_service' | 'after_service' | 'on_billing_date';
     expiresAt: string | null;
+    recurringPlanId: string | null;
+    firstChargeDate: string | null;
   } | null;
   prerequisites: string[];
   ready: boolean;
@@ -217,7 +221,8 @@ export async function loadAutomaticPaymentState(
       `SELECT pa.id, pa.agreement_id, pa.customer_id, pa.property_id, pa.service_code,
               pa.saved_payment_method_id, pa.amount_cents, pa.max_amount_cents,
               pa.charge_after_service, pa.authorization_kind, pa.frequency,
-              pa.collection_timing, pa.expires_at, pa.revoked_at,
+              pa.collection_timing, pa.expires_at, pa.recurring_plan_id, pa.first_charge_date,
+              pa.revoked_at,
               pa.status, pa.signed_at, pa.used_at, pa.created_at,
               spm.status AS method_status, spm.customer_id AS method_customer_id,
               spm.stripe_customer_id AS method_stripe_customer_id,
@@ -366,6 +371,14 @@ export async function loadAutomaticPaymentState(
   } else if (authorizationKind !== 'recurring') {
     prerequisites.push('recurring_authorization_required');
   }
+  if (authorizationKind === 'recurring' && selectedAuthorization) {
+    if (!text(selectedAuthorization.recurring_plan_id)) {
+      prerequisites.push('recurring_authorization_plan_required');
+    }
+    if (!text(selectedAuthorization.first_charge_date)) {
+      prerequisites.push('recurring_authorization_first_charge_required');
+    }
+  }
   if (paymentMethodStatus === 'missing') prerequisites.push('payment_method_required');
   if (paymentMethodStatus === 'requires_action') {
     prerequisites.push('authorization_payment_method_required');
@@ -385,6 +398,8 @@ export async function loadAutomaticPaymentState(
         frequency: text(selectedAuthorization.frequency) || null,
         collectionTiming: selectedCollectionTiming,
         expiresAt: selectedExpiresAt,
+        recurringPlanId: text(selectedAuthorization.recurring_plan_id) || null,
+        firstChargeDate: text(selectedAuthorization.first_charge_date) || null,
       }
     : null;
   const lastPaymentRow = lastPaymentRows.results?.[0] ?? null;
@@ -418,6 +433,8 @@ export async function loadAutomaticPaymentState(
           frequency: text(selectedAuthorization.frequency) || null,
           collectionTiming: selectedCollectionTiming,
           expiresAt: selectedExpiresAt,
+          recurringPlanId: text(selectedAuthorization.recurring_plan_id) || null,
+          firstChargeDate: text(selectedAuthorization.first_charge_date) || null,
           revokedAt: text(selectedAuthorization.revoked_at) || null,
           status: effectiveAuthorizationStatus(
             text(selectedAuthorization.status),
@@ -517,6 +534,8 @@ export async function setAutomaticPaymentsEnabled(
         `SELECT id FROM payment_authorizations
          WHERE id = ? AND customer_id = ? AND status = 'active'
            AND authorization_kind = 'recurring'
+           AND recurring_plan_id IS NOT NULL AND recurring_plan_id <> ''
+           AND first_charge_date IS NOT NULL AND first_charge_date <> ''
            AND (expires_at IS NULL OR expires_at > ?) LIMIT 1`,
       )
       .bind(before.authorization.id, customerId, new Date().toISOString())

@@ -140,6 +140,8 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
           ? { collectionTiming: String(body.collectionTiming) as CollectionTiming }
           : {}),
         ...(body.expiresAt ? { expiresAt: String(body.expiresAt) } : {}),
+        ...(body.recurringPlanId ? { recurringPlanId: String(body.recurringPlanId) } : {}),
+        ...(body.firstChargeDate ? { firstChargeDate: String(body.firstChargeDate) } : {}),
       });
       const origin = (context.env.PUBLIC_SITE_URL?.trim() || new URL(context.request.url).origin).replace(/\/+$/, '');
       const link = `${origin}/payment-authorization/?token=${encodeURIComponent(result.token)}`;

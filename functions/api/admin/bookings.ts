@@ -31,6 +31,11 @@ import {
 } from '../../../src/lib/booking/commitments.ts';
 import { getCalendarEvent } from '../../../src/lib/booking/google-calendar.ts';
 import { listChangeOrders } from '../../../src/lib/change-orders/service.ts';
+import {
+  addonTotalCents,
+  listRecurringPlanAddons,
+  recurringPlanInvoiceLines,
+} from '../../../src/lib/admin/recurring-addons.ts';
 
 interface Env extends AdminDbEnv, ManualBookingEnv, StripeBillingEnv {}
 
@@ -386,15 +391,30 @@ async function invoiceForAppointment(
     .first<Record<string, unknown>>();
   if (!row) throw new AdminAuthError(404, 'appointment_not_found');
   if (String(row.status) !== 'completed') throw new AdminAuthError(409, 'appointment_not_completed');
-  const total = Number(row.total_cents);
+  const recurringPlanId = text(row.recurring_plan_id);
+  const plan = recurringPlanId
+    ? await db
+        .prepare('SELECT * FROM recurring_plans WHERE id = ? AND customer_id = ? LIMIT 1')
+        .bind(recurringPlanId, row.customer_id)
+        .first<Record<string, unknown>>()
+    : null;
+  const addons = plan ? await listRecurringPlanAddons(db, recurringPlanId) : [];
+  const recurringBaseCents = plan ? Math.max(0, Number(plan.ongoing_price_cents) || 0) : 0;
+  const recurringTotalCents = recurringBaseCents + addonTotalCents(addons);
+  const estimateTotal = Number(row.total_cents);
+  const total = recurringTotalCents > 0 ? recurringTotalCents : estimateTotal;
   if (!Number.isFinite(total) || total <= 0) throw new AdminAuthError(409, 'appointment_not_priced');
   const existing = await db
-    .prepare('SELECT id, number FROM invoices WHERE appointment_id = ? LIMIT 1')
+    .prepare('SELECT id, number, total_cents FROM invoices WHERE appointment_id = ? LIMIT 1')
     .bind(appointmentId)
-    .first<{ id: string; number: string }>();
+    .first<{ id: string; number: string; total_cents: number }>();
   let invoice: { id: string; number: string; totalCents: number };
   if (existing) {
-    invoice = { id: existing.id, number: existing.number, totalCents: total };
+    invoice = {
+      id: existing.id,
+      number: existing.number,
+      totalCents: Math.max(0, Number(existing.total_cents) || total),
+    };
   } else {
     const timeZone = String(row.timezone ?? 'America/Chicago');
     const serviceDate = new Intl.DateTimeFormat('en-CA', {
@@ -409,25 +429,42 @@ async function invoiceForAppointment(
     } catch {
       estimateFields = {};
     }
-    const serviceName = String(estimateFields.service_label ?? row.service_name ?? 'Cleaning service');
+    const serviceCode = plan
+      ? text(plan.service_code) || 'residential-cleaning'
+      : text(row.service_code);
+    const serviceName = plan
+      ? 'Residential cleaning'
+      : String(estimateFields.service_label ?? row.service_name ?? 'Cleaning service');
+    const lines: Array<Record<string, unknown>> = plan
+      ? recurringPlanInvoiceLines({
+          plan,
+          addons,
+          serviceName,
+          serviceDate,
+          reference: String(row.reference ?? appointmentId),
+        }).lines
+      : [];
+    if (lines.length === 0) {
+      lines.push({
+        kind: 'service',
+        description: `${serviceName} - ${serviceDate} - ${String(row.reference ?? appointmentId)}`,
+        quantity: 1,
+        unitAmountCents: total,
+        totalCents: total,
+      });
+    }
     invoice = await createInvoice(db, actor, {
       customerId: String(row.customer_id),
       propertyId: row.property_id ?? undefined,
       appointmentId,
-      serviceCode: String(row.service_code ?? ''),
+      serviceCode,
       serviceLabel: serviceName,
       serviceDate,
       issueDate: new Date().toISOString().slice(0, 10),
-      lines: [
-        {
-          kind: 'service',
-          description: `${serviceName} — ${serviceDate} — ${String(row.reference ?? appointmentId)}`,
-          quantity: 1,
-          unitAmountCents: total,
-          totalCents: total,
-        },
-      ],
-      notes: 'Invoice generated from a recorded completed service at the agreed price. Tax and any final adjustment are confirmed on the final invoice.',
+      lines,
+      notes: plan
+        ? 'Invoice generated from a completed recurring visit using the plan base price and active add-ons, itemized separately. Add-on tax treatment is not calculated automatically; confirm any applicable tax separately.'
+        : 'Invoice generated from a recorded completed service at the agreed price. Tax and any final adjustment are confirmed on the final invoice.',
     });
   }
   let paymentLink: Record<string, unknown> | null = null;

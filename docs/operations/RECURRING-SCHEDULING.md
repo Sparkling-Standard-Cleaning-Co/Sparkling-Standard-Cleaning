@@ -194,10 +194,65 @@ notification/receipt rules. The existing `ADMIN_STRIPE_SAVED_CARDS_ENABLED` and
 `ADMIN_STRIPE_OFF_SESSION_ENABLED` deployment gates still control card setup and
 off-session execution.
 
+## 6b. Recurring add-ons and authorization occurrence controls
+
+Migration `0079_recurring_plan_addons_and_collection_controls.sql` (local, additive, not yet
+applied to production) adds:
+
+- `recurring_plan_addons`: history-preserving recurring line items with name, optional item code,
+  quantity, unit price, per-item duration, tax treatment (`unresolved` by default, or `taxable` /
+  `exempt`), active/removed state and replacement linkage;
+- `payment_authorizations.recurring_plan_id` and `first_charge_date`;
+- `card_charge_requests.service_occurrence_key`;
+- `payments.service_occurrence_key` and `service_date`;
+- partial unique indexes preventing duplicate active/settled payment attempts or charge requests
+  for the same service occurrence. Legacy rows use empty occurrence keys and remain valid.
+
+**Recurring add-ons.** Admin -> Recurring Plans shows each plan's base cleaning price, active
+add-ons and total price per visit. A plan's base price remains in `recurring_plans.ongoing_price_cents`;
+add-ons are separate line items. Add/remove operations affect future visits only and preserve
+removed/replaced rows for history. Add-on duration is added to both ongoing and first-visit
+scheduling duration without baking it into the stored base plan duration. Appointment notes and
+the Google Calendar event description include the add-on summary. Removing or replacing an add-on
+runs the normal schedule sync so future durations/events are reconciled; unresolved or failed
+scheduling is reported instead of hidden.
+
+**Itemized invoice.** Creating an invoice for a completed recurring appointment uses the plan's
+base price plus active add-ons as separate `invoice_lines` rows (`service` plus `extra` lines).
+Tax is not guessed or auto-calculated; add-on tax treatment remains explicit/owner-confirmed and
+any tax is added only through an authorized financial action. Existing invoices and signed
+documents are never rewritten by add-on changes.
+
+**Recurring authorization enforcement.** A recurring authorization now requires a linked
+recurring plan, matching frequency/service/property, a per-charge maximum, expiration and first
+eligible charge date. Collection under it additionally requires a completed appointment linked to
+that plan and an identifiable service occurrence. The same completed occurrence (including a
+supplemental invoice) cannot be charged twice; a second occurrence within the authorized frequency
+interval is rejected; service dates before the first eligible charge date, expired/revoked
+authorizations, out-of-scope charges and over-maximum charges are rejected before any provider
+submission. Manual one-time charges remain separate and are not blocked by automatic payments OFF.
+
+**Automatic collection remains not activated.** `collectAuthorizedInvoiceAutomatically` is still
+prepared but not wired to any worker, cron, invoice event or admin action. Enabling automatic
+payments remains preference-only: no charge, existing-invoice collection or Stripe subscription.
+Before activation, the owner must approve the collection timing policy, recurring authorization
+terms/values, failure/retry and notice/receipt rules, and deployment gates
+(`ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`).
+
+**Release gate.** Production remains at 77 migrations. Apply migrations `0078` and `0079` only
+after owner approval, a verified encrypted D1 export/backup and the documented deployment
+sequence. Both migrations are additive and do not backfill or rewrite financial history; existing
+plans, invoices, payments, signed documents and authorizations remain preserved. Rollback uses
+D1 time-travel/verified restore or forward repair without deleting payment/audit history.
+
 ## 7. Admin recurring operations
 
 - Create a plan from the admin **Recurring Plans** view.
-- Edit frequency, window, exact start time, duration, crew size and price.
+- Edit frequency, window, exact start time, base cleaning duration, crew size and base cleaning
+  price per visit.
+- Add recurring items (name, optional code, quantity, unit price, duration and tax treatment);
+  remove items prospectively while preserving add-on history; totals and future durations update
+  through the normal schedule sync.
 - Pause, resume, cancel or complete a plan.
 - Assign/remove employees on confirmed jobs; the capacity and onboarding gates
   are revalidated.

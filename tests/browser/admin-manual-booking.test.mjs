@@ -546,3 +546,120 @@ test('recurring admin distinguishes deferred horizon dates from owner-review fai
     await context.close();
   }
 });
+
+test('recurring add-ons display base plus total, add through the admin form and remove prospectively', async () => {
+  const { context, page } = await openAdmin();
+  const operationsPosts = [];
+  try {
+    await page.route('**/api/admin/operations*', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            recurringEnabled: true,
+            recurring: [
+              {
+                id: 'rec_addon_ui',
+                customer_id: 'cust_1',
+                first_name: 'Recurring',
+                last_name: 'Customer',
+                line1: '500 Synthetic Street',
+                city: 'Pensacola',
+                frequency: 'weekly',
+                window: 'morning',
+                start_time: '08:30',
+                start_date: '2026-12-25',
+                next_visit_date: '2026-12-25',
+                duration_minutes: 180,
+                ongoing_price_cents: 18500,
+                addon_total_cents: 10000,
+                addon_duration_minutes: 40,
+                total_price_cents: 28500,
+                total_duration_minutes: 220,
+                status: 'active',
+                sync_status: 'fully_scheduled',
+                sync_error: '',
+                addons: [
+                  {
+                    id: 'recaddon_1',
+                    name: 'Vehicle Interior Refresh',
+                    quantity: 1,
+                    unit_price_cents: 5000,
+                    duration_minutes: 20,
+                    tax_treatment: 'unresolved',
+                    active: 1,
+                  },
+                  {
+                    id: 'recaddon_2',
+                    name: 'Vehicle Interior Refresh',
+                    quantity: 1,
+                    unit_price_cents: 5000,
+                    duration_minutes: 20,
+                    tax_treatment: 'unresolved',
+                    active: 1,
+                  },
+                ],
+              },
+            ],
+            workerRuns: [],
+          }),
+        });
+      } else {
+        const body = route.request().postDataJSON();
+        operationsPosts.push(body);
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ok: true, sync: { ok: true, status: 'fully_scheduled' } }),
+        });
+      }
+    });
+    await page.getByRole('button', { name: 'Recurring Plans' }).click();
+    await page.waitForSelector('[data-admin-recurring] .admin-plan-card');
+    const cardText = (await page.textContent('[data-admin-recurring]')) ?? '';
+    assert.match(cardText, /\$285\.00/);
+    assert.match(cardText, /\$185\.00 cleaning \+ \$100\.00 add-ons/);
+    assert.match(cardText, /3 hr 40 min/);
+    assert.match(cardText, /Vehicle Interior Refresh/);
+
+    const form = page.locator('[data-recurring-addon-form="rec_addon_ui"]');
+    await page
+      .locator('details.admin-plan-card__controls', { has: form })
+      .locator('summary')
+      .click();
+    await form.locator('input[name="addonName"]').fill('Engine Bay Wipe Down');
+    await form.locator('input[name="addonServiceCode"]').fill('engine-bay-wipe-down');
+    await form.locator('input[name="addonQuantity"]').fill('1');
+    await form.locator('input[name="addonPrice"]').fill('35');
+    await form.locator('input[name="addonDuration"]').fill('15');
+    await form.locator('select[name="addonTaxTreatment"]').selectOption('unresolved');
+    await page.locator('[data-admin-action="recurring-addon-add"][data-id="rec_addon_ui"]').click();
+    await page.waitForFunction(() => Boolean(document.querySelector('[data-admin-success]')?.textContent?.includes('Recurring item added')));
+    const added = operationsPosts.find((entry) => entry.action === 'add_recurring_addon');
+    assert.ok(added);
+    assert.equal(added.planId, 'rec_addon_ui');
+    assert.equal(added.name, 'Engine Bay Wipe Down');
+    assert.equal(added.unitPriceCents, 3500);
+    assert.equal(added.durationMinutes, 15);
+    assert.equal(added.taxTreatment, 'unresolved');
+
+    await page.locator('[data-admin-action="recurring-addon-remove"][data-id="recaddon_1"]').click();
+    const dialog = page.locator('[data-admin-dialog][open]');
+    await dialog.waitFor({ state: 'visible' });
+    assert.match((await page.locator('[data-admin-dialog-body]').textContent()) ?? '', /Existing invoices, signed documents and add-on history are preserved/);
+    await page.locator('[data-admin-dialog-confirm]').click();
+    await page.waitForFunction(() => Boolean(document.querySelector('[data-admin-success]')?.textContent?.includes('removed prospectively')));
+    const removed = operationsPosts.find((entry) => entry.action === 'remove_recurring_addon');
+    assert.ok(removed);
+    assert.equal(removed.addonId, 'recaddon_1');
+
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.locator('[data-admin-recurring]').scrollIntoViewIfNeeded();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(overflow <= 1, `recurring add-ons overflow by ${overflow}px at phone width`);
+  } finally {
+    await context.close();
+  }
+});

@@ -55,6 +55,8 @@ interface PlanRow extends Record<string, unknown> {
   next_visit_date?: string | null;
   sync_status?: string;
   sync_error?: string;
+  addon_duration_minutes?: number | null;
+  addon_summary?: string | null;
   line1: string;
   city: string | null;
   state: string | null;
@@ -417,8 +419,9 @@ export function availabilityConflictReason(
   return 'slot_unavailable';
 }
 
-function appointmentNotes(plan: Pick<PlanRow, 'scope_notes' | 'access_instructions' | 'required_qualifications'>): string {
+function appointmentNotes(plan: Pick<PlanRow, 'scope_notes' | 'access_instructions' | 'required_qualifications' | 'addon_summary'>): string {
   const parts = ['Recurring cleaning'];
+  if (plan.addon_summary?.trim()) parts.push(`Add-ons: ${plan.addon_summary.trim()}`);
   if (plan.scope_notes?.trim()) parts.push(`Scope: ${plan.scope_notes.trim()}`);
   if (plan.access_instructions?.trim()) parts.push(`Access: ${plan.access_instructions.trim()}`);
   if (plan.required_qualifications?.trim()) {
@@ -479,7 +482,13 @@ async function loadPlan(db: D1Database, actor: AdminActor, planId: string): Prom
   const row = await db.prepare(
     `SELECT r.*, p.line1, p.city, p.state, p.postal_code, p.latitude, p.longitude,
             p.geocode_attempts, p.geocode_last_attempt_at, p.geocode_next_attempt_at,
-            p.geocode_last_error, c.first_name, c.last_name
+            p.geocode_last_error, c.first_name, c.last_name,
+            COALESCE((SELECT SUM(a.duration_minutes * a.quantity)
+                      FROM recurring_plan_addons a
+                      WHERE a.plan_id = r.id AND a.active = 1), 0) AS addon_duration_minutes,
+            COALESCE((SELECT GROUP_CONCAT(a.name || CASE WHEN a.quantity > 1 THEN ' x' || a.quantity ELSE '' END, ', ')
+                      FROM recurring_plan_addons a
+                      WHERE a.plan_id = r.id AND a.active = 1), '') AS addon_summary
      FROM recurring_plans r
      JOIN properties p ON p.id = r.property_id
      JOIN customers c ON c.id = r.customer_id
@@ -567,6 +576,8 @@ export interface EffectiveRecurringSchedule {
   startTime: string;
   durationMinutes: number;
   firstDurationMinutes: number;
+  baseDurationMinutes: number;
+  baseFirstDurationMinutes: number;
   crewSize: number;
 }
 
@@ -579,17 +590,20 @@ export interface PreparedRecurringSchedule {
 }
 
 export function effectiveRecurringSchedule(
-  plan: Pick<PlanRow, 'frequency' | 'start_date' | 'window' | 'start_time' | 'duration_minutes' | 'first_duration_minutes' | 'crew_size'>,
+  plan: Pick<PlanRow, 'frequency' | 'start_date' | 'window' | 'start_time' | 'duration_minutes' | 'first_duration_minutes' | 'crew_size' | 'addon_duration_minutes'>,
   proposed: ProposedRecurringSchedule = {},
 ): EffectiveRecurringSchedule {
   const frequency = proposed.frequency ?? plan.frequency;
   const startDate = (proposed.startDate ?? plan.start_date ?? '').slice(0, 10);
   const window = proposed.window ?? plan.window ?? '';
   const startTime = proposed.startTime ?? plan.start_time ?? '';
-  const durationMinutes = Math.round(Number(proposed.durationMinutes ?? plan.duration_minutes));
-  const firstDurationMinutes = Math.round(
-    Number(proposed.firstDurationMinutes ?? plan.first_duration_minutes ?? durationMinutes),
+  const baseDurationMinutes = Math.round(Number(proposed.durationMinutes ?? plan.duration_minutes));
+  const addonDurationMinutes = Math.max(0, Math.round(Number(plan.addon_duration_minutes) || 0));
+  const durationMinutes = baseDurationMinutes + addonDurationMinutes;
+  const baseFirstDurationMinutes = Math.round(
+    Number(proposed.firstDurationMinutes ?? plan.first_duration_minutes ?? baseDurationMinutes),
   );
+  const firstDurationMinutes = baseFirstDurationMinutes + addonDurationMinutes;
   const crewSize = Math.max(1, Math.round(Number(proposed.crewSize ?? plan.crew_size ?? 1)));
   if (!['weekly', 'biweekly', 'monthly'].includes(frequency)) {
     throw new AdminAuthError(400, 'frequency_invalid');
@@ -613,7 +627,17 @@ export function effectiveRecurringSchedule(
     throw new AdminAuthError(400, 'recurring_duration_invalid');
   }
   if (crewSize > bookingConfig.maxCrewSize) throw new AdminAuthError(400, 'recurring_crew_invalid');
-  return { frequency, startDate, window, startTime, durationMinutes, firstDurationMinutes, crewSize };
+  return {
+    frequency,
+    startDate,
+    window,
+    startTime,
+    durationMinutes,
+    firstDurationMinutes,
+    baseDurationMinutes,
+    baseFirstDurationMinutes,
+    crewSize,
+  };
 }
 
 async function occurrenceEventIds(db: D1Database, planId: string): Promise<string[]> {
@@ -715,7 +739,15 @@ export async function applyRecurringScheduleChange(
   const planBefore = await loadPlan(db, actor, planId);
   const snapshot = await occurrenceSnapshot(db, planId);
   const sync = await syncRecurringPlan(env, db, actor, planId, {
-    schedule: prepared.schedule,
+    schedule: {
+      frequency: prepared.schedule.frequency,
+      startDate: prepared.schedule.startDate,
+      window: prepared.schedule.window,
+      startTime: prepared.schedule.startTime,
+      durationMinutes: prepared.schedule.baseDurationMinutes,
+      firstDurationMinutes: prepared.schedule.baseFirstDurationMinutes,
+      crewSize: prepared.schedule.crewSize,
+    },
     cancelSuperseded: true,
     deps,
   });
@@ -745,8 +777,8 @@ export async function applyRecurringScheduleChange(
     schedule.startDate,
     schedule.window,
     schedule.startTime,
-    schedule.durationMinutes,
-    schedule.firstDurationMinutes,
+    schedule.baseDurationMinutes,
+    schedule.baseFirstDurationMinutes,
     schedule.crewSize,
     prepared.dates[0]?.date ?? null,
     sync.status,
@@ -1056,6 +1088,7 @@ export async function syncRecurringPlan(
         summary: `Sparkling Standard Recurring Cleaning - ${[plan.first_name, plan.last_name].filter(Boolean).join(' ') || planId}`,
         description: [
           `Recurring plan ${planId}. ${schedule.frequency} service. ${schedule.crewSize} cleaner(s).`,
+          plan.addon_summary?.trim() ? `Add-ons: ${plan.addon_summary.trim()}` : '',
           plan.scope_notes?.trim() ? `Scope: ${plan.scope_notes.trim()}` : '',
           plan.access_instructions?.trim() ? `Access: ${plan.access_instructions.trim()}` : '',
           plan.required_qualifications?.trim()
@@ -1580,10 +1613,11 @@ export async function updateRecurringOccurrence(
     throw new AdminAuthError(400, code);
   }
   const destination = destinationResult.destination;
+  const addonDurationMinutes = Math.max(0, Math.round(Number(plan.addon_duration_minutes) || 0));
   const duration =
-    occurrence.occurrence_date === plan.start_date
+    (occurrence.occurrence_date === plan.start_date
       ? Number(plan.first_duration_minutes) || Number(plan.duration_minutes) || 120
-      : Number(plan.duration_minutes) || 120;
+      : Number(plan.duration_minutes) || 120) + addonDurationMinutes;
   const start = zonedTimeToUtc(date, startTime, planTimeZone);
   const now = new Date();
   const bounds = schedulingWindowBounds(

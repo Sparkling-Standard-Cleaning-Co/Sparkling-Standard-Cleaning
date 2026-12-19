@@ -102,6 +102,7 @@ interface Fixture {
   customerId: string;
   propertyId: string;
   branchId: string;
+  planId: string;
 }
 
 async function fixture(): Promise<Fixture> {
@@ -138,6 +139,18 @@ async function fixture(): Promise<Fixture> {
        WHERE id = ?`,
     )
     .run(property.id);
+  const planId = `rec_${crypto.randomUUID()}`;
+  const planStart = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+  db.raw
+    .prepare(
+      `INSERT INTO recurring_plans
+       (id, customer_id, property_id, branch_id, service_code, frequency, status,
+        ongoing_price_cents, start_date, next_visit_date, terms_version, window, start_time,
+        duration_minutes, crew_size, first_duration_minutes)
+       VALUES (?, ?, ?, ?, 'residential-cleaning', 'weekly', 'active', 15000, ?, ?, 'test.v1',
+               'morning', '08:30', 120, 1, 120)`,
+    )
+    .run(planId, customer.id, property.id, branchId, planStart, planStart);
   return {
     db,
     actor: actor!,
@@ -146,6 +159,7 @@ async function fixture(): Promise<Fixture> {
     customerId: customer.id,
     propertyId: property.id,
     branchId,
+    planId,
   };
 }
 
@@ -225,6 +239,12 @@ async function createAuthorization(
     chargeAfterService: timing === 'after_service',
     authorizationKind: kind,
     ...(kind === 'recurring' ? { frequency: options.frequency ?? 'weekly' } : {}),
+    ...(kind === 'recurring'
+      ? {
+          recurringPlanId: base.planId,
+          firstChargeDate: new Date().toISOString().slice(0, 10),
+        }
+      : {}),
     collectionTiming: timing,
     ...(expiresAt ? { expiresAt } : {}),
   });
@@ -254,12 +274,37 @@ async function createInvoiceFor(
     appointmentId?: string;
   } = {},
 ): Promise<{ id: string; number: string }> {
+  const propertyId = options.propertyId ?? base.propertyId;
+  const serviceDate = options.serviceDate ?? new Date().toISOString().slice(0, 10);
+  let appointmentId = options.appointmentId;
+  if (!appointmentId) {
+    appointmentId = `appt_${crypto.randomUUID()}`;
+    const start = new Date(`${serviceDate}T15:00:00.000Z`);
+    const end = new Date(start.getTime() + 120 * 60_000);
+    base.db.raw
+      .prepare(
+        `INSERT INTO appointments
+         (id, branch_id, customer_id, property_id, recurring_plan_id, status, start_at, end_at,
+          timezone, duration_minutes, crew_size, source, reference, notes)
+         VALUES (?, ?, ?, ?, ?, 'completed', ?, ?, 'America/Chicago', 120, 1, 'test', ?, '')`,
+      )
+      .run(
+        appointmentId,
+        base.branchId,
+        base.customerId,
+        propertyId,
+        base.planId,
+        start.toISOString(),
+        end.toISOString(),
+        `TEST-${crypto.randomUUID()}`,
+      );
+  }
   return createInvoice(base.db, base.actor, {
     customerId: base.customerId,
-    propertyId: options.propertyId ?? base.propertyId,
-    ...(options.appointmentId ? { appointmentId: options.appointmentId } : {}),
+    propertyId,
+    appointmentId,
     serviceCode: options.serviceCode ?? 'residential-cleaning',
-    serviceDate: options.serviceDate ?? new Date().toISOString().slice(0, 10),
+    serviceDate,
     lines: [
       {
         kind: 'service',
@@ -1355,8 +1400,14 @@ test('R01 - recurring authorization is reusable while a one-time authorization i
   );
   const recurring = await fixture();
   const reusable = await createAuthorization(recurring, { kind: 'recurring', frequency: 'weekly' });
-  const firstRecurringInvoice = await createInvoiceFor(recurring);
-  const secondRecurringInvoice = await createInvoiceFor(recurring);
+  const todayDate = new Date().toISOString().slice(0, 10);
+  const earlierDate = new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10);
+  const grantedEarlier = new Date(Date.now() - 20 * 86_400_000).toISOString();
+  recurring.db.raw
+    .prepare('UPDATE payment_authorizations SET first_charge_date = ?, signed_at = ? WHERE id = ?')
+    .run(earlierDate, grantedEarlier, reusable.authorizationId);
+  const firstRecurringInvoice = await createInvoiceFor(recurring, { serviceDate: earlierDate });
+  const secondRecurringInvoice = await createInvoiceFor(recurring, { serviceDate: todayDate });
   await withFetch(
     async () => jsonResponse({ id: 'pi_r01_recurring', status: 'succeeded' }),
     async (calls) => {
@@ -1516,8 +1567,14 @@ test('R03/R04/R06 - enabled automatic collection is idempotent, reuses a recurri
   assert.equal(enabled.enabled, true);
   assert.equal(countRows(base.db, 'invoices', 'customer_id = ?', base.customerId), 0);
   assert.equal(countRows(base.db, 'payments', 'customer_id = ?', base.customerId), 0);
-  const firstInvoice = await createInvoiceFor(base);
-  const secondInvoice = await createInvoiceFor(base);
+  const todayDate = new Date().toISOString().slice(0, 10);
+  const earlierDate = new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10);
+  const grantedEarlier = new Date(Date.now() - 20 * 86_400_000).toISOString();
+  base.db.raw
+    .prepare('UPDATE payment_authorizations SET first_charge_date = ?, signed_at = ? WHERE id = ?')
+    .run(earlierDate, grantedEarlier, authorizationId);
+  const firstInvoice = await createInvoiceFor(base, { serviceDate: earlierDate });
+  const secondInvoice = await createInvoiceFor(base, { serviceDate: todayDate });
   await withFetch(
     async (url, init) => {
       assert.match(url, /\/payment_intents$/);
@@ -1613,4 +1670,172 @@ test('M07 - concurrent new-charge submissions with the same confirmation key cre
   assert.equal(countRows(base.db, 'invoices', 'customer_id = ?', base.customerId), 1);
   assert.equal(countRows(base.db, 'payments', 'customer_id = ?', base.customerId), 1);
   assert.equal(countRows(base.db, 'card_charge_requests', 'customer_id = ?', base.customerId), 1);
+});
+
+test('R07 - recurring authorization requires plan, matching frequency, first charge date and scope', async () => {
+  const base = await fixture();
+  const today = new Date().toISOString().slice(0, 10);
+  await assert.rejects(
+    () =>
+      createPaymentAuthorization(base.db, base.actor, {
+        customerId: base.customerId,
+        propertyId: base.propertyId,
+        serviceCode: 'residential-cleaning',
+        amountCents: 15000,
+        maxAmountCents: 20000,
+        chargeAfterService: true,
+        authorizationKind: 'recurring',
+        frequency: 'weekly',
+        expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        firstChargeDate: today,
+      }),
+    (error: { code?: string }) => error.code === 'recurring_authorization_plan_required',
+  );
+  await assert.rejects(
+    () =>
+      createPaymentAuthorization(base.db, base.actor, {
+        customerId: base.customerId,
+        propertyId: base.propertyId,
+        serviceCode: 'residential-cleaning',
+        amountCents: 15000,
+        maxAmountCents: 20000,
+        chargeAfterService: true,
+        authorizationKind: 'recurring',
+        frequency: 'weekly',
+        recurringPlanId: base.planId,
+        expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      }),
+    (error: { code?: string }) => error.code === 'recurring_authorization_first_charge_required',
+  );
+  await assert.rejects(
+    () =>
+      createPaymentAuthorization(base.db, base.actor, {
+        customerId: base.customerId,
+        propertyId: base.propertyId,
+        serviceCode: 'residential-cleaning',
+        amountCents: 15000,
+        maxAmountCents: 20000,
+        chargeAfterService: true,
+        authorizationKind: 'recurring',
+        frequency: 'monthly',
+        recurringPlanId: base.planId,
+        firstChargeDate: today,
+        expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      }),
+    (error: { code?: string }) => error.code === 'recurring_authorization_frequency_mismatch',
+  );
+});
+
+test('R08 - the same completed recurring visit cannot be charged through a second invoice', async () => {
+  const base = await fixture();
+  const { authorizationId, methodId } = await createAuthorization(base, { kind: 'recurring' });
+  const first = await createInvoiceFor(base);
+  const appointment = base.db.raw
+    .prepare('SELECT appointment_id FROM invoices WHERE id = ?')
+    .get(first.id) as { appointment_id: string };
+  const today = new Date().toISOString().slice(0, 10);
+  const supplemental = await createInvoice(base.db, base.actor, {
+    customerId: base.customerId,
+    propertyId: base.propertyId,
+    appointmentId: appointment.appointment_id,
+    invoiceRole: 'supplemental',
+    serviceCode: 'residential-cleaning',
+    serviceDate: today,
+    lines: [
+      {
+        kind: 'service',
+        description: 'Duplicate invoice for same visit',
+        quantity: 1,
+        unitAmountCents: 15000,
+        totalCents: 15000,
+      },
+    ],
+  });
+  await withFetch(
+    async () => jsonResponse({ id: 'pi_r08_first', status: 'succeeded' }),
+    async (calls) => {
+      const paid = await chargeCard(
+        base.db,
+        base.actor,
+        {
+          customerId: base.customerId,
+          paymentMethodId: methodId,
+          authorizationId,
+          mode: 'invoice',
+          invoiceId: first.id,
+          idempotencyKey: `r08-first-${crypto.randomUUID()}`,
+        },
+        STRIPE_ENV,
+      );
+      assert.equal(paid.status, 'succeeded');
+      assert.equal(calls.length, 1);
+      const preview = await previewCardCharge(base.db, base.actor, {
+        customerId: base.customerId,
+        paymentMethodId: methodId,
+        authorizationId,
+        mode: 'invoice',
+        invoiceId: supplemental.id,
+      });
+      assert.equal(preview.permitted, false);
+      assert.ok(preview.reasons.includes('service_occurrence_already_charged'));
+      assert.equal(calls.length, 1, 'a duplicate occurrence must not reach the provider');
+    },
+  );
+});
+
+test('R09 - early service dates and charges inside the authorized frequency are blocked', async () => {
+  const early = await fixture();
+  const earlyAuth = await createAuthorization(early, { kind: 'recurring', frequency: 'weekly' });
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const earlyInvoice = await createInvoiceFor(early, { serviceDate: yesterday });
+  const earlyPreview = await previewCardCharge(early.db, early.actor, {
+    customerId: early.customerId,
+    paymentMethodId: earlyAuth.methodId,
+    authorizationId: earlyAuth.authorizationId,
+    mode: 'invoice',
+    invoiceId: earlyInvoice.id,
+  });
+  assert.equal(earlyPreview.permitted, false);
+  assert.ok(earlyPreview.reasons.includes('authorization_before_first_charge_date'));
+
+  const base = await fixture();
+  const { authorizationId, methodId } = await createAuthorization(base, { kind: 'recurring', frequency: 'weekly' });
+  const firstDate = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10);
+  const tooSoonDate = new Date(Date.now() - 8 * 86_400_000).toISOString().slice(0, 10);
+  const earlierGrant = new Date(Date.now() - 15 * 86_400_000).toISOString();
+  base.db.raw
+    .prepare('UPDATE payment_authorizations SET first_charge_date = ?, signed_at = ? WHERE id = ?')
+    .run(firstDate, earlierGrant, authorizationId);
+  const firstInvoice = await createInvoiceFor(base, { serviceDate: firstDate });
+  const tooSoonInvoice = await createInvoiceFor(base, { serviceDate: tooSoonDate });
+  await withFetch(
+    async () => jsonResponse({ id: 'pi_r09_first', status: 'succeeded' }),
+    async (calls) => {
+      const paid = await chargeCard(
+        base.db,
+        base.actor,
+        {
+          customerId: base.customerId,
+          paymentMethodId: methodId,
+          authorizationId,
+          mode: 'invoice',
+          invoiceId: firstInvoice.id,
+          idempotencyKey: `r09-first-${crypto.randomUUID()}`,
+        },
+        STRIPE_ENV,
+      );
+      assert.equal(paid.status, 'succeeded');
+      assert.equal(calls.length, 1);
+      const preview = await previewCardCharge(base.db, base.actor, {
+        customerId: base.customerId,
+        paymentMethodId: methodId,
+        authorizationId,
+        mode: 'invoice',
+        invoiceId: tooSoonInvoice.id,
+      });
+      assert.equal(preview.permitted, false);
+      assert.ok(preview.reasons.includes('authorization_frequency_violation'));
+      assert.equal(calls.length, 1);
+    },
+  );
 });

@@ -48,6 +48,8 @@ export interface BillingWorkspaceState {
     agreementId: string;
     authorizationKind: 'one_time' | 'recurring';
     frequency: string | null;
+    recurringPlanId: string | null;
+    firstChargeDate: string | null;
     status: string;
     effectiveStatus: string;
     statusLabel: string;
@@ -297,6 +299,8 @@ export async function loadBillingWorkspace(
       agreementId: text(row.agreement_id),
       authorizationKind: text(row.authorization_kind) === 'recurring' ? 'recurring' : 'one_time',
       frequency: text(row.frequency) || null,
+      recurringPlanId: text(row.recurring_plan_id) || null,
+      firstChargeDate: text(row.first_charge_date) || null,
       status: storedStatus,
       effectiveStatus,
       statusLabel: authorizationStatusLabel(effectiveStatus),

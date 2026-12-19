@@ -7,6 +7,11 @@ import { defaultActiveBranch } from './branches.ts';
 import { employeeOnboardingStatus, evaluateDocumentGate } from '../documents/service.ts';
 import { googleConfigured, updateCalendarEvent, type GoogleCalendarEnv } from '../booking/google-calendar.ts';
 import { recurringOccurrenceWindow } from './recurring-schedule.ts';
+import {
+  addonTotalCents,
+  addonTotalDurationMinutes,
+  listRecurringAddonsForPlans,
+} from './recurring-addons.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -385,8 +390,26 @@ export async function listRecurring(
     .bind(...branch.bind)
     .all();
   const now = new Date();
-  return (result.results ?? []).map((row) => {
-    if (String(row.status ?? '') !== 'active') return row;
+  const rows = result.results ?? [];
+  const addonsByPlan = await listRecurringAddonsForPlans(
+    db,
+    rows.map((row) => String(row.id ?? '')),
+  );
+  return rows.map((row) => {
+    const addons = addonsByPlan.get(String(row.id ?? '')) ?? [];
+    const addonPrice = addonTotalCents(addons);
+    const addonDuration = addonTotalDurationMinutes(addons);
+    const basePrice = Math.max(0, Number(row.ongoing_price_cents) || 0);
+    const baseDuration = Math.max(0, Number(row.duration_minutes) || 0);
+    const enriched = {
+      ...row,
+      addons,
+      addon_total_cents: addonPrice,
+      addon_duration_minutes: addonDuration,
+      total_price_cents: basePrice + addonPrice,
+      total_duration_minutes: baseDuration + addonDuration,
+    };
+    if (String(row.status ?? '') !== 'active') return enriched;
     const frequency = String(row.frequency ?? '');
     const startDate = String(row.start_date ?? '').slice(0, 10);
     const startTime = String(row.start_time ?? '');
@@ -395,11 +418,11 @@ export async function listRecurring(
       !/^\d{4}-\d{2}-\d{2}$/.test(startDate) ||
       !/^\d{2}:\d{2}$/.test(startTime)
     ) {
-      return { ...row, next_deferred_date: null };
+      return { ...enriched, next_deferred_date: null };
     }
     const timeZone = row.branch_id === 'branch_tampa' ? 'America/New_York' : 'America/Chicago';
     const window = recurringOccurrenceWindow({ startDate, frequency, startTime }, timeZone, now);
-    return { ...row, next_deferred_date: window.deferredDates[0] ?? null };
+    return { ...enriched, next_deferred_date: window.deferredDates[0] ?? null };
   });
 }
 
@@ -494,7 +517,7 @@ export async function updateRecurring(
   const frequency = text(input.frequency, 20) || String(current.frequency ?? 'biweekly');
   if (!['weekly', 'biweekly', 'monthly'].includes(frequency)) throw new AdminAuthError(400, 'frequency_invalid');
   const startDate = text(input.startDate, 10) || String(current.start_date ?? '').slice(0, 10);
-  const nextVisit = status === 'active' ? text(input.nextVisitDate, 10) || nextDate(startDate, frequency) : null;
+  const nextVisit = status === 'active' ? text(input.nextVisitDate, 10) || (String(current.status ?? '') === 'active' && text(current.next_visit_date, 10)) || nextDate(startDate, frequency) : null;
   const schedule = recurringSchedule({
     window: text(input.window, 20) || current.window,
     startTime: text(input.startTime, 5) || current.start_time,

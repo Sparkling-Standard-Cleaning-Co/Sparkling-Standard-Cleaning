@@ -91,6 +91,8 @@ interface Fixture {
   ownerId: string;
   customerId: string;
   propertyId: string;
+  branchId: string;
+  planId: string;
 }
 
 async function fixture(): Promise<Fixture> {
@@ -126,6 +128,18 @@ async function fixture(): Promise<Fixture> {
        VALUES ('team_family', ?, 'Family Cleaner', 'family@example.test', 'active', 1, 'family-cleaner', 0, 1)`,
     )
     .run(branchId);
+  const planId = `rec_${crypto.randomUUID()}`;
+  const planStart = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+  db.raw
+    .prepare(
+      `INSERT INTO recurring_plans
+       (id, customer_id, property_id, branch_id, service_code, frequency, status,
+        ongoing_price_cents, start_date, next_visit_date, terms_version, window, start_time,
+        duration_minutes, crew_size, first_duration_minutes)
+       VALUES (?, ?, ?, ?, 'residential-cleaning', 'weekly', 'active', 15000, ?, ?, 'test.v1',
+               'morning', '08:30', 120, 1, 120)`,
+    )
+    .run(planId, customer.id, property.id, branchId, planStart, planStart);
   return {
     db,
     actor: actor!,
@@ -133,6 +147,8 @@ async function fixture(): Promise<Fixture> {
     ownerId: owner.id,
     customerId: customer.id,
     propertyId: property.id,
+    branchId,
+    planId,
   };
 }
 
@@ -168,6 +184,12 @@ async function grantSavedAuthorization(
       : {}),
     ...(authorizationKind === 'recurring'
       ? { expiresAt: options.expiresAt ?? new Date(Date.now() + 30 * 86_400_000).toISOString() }
+      : {}),
+    ...(authorizationKind === 'recurring'
+      ? {
+          recurringPlanId: base.planId,
+          firstChargeDate: new Date().toISOString().slice(0, 10),
+        }
       : {}),
     ...(options.collectionTiming ? { collectionTiming: options.collectionTiming } : {}),
   });
@@ -211,15 +233,37 @@ async function makeInvoice(
     amountCents?: number;
     serviceCode?: string;
     propertyId?: string | null;
+    serviceDate?: string;
   } = {},
 ): Promise<{ id: string; number: string }> {
+  const propertyId = options.propertyId ?? base.propertyId;
+  const serviceDate = options.serviceDate ?? new Date().toISOString().slice(0, 10);
+  const appointmentId = `appt_${crypto.randomUUID()}`;
+  const start = new Date(`${serviceDate}T15:00:00.000Z`);
+  const end = new Date(start.getTime() + 120 * 60_000);
+  base.db.raw
+    .prepare(
+      `INSERT INTO appointments
+       (id, branch_id, customer_id, property_id, recurring_plan_id, status, start_at, end_at,
+        timezone, duration_minutes, crew_size, source, reference, notes)
+       VALUES (?, ?, ?, ?, ?, 'completed', ?, ?, 'America/Chicago', 120, 1, 'test', ?, '')`,
+    )
+    .run(
+      appointmentId,
+      base.branchId,
+      base.customerId,
+      propertyId,
+      base.planId,
+      start.toISOString(),
+      end.toISOString(),
+      `TEST-${crypto.randomUUID()}`,
+    );
   return createInvoice(base.db, base.actor, {
     customerId: base.customerId,
-    ...(options.propertyId === null
-      ? {}
-      : { propertyId: options.propertyId ?? base.propertyId }),
+    ...(options.propertyId === null ? {} : { propertyId }),
+    appointmentId,
     serviceCode: options.serviceCode ?? 'residential-cleaning',
-    serviceDate: new Date().toISOString().slice(0, 10),
+    serviceDate,
     lines: [
       {
         kind: 'service',

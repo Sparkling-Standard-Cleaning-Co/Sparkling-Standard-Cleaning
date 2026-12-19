@@ -72,6 +72,8 @@ export interface CardChargePreview {
     propertyId: string | null;
     collectionTiming: 'before_service' | 'after_service' | 'on_billing_date';
     expiresAt: string | null;
+    recurringPlanId: string | null;
+    firstChargeDate: string | null;
     signedAt: string | null;
     usedAt: string | null;
   };
@@ -83,6 +85,7 @@ export interface CardChargePreview {
     appointmentId: string | null;
     appointmentStatus: string | null;
     serviceDate: string;
+    occurrenceKey: string | null;
   };
   amounts: {
     currency: string;
@@ -133,6 +136,7 @@ interface CardChargeRow extends Record<string, unknown> {
   property_id: string | null;
   appointment_id: string | null;
   service_date: string;
+  service_occurrence_key: string;
   tax_cents: number;
   tax_label: string;
   payment_id: string | null;
@@ -181,6 +185,20 @@ function validDate(value: string): boolean {
   return Number.isFinite(parsed);
 }
 
+function minimumFrequencyGapDays(frequency: string): number {
+  if (frequency === 'weekly') return 5;
+  if (frequency === 'biweekly') return 12;
+  if (frequency === 'monthly') return 27;
+  return 0;
+}
+
+function daysBetween(left: string, right: string): number {
+  const a = Date.parse(`${left}T12:00:00Z`);
+  const b = Date.parse(`${right}T12:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  return Math.round(Math.abs(a - b) / 86_400_000);
+}
+
 function propertyAddress(row: Record<string, unknown> | null): string {
   if (!row) return '';
   return [row.line1, row.line2, row.city, row.state, row.postal_code]
@@ -226,6 +244,7 @@ interface ChargePlan {
   propertyId: string | null;
   appointmentId: string | null;
   serviceDate: string;
+  serviceOccurrenceKey: string;
   taxCents: number;
   taxLabel: string;
   subtotalCents: number;
@@ -326,8 +345,17 @@ async function buildChargePlan(
     reasons.push('authorization_payment_method_mismatch');
   }
   const authKind = text(authorization.authorization_kind) === 'recurring' ? 'recurring' : 'one_time';
-  if (authKind === 'recurring' && authEffectiveStatus === 'active' && text(authorization.frequency)) {
-    // Frequency is verified against a linked recurring appointment when one is present.
+  const authPlanId = text(authorization.recurring_plan_id);
+  const authFirstChargeDate = text(authorization.first_charge_date);
+  const authFrequency = text(authorization.frequency);
+  if (authKind === 'recurring') {
+    if (!authPlanId) reasons.push('recurring_authorization_plan_required');
+    if (!authFirstChargeDate || !validDate(authFirstChargeDate)) {
+      reasons.push('recurring_authorization_first_charge_required');
+    }
+    if (!['weekly', 'biweekly', 'monthly'].includes(authFrequency)) {
+      reasons.push('recurring_frequency_required');
+    }
   }
   if (initiator === 'automatic' && authKind !== 'recurring') {
     reasons.push('recurring_authorization_required');
@@ -344,6 +372,7 @@ async function buildChargePlan(
   let discountCents = 0;
   let totalCents = 0;
   let taxLabel = '';
+  let serviceOccurrenceKey = '';
   const mode: CardChargeMode = input.mode === 'new_charge' ? 'new_charge' : 'invoice';
 
   if (mode === 'invoice') {
@@ -443,16 +472,54 @@ async function buildChargePlan(
       if (!serviceDate && text(appointment.start_at)) {
         serviceDate = branchToday(branchId, new Date(text(appointment.start_at)));
       }
-      const authFrequency = text(authorization.frequency);
-      const planId = text(appointment.recurring_plan_id);
-      if (authFrequency && planId) {
-        const plan = await db
-          .prepare('SELECT frequency FROM recurring_plans WHERE id = ? AND customer_id = ? LIMIT 1')
-          .bind(planId, customerId)
-          .first<{ frequency: string }>();
-        if (plan?.frequency && plan.frequency !== authFrequency) {
-          reasons.push('authorization_frequency_mismatch');
+      if (authKind === 'recurring') {
+        const appointmentPlanId = text(appointment.recurring_plan_id);
+        if (!appointmentPlanId) {
+          reasons.push('appointment_recurring_plan_mismatch');
+        } else if (authPlanId && appointmentPlanId !== authPlanId) {
+          reasons.push('appointment_recurring_plan_mismatch');
         }
+        if (authPlanId) {
+          const plan = await db
+            .prepare(
+              `SELECT id, customer_id, property_id, frequency, service_code, status
+               FROM recurring_plans WHERE id = ? AND customer_id = ? LIMIT 1`,
+            )
+            .bind(authPlanId, customerId)
+            .first<Record<string, unknown>>();
+          if (!plan) {
+            reasons.push('recurring_plan_invalid');
+          } else {
+            if (text(plan.status) !== 'active') reasons.push('recurring_plan_not_active');
+            if (text(plan.frequency) !== authFrequency) {
+              reasons.push('authorization_frequency_mismatch');
+            }
+            if (
+              text(plan.property_id) &&
+              propertyId &&
+              text(plan.property_id) !== propertyId
+            ) {
+              reasons.push('authorization_property_mismatch');
+            }
+            if (
+              text(plan.service_code) &&
+              serviceCode &&
+              text(plan.service_code) !== serviceCode
+            ) {
+              reasons.push('authorization_service_mismatch');
+            }
+          }
+        }
+        const occurrence = await db
+          .prepare(
+            `SELECT id FROM recurring_occurrences
+             WHERE plan_id = ? AND appointment_id = ? LIMIT 1`,
+          )
+          .bind(appointmentPlanId, appointmentId)
+          .first<{ id: string }>();
+        serviceOccurrenceKey = occurrence?.id
+          ? `recurring:${occurrence.id}`
+          : `appointment:${text(appointment.id)}`;
       }
     }
   }
@@ -494,8 +561,60 @@ async function buildChargePlan(
       reasons.push('authorization_service_mismatch');
     }
   }
+  if (authKind === 'recurring' && !serviceOccurrenceKey) {
+    reasons.push('service_occurrence_required');
+  }
   if (totalCents > Math.max(0, Number(authorization.max_amount_cents) || 0)) {
     reasons.push('authorization_amount_exceeded');
+  }
+  if (authKind === 'recurring') {
+    if (authFirstChargeDate && serviceDate && validDate(serviceDate) && serviceDate < authFirstChargeDate) {
+      reasons.push('authorization_before_first_charge_date');
+    }
+    if (serviceOccurrenceKey) {
+      const existingPayment = await db
+        .prepare(
+          `SELECT id FROM payments
+           WHERE service_occurrence_key = ? AND provider = 'stripe'
+             AND status IN ('pending', 'succeeded', 'refunded', 'partially_refunded')
+           LIMIT 1`,
+        )
+        .bind(serviceOccurrenceKey)
+        .first<{ id: string }>();
+      if (existingPayment) reasons.push('service_occurrence_already_charged');
+      const existingRequest = await db
+        .prepare(
+          `SELECT id FROM card_charge_requests
+           WHERE service_occurrence_key = ?
+             AND status IN ('pending', 'processing', 'requires_action', 'succeeded', 'uncertain')
+           LIMIT 1`,
+        )
+        .bind(serviceOccurrenceKey)
+        .first<{ id: string }>();
+      if (existingRequest) reasons.push('service_occurrence_already_charged');
+    }
+    const minimumGap = minimumFrequencyGapDays(authFrequency);
+    if (minimumGap > 0 && serviceDate && validDate(serviceDate)) {
+      const priorPayments = await db
+        .prepare(
+          `SELECT id, service_date, metadata_json FROM payments
+           WHERE customer_id = ? AND provider = 'stripe'
+             AND status IN ('pending', 'succeeded', 'refunded', 'partially_refunded')
+             AND service_date <> ''`,
+        )
+        .bind(customerId)
+        .all<Record<string, unknown>>();
+      for (const prior of priorPayments.results ?? []) {
+        const metadata = parseJsonObject(prior.metadata_json);
+        if (text(metadata.authorization_id) !== text(authorization.id)) continue;
+        const priorDate = text(prior.service_date);
+        const gap = daysBetween(serviceDate, priorDate);
+        if (Number.isFinite(gap) && gap < minimumGap) {
+          reasons.push('authorization_frequency_violation');
+          break;
+        }
+      }
+    }
   }
 
   const normalizedReasons = unique(reasons);
@@ -530,6 +649,8 @@ async function buildChargePlan(
       propertyId: text(authorization.property_id) || null,
       collectionTiming: timing,
       expiresAt: text(authorization.expires_at) || null,
+      recurringPlanId: authPlanId || null,
+      firstChargeDate: authFirstChargeDate || null,
       signedAt: text(authorization.signed_at) || null,
       usedAt: text(authorization.used_at) || null,
     },
@@ -541,6 +662,7 @@ async function buildChargePlan(
       appointmentId,
       appointmentStatus: appointment ? text(appointment.status) : null,
       serviceDate,
+      occurrenceKey: serviceOccurrenceKey || null,
     },
     amounts: {
       currency: 'USD',
@@ -579,6 +701,7 @@ async function buildChargePlan(
     propertyId,
     appointmentId,
     serviceDate,
+    serviceOccurrenceKey,
     taxCents: Math.max(0, taxCents),
     taxLabel,
     subtotalCents: Math.max(0, subtotalCents),
@@ -860,11 +983,15 @@ interface OffSessionAttemptParams {
   actorUserId: string | null;
   initiator: CardChargeInitiator;
   chargeRequestId?: string | null;
+  serviceOccurrenceKey?: string;
+  serviceDate?: string;
 }
 
 async function runOffSessionAttempt(params: OffSessionAttemptParams): Promise<CardChargeResult> {
   const { db, env, invoice, authorization, method, actorUserId, initiator } = params;
   const chargeRequestId = params.chargeRequestId ?? null;
+  const serviceOccurrenceKey = text(params.serviceOccurrenceKey);
+  const serviceDate = text(params.serviceDate) || text(invoice.service_date);
   const invoiceId = text(invoice.id);
   const customerId = text(invoice.customer_id);
   const authorizationId = text(authorization.id);
@@ -951,6 +1078,8 @@ async function runOffSessionAttempt(params: OffSessionAttemptParams): Promise<Ca
     attempt: chargeRequestId ? 1 : attemptNumber,
     service_amount_cents: balance,
     tip_cents: 0,
+    service_date: serviceDate,
+    service_occurrence_key: serviceOccurrenceKey,
   };
   try {
     await db
@@ -958,8 +1087,8 @@ async function runOffSessionAttempt(params: OffSessionAttemptParams): Promise<Ca
         `INSERT INTO payments
          (id, branch_id, customer_id, invoice_id, appointment_id, provider, status, amount_cents,
           service_cents, tip_cents, currency, stripe_customer_id, idempotency_key,
-          created_by_admin_user_id, metadata_json)
-         VALUES (?, ?, ?, ?, ?, 'stripe', 'pending', ?, ?, 0, 'USD', ?, ?, ?, ?)`,
+          created_by_admin_user_id, metadata_json, service_occurrence_key, service_date)
+         VALUES (?, ?, ?, ?, ?, 'stripe', 'pending', ?, ?, 0, 'USD', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         paymentId,
@@ -973,6 +1102,8 @@ async function runOffSessionAttempt(params: OffSessionAttemptParams): Promise<Ca
         idempotencyKey,
         actorUserId,
         JSON.stringify(initialMetadata),
+        serviceOccurrenceKey,
+        serviceDate,
       )
       .run();
   } catch {
@@ -1003,6 +1134,25 @@ async function runOffSessionAttempt(params: OffSessionAttemptParams): Promise<Ca
         status,
         duplicate: true,
       };
+    }
+    if (serviceOccurrenceKey) {
+      const occurrence = await db
+        .prepare(
+          `SELECT id, status FROM payments
+           WHERE service_occurrence_key = ? AND provider = 'stripe'
+             AND status IN ('pending', 'succeeded', 'refunded', 'partially_refunded')
+           LIMIT 1`,
+        )
+        .bind(serviceOccurrenceKey)
+        .first<{ id: string; status: string }>();
+      if (occurrence) {
+        await syncChargeRequest(db, chargeRequestId, {
+          status: 'failed',
+          providerStatus: 'failed',
+          errorCode: 'service_occurrence_already_charged',
+        });
+        throw new AdminAuthError(409, 'service_occurrence_already_charged');
+      }
     }
     throw new AdminAuthError(409, 'payment_attempt_conflict');
   }
@@ -1320,9 +1470,9 @@ async function executeCardCharge(
         `INSERT INTO card_charge_requests
          (id, idempotency_key, customer_id, branch_id, mode, initiator, invoice_id,
           authorization_id, saved_payment_method_id, amount_cents, service_code, description,
-          property_id, appointment_id, service_date, tax_cents, tax_label, status,
-          created_by_admin_user_id, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+          property_id, appointment_id, service_date, service_occurrence_key, tax_cents, tax_label,
+          status, created_by_admin_user_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
       )
       .bind(
         requestId,
@@ -1340,6 +1490,7 @@ async function executeCardCharge(
         plan.propertyId,
         plan.appointmentId,
         plan.serviceDate,
+        plan.serviceOccurrenceKey,
         plan.taxCents,
         plan.taxLabel,
         actor?.id ?? null,
@@ -1353,6 +1504,18 @@ async function executeCardCharge(
       .bind(idempotencyKey)
       .first<CardChargeRow>();
     if (raced && requestMatchesInput(raced, input)) return outcomeFromRequest(db, raced);
+    if (plan.serviceOccurrenceKey) {
+      const occurrence = await db
+        .prepare(
+          `SELECT id FROM card_charge_requests
+           WHERE service_occurrence_key = ?
+             AND status IN ('pending', 'processing', 'requires_action', 'succeeded', 'uncertain')
+           LIMIT 1`,
+        )
+        .bind(plan.serviceOccurrenceKey)
+        .first<{ id: string }>();
+      if (occurrence) throw new AdminAuthError(409, 'service_occurrence_already_charged');
+    }
     throw new AdminAuthError(409, 'charge_idempotency_conflict');
   }
 
@@ -1432,6 +1595,8 @@ async function executeCardCharge(
       actorUserId: actor?.id ?? null,
       initiator,
       chargeRequestId: requestId,
+      serviceOccurrenceKey: plan.serviceOccurrenceKey,
+      serviceDate: plan.serviceDate,
     });
     return {
       ...result,
@@ -1584,6 +1749,8 @@ export async function chargeInvoiceWithAuthorization(
     actorUserId: actor.id,
     initiator: 'manual',
     chargeRequestId: null,
+    serviceOccurrenceKey: plan.serviceOccurrenceKey,
+    serviceDate: plan.serviceDate,
   });
   if (result.status === 'succeeded') {
     return { paymentId: result.paymentId!, status: 'succeeded' };

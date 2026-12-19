@@ -21,6 +21,8 @@ export interface PaymentAuthorizationInput {
   frequency?: string;
   collectionTiming?: CollectionTiming;
   expiresAt?: string;
+  recurringPlanId?: string;
+  firstChargeDate?: string;
   signerName?: string;
   signerEmail?: string;
 }
@@ -41,6 +43,8 @@ export interface PaymentAuthorizationView {
   frequency: string | null;
   collectionTiming: CollectionTiming;
   authorizationExpiresAt: string | null;
+  recurringPlanId: string | null;
+  firstChargeDate: string | null;
   status: string;
   termsVersion: string;
   content: string;
@@ -68,6 +72,8 @@ export function paymentAuthorizationText(input: {
   frequency?: string | null;
   collectionTiming?: CollectionTiming;
   expiresAt?: string | null;
+  recurringPlanId?: string | null;
+  firstChargeDate?: string | null;
 }): string {
   const kind = input.authorizationKind ?? 'one_time';
   const timing =
@@ -86,6 +92,10 @@ export function paymentAuthorizationText(input: {
   const extras: string[] = [];
   extras.push(`Authorization type: ${kind === 'recurring' ? 'Recurring (reusable within the stated scope and validity period)' : 'One-time (single charge)'}`);
   if (input.frequency) extras.push(`Recurring frequency: ${input.frequency}`);
+  if (input.firstChargeDate) extras.push(`First eligible charge date: ${input.firstChargeDate}`);
+  if (kind === 'recurring') {
+    extras.push('The authorization applies only to scheduled visits under this recurring arrangement. Only one charge is permitted per completed visit, within the stated frequency and maximum.');
+  }
   if (input.expiresAt) extras.push(`Authorization expires: ${input.expiresAt}`);
   return `SPARKLING STANDARD - PAYMENT METHOD AUTHORIZATION
 
@@ -164,11 +174,58 @@ export async function createPaymentAuthorization(
     throw new AdminAuthError(400, 'authorization_expiry_in_past');
   }
   const normalizedExpiry = requestedExpiresAt ? new Date(requestedExpiresAt).toISOString() : null;
+  const recurringPlanId = textValue(input.recurringPlanId) || null;
+  const requestedFirstChargeDate = textValue(input.firstChargeDate);
+  let firstChargeDate: string | null = null;
+  let propertyId = input.propertyId;
+  if (authorizationKind === 'recurring') {
+    if (!recurringPlanId) throw new AdminAuthError(400, 'recurring_authorization_plan_required');
+    const plan = await db
+      .prepare(
+        `SELECT id, customer_id, property_id, frequency, service_code, start_date
+         FROM recurring_plans WHERE id = ? AND customer_id = ? LIMIT 1`,
+      )
+      .bind(recurringPlanId, input.customerId)
+      .first<{
+        id: string;
+        customer_id: string;
+        property_id: string;
+        frequency: string;
+        service_code: string | null;
+        start_date: string;
+      }>();
+    if (!plan) throw new AdminAuthError(404, 'recurring_plan_not_found');
+    if (plan.frequency !== frequency) {
+      throw new AdminAuthError(400, 'recurring_authorization_frequency_mismatch');
+    }
+    if (plan.service_code && input.serviceCode && plan.service_code !== input.serviceCode) {
+      throw new AdminAuthError(400, 'recurring_authorization_service_mismatch');
+    }
+    if (propertyId && plan.property_id !== propertyId) {
+      throw new AdminAuthError(400, 'recurring_authorization_property_mismatch');
+    }
+    propertyId = propertyId || plan.property_id;
+    if (!requestedFirstChargeDate || !/^\d{4}-\d{2}-\d{2}$/.test(requestedFirstChargeDate)) {
+      throw new AdminAuthError(400, 'recurring_authorization_first_charge_required');
+    }
+    const parsedFirstCharge = Date.parse(`${requestedFirstChargeDate}T12:00:00Z`);
+    if (!Number.isFinite(parsedFirstCharge)) {
+      throw new AdminAuthError(400, 'recurring_authorization_first_charge_invalid');
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    if (requestedFirstChargeDate < today) {
+      throw new AdminAuthError(400, 'recurring_authorization_first_charge_in_past');
+    }
+    if (requestedFirstChargeDate < plan.start_date.slice(0, 10)) {
+      throw new AdminAuthError(400, 'recurring_authorization_first_charge_before_plan');
+    }
+    firstChargeDate = requestedFirstChargeDate;
+  }
   let propertyAddress = '';
-  if (input.propertyId) {
+  if (propertyId) {
     const property = await db
       .prepare('SELECT * FROM properties WHERE id = ? AND customer_id = ? LIMIT 1')
-      .bind(input.propertyId, input.customerId)
+      .bind(propertyId, input.customerId)
       .first<Record<string, unknown>>();
     if (!property) throw new AdminAuthError(404, 'property_not_found');
     propertyAddress = [property.line1, property.city, property.state, property.postal_code].filter(Boolean).join(', ');
@@ -190,6 +247,8 @@ export async function createPaymentAuthorization(
     frequency: frequency || null,
     collectionTiming,
     expiresAt: normalizedExpiry,
+    recurringPlanId,
+    firstChargeDate,
   });
   const token = randomToken(32);
   const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
@@ -206,7 +265,7 @@ export async function createPaymentAuthorization(
     .bind(
       agreementId,
       input.customerId,
-      input.propertyId ?? null,
+      propertyId ?? null,
       PAYMENT_AUTHORIZATION_VERSION,
       input.serviceCode,
       await sha256(content),
@@ -218,6 +277,8 @@ export async function createPaymentAuthorization(
         frequency: frequency || null,
         collectionTiming,
         expiresAt: normalizedExpiry,
+        recurringPlanId,
+        firstChargeDate,
       }),
       content,
     )
@@ -227,14 +288,15 @@ export async function createPaymentAuthorization(
       `INSERT INTO payment_authorizations
        (id, agreement_id, customer_id, property_id, service_code, amount_cents, max_amount_cents,
         charge_after_service, terms_version, status, signing_token_hash, token_expires_at,
-        created_by_admin_user_id, authorization_kind, frequency, collection_timing, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_signature', ?, ?, ?, ?, ?, ?, ?)`,
+        created_by_admin_user_id, authorization_kind, frequency, collection_timing, expires_at,
+        recurring_plan_id, first_charge_date)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_signature', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       authorizationId,
       agreementId,
       input.customerId,
-      input.propertyId ?? null,
+      propertyId ?? null,
       input.serviceCode,
       amount,
       max,
@@ -247,6 +309,8 @@ export async function createPaymentAuthorization(
       frequency || null,
       collectionTiming,
       normalizedExpiry,
+      recurringPlanId,
+      firstChargeDate,
     )
     .run();
   await audit(db, { actorUserId: actor.id, action: 'payment_authorization.created', entityType: 'payment_authorization', entityId: authorizationId });
@@ -301,6 +365,8 @@ export async function getPaymentAuthorization(
     frequency: textValue(row.frequency) || null,
     collectionTiming,
     authorizationExpiresAt: textValue(row.expires_at) || null,
+    recurringPlanId: textValue(row.recurring_plan_id) || null,
+    firstChargeDate: textValue(row.first_charge_date) || null,
     status: String(row.status),
     termsVersion: String(row.terms_version),
     content: String(row.signed_content_text || ''),

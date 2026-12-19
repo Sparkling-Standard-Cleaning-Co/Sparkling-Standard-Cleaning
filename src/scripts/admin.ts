@@ -274,9 +274,36 @@ function friendly(error: unknown): string {
     authorization_already_used: 'A one-time authorization that has already been used cannot be revoked; a new authorization is required for another charge.',
     authorization_expiry_invalid: 'Enter a valid authorization expiration date.',
     authorization_expiry_in_past: 'The authorization expiration must be in the future.',
+    recurring_addon_name_required: 'Enter a name for the recurring add-on.',
+    recurring_addon_quantity_invalid: 'Enter a recurring add-on quantity between 1 and 20.',
+    recurring_addon_price_invalid: 'Enter a valid non-negative price for the recurring add-on.',
+    recurring_addon_duration_invalid: 'Enter a recurring add-on duration between 0 and 600 minutes.',
+    recurring_addon_duration_exceeded: 'The cleaning plus add-on duration cannot exceed 600 minutes per visit.',
+    recurring_addon_required: 'Choose a recurring add-on first.',
+    recurring_addon_not_found: 'That recurring add-on was not found or is no longer editable.',
+    recurring_plan_not_editable: 'Add-ons can only be changed on active or paused plans.',
+    recurring_plan_required: 'Choose a recurring plan first.',
     recurring_frequency_required: 'Choose a recurring frequency for a recurring authorization.',
     recurring_frequency_invalid: 'Choose weekly, biweekly or monthly for the recurring frequency.',
     recurring_authorization_expiry_required: 'Recurring authorizations require an expiration date.',
+    recurring_authorization_plan_required: 'Recurring authorizations must be linked to an active recurring plan.',
+    recurring_authorization_first_charge_required: 'Recurring authorizations require a valid first eligible charge date.',
+    recurring_authorization_first_charge_invalid: 'Enter a valid first eligible charge date for this recurring authorization.',
+    recurring_authorization_first_charge_in_past: 'The first eligible charge date cannot be in the past.',
+    recurring_authorization_first_charge_before_plan: 'The first eligible charge date cannot be before the recurring plan starts.',
+    recurring_authorization_frequency_mismatch: 'The authorization frequency must match the linked recurring plan.',
+    recurring_authorization_service_mismatch: 'The authorization service must match the linked recurring plan.',
+    recurring_authorization_property_mismatch: 'The authorization property must match the linked recurring plan.',
+    recurring_plan_not_found: 'The selected recurring plan was not found for this customer.',
+    recurring_plan_invalid: 'The recurring plan no longer exists.',
+    recurring_plan_not_active: 'The recurring plan is not active.',
+    recurring_plan_property_mismatch: 'The charge does not match the property on the recurring plan.',
+    recurring_plan_service_mismatch: 'The charge service does not match the recurring plan.',
+    appointment_recurring_plan_mismatch: 'The completed appointment is not part of the linked recurring plan.',
+    service_occurrence_required: 'A completed appointment from the linked recurring plan is required to identify the service occurrence.',
+    authorization_before_first_charge_date: 'The service date is before the authorization first eligible charge date.',
+    authorization_frequency_violation: 'Another authorized charge for this plan is too close to this service date for the authorized frequency.',
+    service_occurrence_already_charged: 'This completed recurring visit already has a payment or charge attempt. Do not charge it again.',
     recurring_authorization_required: 'A verified recurring authorization is required to enable automatic payments. A one-time authorization cannot be converted automatically.',
     payment_method_required: 'Select an active saved payment method.',
     payment_method_not_found: 'That saved payment method was not found for this customer.',
@@ -2664,6 +2691,7 @@ function automaticPaymentsSection(customerId: string, state: Record<string, unkn
           : scope.collectionTiming === 'on_billing_date'
             ? 'On billing date only'
             : 'After-service charges only',
+        scope.firstChargeDate ? `first charge ${String(scope.firstChargeDate)}` : '',
         scope.expiresAt ? `expires ${dateTime(String(scope.expiresAt))}` : '',
       ]
         .filter(Boolean)
@@ -2816,7 +2844,7 @@ function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace
             : '';
           return `<div class="admin-auth-row" data-authorization-row="${esc(id)}">
             <p><strong>${kind === 'recurring' ? `Recurring authorization${authorization.frequency ? ` (${esc(titleCase(String(authorization.frequency)))})` : ''}` : 'One-time authorization'}</strong> <span class="admin-status">${esc(String(authorization.statusLabel ?? titleCase(effectiveStatus)))}</span></p>
-            <p class="admin-muted">Maximum ${esc(money(Number(authorization.maxAmountCents) || 0))} per charge \u00b7 ${esc(titleCase(String(authorization.serviceCode ?? '').replaceAll(/[-_]+/g, ' ')))}${authorization.propertyAddress ? ` \u00b7 ${esc(String(authorization.propertyAddress))}` : ''} \u00b7 ${esc(timingLabel)} \u00b7 ${authorization.expiresAt ? `Expires ${esc(dateTime(String(authorization.expiresAt)))}` : 'No expiration recorded'}</p>
+            <p class="admin-muted">Maximum ${esc(money(Number(authorization.maxAmountCents) || 0))} per charge \u00b7 ${esc(titleCase(String(authorization.serviceCode ?? '').replaceAll(/[-_]+/g, ' ')))}${authorization.propertyAddress ? ` \u00b7 ${esc(String(authorization.propertyAddress))}` : ''} \u00b7 ${esc(timingLabel)}${authorization.firstChargeDate ? ` \u00b7 First charge ${esc(String(authorization.firstChargeDate))}` : ''} \u00b7 ${authorization.expiresAt ? `Expires ${esc(dateTime(String(authorization.expiresAt)))}` : 'No expiration recorded'}</p>
             <p class="admin-muted">Payment method: ${esc(String(authorization.savedPaymentMethodLabel || 'Not linked'))} \u00b7 Used ${esc(String(Number(authorization.usageCount) || 0))} time(s)${Number(authorization.usageTotalCents) > 0 ? ` (${esc(money(Number(authorization.usageTotalCents)))} collected)` : ''}${authorization.lastUsedAt ? ` \u00b7 Last ${esc(dateTime(String(authorization.lastUsedAt)))}` : ''}${authorization.revokedAt ? ` \u00b7 Revoked ${esc(dateTime(String(authorization.revokedAt)))}` : ''}</p>
             ${details}
             ${revocable ? `<div class="admin-actions"><button class="btn btn--danger btn--small" type="button" data-admin-action="authorization-revoke" data-id="${esc(customerId)}" data-authorization-id="${esc(id)}">Revoke authorization</button></div>` : ''}
@@ -2840,16 +2868,18 @@ function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace
     ? `<div class="admin-billing-section" data-authorization-request-section>
         <details class="admin-detail-toggle" data-authorization-request>
           <summary>Request payment authorization</summary>
-          <p class="admin-muted">Creates a single-use customer signing link. One-time authorization permits one charge up to the maximum. Recurring authorization requires a frequency and expiration date and remains reusable within its scope until revoked or expired. Signing does not save a card or charge the customer. A recurring authorization does not enable automatic collection: automatic charging remains OFF until separately enabled, requires an owner-approved collection timing policy and is subject to deployment gates.</p>
+          <p class="admin-muted">Creates a single-use customer signing link. One-time authorization permits one charge up to the maximum. Recurring authorization requires a linked recurring plan, matching frequency, first eligible charge date and expiration date, and remains reusable only for scheduled visits under that plan until revoked or expired. Signing does not save a card or charge the customer. A recurring authorization does not enable automatic collection: automatic charging remains OFF until separately enabled, requires an owner-approved collection timing policy and is subject to deployment gates.</p>
           <form class="admin-form admin-form--grid" data-form="payment-auth">
             <input type="hidden" name="customerId" value="${esc(customerId)}" />
             <label>Authorization type <select name="authorizationKind"><option value="one_time">One-time charge authorization</option><option value="recurring">Recurring collection authorization</option></select></label>
             <label>Covered service <input name="serviceCode" list="billing-service-codes" value="${esc(services[0]?.code ? String(services[0].code) : 'residential-cleaning')}" required /><datalist id="billing-service-codes">${serviceOptions}</datalist></label>
             <label>Property <select name="propertyId"><option value="">No specific property</option>${propertyOptions}</select></label>
+            <label>Recurring plan <select name="recurringPlanId"><option value="">Not recurring / one-time authorization</option>${context.recurringPlans.filter((plan) => ['active', 'paused'].includes(String(plan.status ?? ''))).map((plan) => `<option value="${esc(String(plan.id ?? ''))}">${esc(titleCase(String(plan.frequency ?? '')))} plan · ${esc(money(Number(plan.ongoing_price_cents) || 0))} base per visit · ${esc(String(plan.start_date ?? ''))}</option>`).join('')}</select></label>
             <label>Expected amount (USD) <input name="amount" type="number" min="0.01" step="0.01" required /></label>
             <label>Maximum authorized per charge (USD) <input name="maxAmount" type="number" min="0.01" step="0.01" required /></label>
             <label>Collection timing <select name="collectionTiming"><option value="after_service">After service completed</option><option value="before_service">Before service</option><option value="on_billing_date">On billing date</option></select></label>
             <label>Recurring frequency <select name="frequency"><option value="">Not recurring</option><option value="weekly">Weekly</option><option value="biweekly">Every two weeks</option><option value="monthly">Monthly</option></select></label>
+            <label>First eligible charge date <input name="firstChargeDate" type="date" /></label>
             <label>Expires at <input name="expiresAt" type="datetime-local" /></label>
             <div class="admin-field--wide admin-actions"><button class="btn btn--secondary btn--small" type="submit">Create signing link</button></div>
           </form>
@@ -3903,8 +3933,15 @@ function renderRecurringPlans(
     const id = String(plan.id ?? '');
     const crew = [...new Set(String(plan.assigned_names ?? '').split(',').map((name) => name.trim()).filter(Boolean))];
     const duration = Number(plan.duration_minutes ?? 0);
+    const addons = Array.isArray(plan.addons) ? (plan.addons as Array<Record<string, unknown>>) : [];
+    const addonDuration = Number(plan.addon_duration_minutes ?? 0);
+    const addonTotal = Number(plan.addon_total_cents ?? 0);
+    const totalDuration = duration + addonDuration;
+    const totalPriceCents = Number(
+      plan.total_price_cents ?? (Number(plan.ongoing_price_cents) || 0) + addonTotal,
+    );
     const crewSize = Number(plan.crew_size ?? 1) || 1;
-    const totalLaborMinutes = duration * crewSize;
+    const totalLaborMinutes = totalDuration * crewSize;
     const syncStatus = String(plan.sync_status ?? 'pending');
     const syncLabel = ['fully_scheduled', 'synced'].includes(syncStatus)
       ? 'Fully scheduled'
@@ -3923,15 +3960,18 @@ function renderRecurringPlans(
       <header><div><h3>${esc([plan.first_name, plan.last_name].filter(Boolean).join(' ') || 'Customer')}</h3><p class="admin-muted">${esc([plan.line1, plan.city].filter(Boolean).join(', ') || 'Property not linked')} · ${esc(titleCase(String(plan.frequency ?? '')))} ${esc(titleCase(String(plan.service_code ?? 'residential cleaning').replaceAll('_', ' ').replaceAll('-', ' ')))}</p></div><span class="admin-status">${esc(titleCase(String(plan.status ?? '')))}</span></header>
       <div class="admin-plan-grid">
         <div><span class="admin-plan-grid__label">Assigned crew</span><strong>${esc(crew.length ? crew.join(', ') : 'Unassigned')}</strong><span class="admin-muted">${crewSize} cleaner${crewSize === 1 ? '' : 's'}</span></div>
-        <div><span class="admin-plan-grid__label">Expected time on site</span><strong>${esc(durationLabel(duration))}</strong><span class="admin-muted">Per visit</span></div>
+        <div><span class="admin-plan-grid__label">Expected time on site</span><strong>${esc(durationLabel(totalDuration))}</strong><span class="admin-muted">${addonDuration > 0 ? `${esc(durationLabel(duration))} cleaning + ${esc(durationLabel(addonDuration))} add-ons` : 'Per visit'}</span></div>
         <div><span class="admin-plan-grid__label">Total labor hours</span><strong>${esc(durationLabel(totalLaborMinutes))}</strong><span class="admin-muted">${crewSize === 1 ? 'One cleaner' : `${crewSize} cleaners`}</span></div>
         <div><span class="admin-plan-grid__label">Next appointment</span><strong>${esc(plan.next_visit_date ? dateTime(plan.next_visit_date) : 'Not scheduled')}</strong><span class="admin-muted">${esc(plan.window ? `${titleCase(String(plan.window))}${startTime ? ` · ${startTime}` : ''}` : 'No window')} · Start ${esc(plan.start_date ? dateTime(plan.start_date) : 'not set')}${plan.next_deferred_date ? ` · Deferred outside window ${esc(dateTime(plan.next_deferred_date))}` : ''}</span></div>
         <div><span class="admin-plan-grid__label">Scheduling status</span><strong>${esc(syncLabel)}</strong><span class="admin-muted">${esc(plan.sync_error ? recurringSyncDetail(plan.sync_error) : 'No scheduling issues recorded')}</span></div>
         <div><span class="admin-plan-grid__label">Calendar synchronization</span><strong><span class="admin-status ${syncClass}">${esc(syncLabel)}</span></strong><span class="admin-muted">${esc(plan.updated_at ? dateTime(plan.updated_at) : '')}</span></div>
       </div>
-      <p class="admin-muted">Price per visit: <strong>${esc(money(plan.ongoing_price_cents))}</strong></p>
-      ${writable ? `<details class="admin-plan-card__controls"><summary>Edit schedule</summary>
+      <p class="admin-muted">Price per visit: <strong>${esc(money(totalPriceCents))}</strong>${addonTotal > 0 ? ` (${esc(money(plan.ongoing_price_cents))} cleaning + ${esc(money(addonTotal))} add-ons)` : ''}</p>
+      ${addons.length > 0 ? `<div class="admin-plan-addons"><p class="admin-muted"><strong>Recurring add-ons</strong></p>${addons.map((addon) => `<div class="admin-record"><p><strong>${esc(String(addon.name ?? 'Add-on'))}</strong> ${Number(addon.quantity ?? 1) > 1 ? `x${esc(String(addon.quantity))}` : ''} · ${esc(money(Number(addon.unit_price_cents) || 0))} each · ${esc(durationLabel(Number(addon.duration_minutes) || 0))} · Tax: ${esc(titleCase(String(addon.tax_treatment ?? 'unresolved').replaceAll('_', ' ')))}</p>${writable ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="recurring-addon-remove" data-id="${esc(String(addon.id ?? ''))}" data-plan-id="${esc(id)}">Remove add-on</button></div>` : ''}</div>`).join('')}</div>` : ''}
+      ${writable ? `<details class="admin-plan-card__controls"><summary>Edit schedule &amp; recurring pricing</summary>
         <div class="admin-form admin-form--grid">
+          <label>Frequency <select data-recurring-frequency="${esc(id)}">${['weekly', 'biweekly', 'monthly'].map((frequency) => `<option value="${frequency}"${plan.frequency === frequency ? ' selected' : ''}>${esc(titleCase(frequency))}</option>`).join('')}</select></label>
+          <label>Base cleaning price per visit (USD) <input type="number" min="0" step="0.01" value="${esc((Number(plan.ongoing_price_cents) / 100).toFixed(2))}" data-recurring-price="${esc(id)}" /></label>
           <label>Window <select data-recurring-window="${esc(id)}"><option value="">Not scheduled</option><option value="morning"${plan.window === 'morning' ? ' selected' : ''}>Morning</option><option value="afternoon"${plan.window === 'afternoon' ? ' selected' : ''}>Afternoon</option></select></label>
           <label>Start time <input type="time" step="900" min="07:00" max="14:30" value="${esc(startTime)}" data-recurring-start="${esc(id)}" /></label>
           <label>Intended anchor date <input type="date" value="${esc(String(plan.start_date ?? '').slice(0, 10))}" data-recurring-start-date="${esc(id)}" /><span class="admin-muted">Change only after owner review; it moves the recurrence sequence.</span></label>
@@ -3940,6 +3980,18 @@ function renderRecurringPlans(
           <label>Plan status <select data-recurring-status="${esc(id)}">${['active', 'paused', 'cancelled', 'completed'].map((status) => `<option value="${status}"${status === plan.status ? ' selected' : ''}>${esc(titleCase(status))}</option>`).join('')}</select></label>
           <div class="admin-field--wide admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="recurring-save" data-id="${esc(id)}">Save schedule</button></div>
         </div>
+      </details>
+      <details class="admin-plan-card__controls"><summary>Add recurring item</summary>
+        <form class="admin-form admin-form--grid" data-recurring-addon-form="${esc(id)}">
+          <label>Item name <input name="addonName" placeholder="Vehicle Interior Refresh" required /></label>
+          <label>Service code (optional) <input name="addonServiceCode" placeholder="vehicle-interior-refresh" /></label>
+          <label>Quantity <input name="addonQuantity" type="number" min="1" max="20" step="1" value="1" required /></label>
+          <label>Price per item (USD) <input name="addonPrice" type="number" min="0" step="0.01" required /></label>
+          <label>Duration per item (minutes) <input name="addonDuration" type="number" min="0" max="600" step="5" value="0" required /></label>
+          <label>Tax treatment <select name="addonTaxTreatment"><option value="unresolved">Unresolved - confirm separately</option><option value="taxable">Taxable</option><option value="exempt">Exempt</option></select></label>
+          <div class="admin-field--wide admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="recurring-addon-add" data-id="${esc(id)}">Add recurring item</button></div>
+          <p class="admin-field--wide admin-muted">Saving does not recalculate historical invoices or silently change signed prices. Future scheduling includes add-on duration. Removing an add-on preserves its history and affects future visits only.</p>
+        </form>
       </details>` : `<dl class="admin-definition"><dt>Window</dt><dd>${esc(plan.window ? `${titleCase(String(plan.window))}${startTime ? ` · ${startTime}` : ''}` : 'Not scheduled')}</dd><dt>Plan status</dt><dd>${esc(titleCase(String(plan.status ?? '')))}</dd></dl>`}
       <div class="admin-actions admin-plan-card__actions">
         <button class="btn btn--ghost btn--small" type="button" data-admin-action="recurring-occurrences" data-id="${esc(id)}">View schedule</button>
@@ -10954,6 +11006,8 @@ document.addEventListener('submit', (event) => {
         frequency: value('frequency'),
         collectionTiming,
         expiresAt,
+        recurringPlanId: value('recurringPlanId'),
+        firstChargeDate: value('firstChargeDate'),
       }),
     }).then((result) => {
       const target = document.querySelector<HTMLElement>('[data-payment-auth-result]');
@@ -11827,20 +11881,101 @@ document.addEventListener('click', (event) => {
     const crew = document.querySelector<HTMLSelectElement>(`[data-recurring-crew="${CSS.escape(id)}"]`);
     const window = document.querySelector<HTMLSelectElement>(`[data-recurring-window="${CSS.escape(id)}"]`);
     const startDate = document.querySelector<HTMLInputElement>(`[data-recurring-start-date="${CSS.escape(id)}"]`);
+    const frequency = document.querySelector<HTMLSelectElement>(`[data-recurring-frequency="${CSS.escape(id)}"]`);
+    const price = document.querySelector<HTMLInputElement>(`[data-recurring-price="${CSS.escape(id)}"]`);
     const durationMinutes = (Number(hoursInput?.value ?? 0) || 0) * 60 + (Number(minutesInput?.value ?? 0) || 0);
     if (durationMinutes < 30) {
       setAppError('Enter a cleaning duration of at least 30 minutes.');
+      return;
+    }
+    const ongoingPrice = Number(price?.value ?? '');
+    if (!Number.isFinite(ongoingPrice) || ongoingPrice < 0) {
+      setAppError('Enter a valid base cleaning price per visit.');
       return;
     }
     void action('/api/admin/operations', {
       action: 'update_recurring',
       planId: id,
       status: select?.value ?? '',
+      frequency: frequency?.value ?? '',
+      ongoingPrice: ongoingPrice.toFixed(2),
       startDate: startDate?.value ?? '',
       window: window?.value ?? '',
       startTime: start?.value ?? '',
       durationMinutes,
       crewSize: crew?.value ?? '1',
+    });
+  }
+  if (actionName === 'recurring-addon-add') {
+    const form = document.querySelector<HTMLFormElement>(
+      `[data-recurring-addon-form="${CSS.escape(id)}"]`,
+    );
+    if (!form) return;
+    const data = new FormData(form);
+    const name = String(data.get('addonName') ?? '').trim();
+    const price = Number(data.get('addonPrice') ?? '');
+    const duration = Number(data.get('addonDuration') ?? '0');
+    const quantity = Number(data.get('addonQuantity') ?? '1');
+    if (!name) {
+      setAppError('Enter the recurring item name.');
+      return;
+    }
+    if (!Number.isFinite(price) || price < 0) {
+      setAppError('Enter a valid price for the recurring item.');
+      return;
+    }
+    if (!Number.isFinite(duration) || duration < 0) {
+      setAppError('Enter a valid duration for the recurring item.');
+      return;
+    }
+    setAppError();
+    setSuccess();
+    void api<{ sync?: { ok?: boolean; status?: string; errors?: string[]; conflicts?: Array<{ date?: string; reason?: string }> } }>(
+      '/api/admin/operations',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'add_recurring_addon',
+          planId: id,
+          name,
+          serviceCode: String(data.get('addonServiceCode') ?? '').trim(),
+          quantity,
+          unitPriceCents: Math.round(price * 100),
+          durationMinutes: duration,
+          taxTreatment: String(data.get('addonTaxTreatment') ?? 'unresolved'),
+        }),
+      },
+    )
+      .then(async (result) => {
+        await loadRecurring();
+        if (result.sync && result.sync.ok === false) {
+          setAppError('Recurring item saved. Existing scheduling needs attention; review the plan status.');
+        } else {
+          setSuccess('Recurring item added. Future visits include its duration and invoice line.');
+        }
+      })
+      .catch((error) => setAppError(friendly(error)));
+  }
+  if (actionName === 'recurring-addon-remove') {
+    if (!id) return;
+    void adminConfirm({
+      title: 'Remove this recurring add-on?',
+      body: '<p>Future visits and future invoices will no longer include this item. Existing invoices, signed documents and add-on history are preserved.</p>',
+      confirmLabel: 'Remove add-on',
+      danger: true,
+    }).then((confirmed) => {
+      if (!confirmed) return;
+      setAppError();
+      setSuccess();
+      void api('/api/admin/operations', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'remove_recurring_addon', addonId: id }),
+      })
+        .then(async () => {
+          await loadRecurring();
+          setSuccess('Recurring add-on removed prospectively. History was preserved.');
+        })
+        .catch((error) => setAppError(friendly(error)));
     });
   }
   if (actionName === 'recurring-occurrences') {

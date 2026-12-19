@@ -29,6 +29,11 @@ import {
   updateRecurring,
   updateTeamMember,
 } from '../../../src/lib/admin/scheduling.ts';
+import {
+  addRecurringPlanAddon,
+  removeRecurringPlanAddon,
+  replaceRecurringPlanAddon,
+} from '../../../src/lib/admin/recurring-addons.ts';
 
 interface Env extends AdminDbEnv, BookingEnv {}
 
@@ -113,7 +118,13 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     requireCsrf(context.request, actor);
     const body = (await context.request.json().catch(() => ({}))) as Record<string, unknown>;
     const recurringWriteEnabled = recurringSchedulingEnabled(context.env);
-    const recurringAction = body.action === 'create_recurring' || body.action === 'update_recurring';
+    const recurringAction = [
+      'create_recurring',
+      'update_recurring',
+      'add_recurring_addon',
+      'replace_recurring_addon',
+      'remove_recurring_addon',
+    ].includes(String(body.action ?? ''));
     if (recurringAction && !recurringWriteEnabled) {
       return json({ ok: false, error: 'recurring_scheduling_gated' }, 503);
     }
@@ -170,6 +181,9 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
           },
         );
         if (!applied.ok) return json({ ...applied, ok: false }, 409);
+        if (body.ongoingPrice !== undefined && body.ongoingPrice !== '') {
+          await updateRecurring(db, actor, planId, body);
+        }
         if (requestedStatus && ['active', 'paused', 'cancelled', 'completed'].includes(requestedStatus)) {
           const status = await setRecurringStatus(
             context.env as RecurringEnv,
@@ -195,6 +209,41 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       }
       await updateRecurring(db, actor, planId, body);
       return json({ ok: true });
+    }
+    if (
+      action === 'add_recurring_addon' ||
+      action === 'replace_recurring_addon' ||
+      action === 'remove_recurring_addon'
+    ) {
+      const result =
+        action === 'add_recurring_addon'
+          ? await addRecurringPlanAddon(db, actor, body)
+          : action === 'replace_recurring_addon'
+            ? await replaceRecurringPlanAddon(db, actor, body)
+            : await removeRecurringPlanAddon(db, actor, body);
+      const planId = result.planId;
+      let sync: Awaited<ReturnType<typeof syncRecurringPlan>> | null = null;
+      try {
+        sync = await syncRecurringPlan(context.env as RecurringEnv, db, actor, planId, {
+          cancelSuperseded: false,
+        });
+      } catch (error) {
+        return json({
+          ok: true,
+          ...result,
+          planId,
+          sync: null,
+          scheduling: 'needs_attention',
+          error: error instanceof AdminAuthError ? error.code : 'sync_failed',
+        });
+      }
+      return json({
+        ok: true,
+        ...result,
+        planId,
+        sync,
+        scheduling: sync.ok ? 'scheduled' : 'needs_attention',
+      });
     }
     if (action === 'sync_recurring') {
       const planId = String(body.planId ?? '');

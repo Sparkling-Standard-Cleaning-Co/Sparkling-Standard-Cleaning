@@ -189,9 +189,16 @@ Do not store payment card numbers, passwords, government IDs or medical informat
 
 1. Choose the customer and property.
 2. Choose weekly, every two weeks, or monthly.
-3. Set the first visit date and the ongoing price per visit.
+3. Set the first visit date and the ongoing base cleaning price per visit.
 4. Create the plan.
-5. Change status to active, paused, cancelled or completed as needed, then **Save**.
+5. Open **Edit schedule & recurring pricing** to change frequency, base price, window, start time,
+   anchor, base duration or crew size, then **Save schedule**. Existing signed prices and issued
+   invoices are not rewritten.
+6. In **Add recurring item**, add each recurring add-on (for example a vehicle interior refresh)
+   with item name, optional service code, quantity, unit price, duration per item and tax
+   treatment. The plan shows base + add-ons = total per visit. Add-on duration is added to future
+   visits automatically. **Remove add-on** affects future visits only and preserves its history.
+7. Change status to active, paused, cancelled or completed as needed, then **Save**.
 
 Remember the published rule: a new recurring residential arrangement requires a Deep Cleaning as the
 first visit. The console records the plan; it does not waive that rule.
@@ -276,10 +283,11 @@ Open the customer and use **Billing & Payments**. The workspace shows:
 **Create or request a payment authorization**
 
 1. In **Request payment authorization**, choose authorization type. **One-time** permits one charge
-   up to the maximum. **Recurring** requires a frequency and expiration date and remains reusable
-   within scope until revoked or expired.
-2. Choose the covered service, property, collection timing, expected amount and maximum authorized
-   per charge.
+   up to the maximum. **Recurring** requires a linked recurring plan, matching frequency, first
+   eligible charge date, expiration date and per-charge maximum, and remains reusable only for
+   scheduled completed visits under that plan until revoked or expired.
+2. Choose the covered service, property (matching the plan), collection timing, expected amount and
+   maximum authorized per charge.
 3. Create the signing link and send it to the customer. The customer signs before a card is saved;
    signing does not save a card or charge the customer.
 4. The structured authorization is stored separately from the signed packet document. A signed
@@ -322,7 +330,10 @@ Open the customer and use **Billing & Payments**. The workspace shows:
    as paid until the provider result is reconciled. An uncertain outcome blocks new charges against
    that invoice until reconciled through the webhook or **Reconcile outcome**.
 7. A manual charge never marks an appointment completed. A repeated confirmation uses one
-   idempotency key and cannot create duplicate invoices or charges.
+   idempotency key and cannot create duplicate invoices or charges. For a recurring authorization,
+   the charge must match the linked plan and a completed appointment for that plan; the same
+   completed visit, including a supplemental invoice, cannot be charged twice and a second visit
+   inside the authorized frequency interval is rejected.
 
 **Automatic payments control (separate from manual charges)**
 
