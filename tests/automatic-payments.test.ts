@@ -22,7 +22,10 @@ import {
   loadAutomaticPaymentState,
   setAutomaticPaymentsEnabled,
 } from '../src/lib/admin/automatic-payments.ts';
-import { chargeInvoiceWithAuthorization } from '../src/lib/admin/stripe-billing.ts';
+import {
+  chargeInvoiceWithAuthorization,
+  collectAuthorizedInvoiceAutomatically,
+} from '../src/lib/admin/card-charges.ts';
 import { createRecurring } from '../src/lib/admin/scheduling.ts';
 import { onRequestPost as paymentAuthorizationsPost } from '../functions/api/admin/payment-authorizations.ts';
 import { onRequestGet as customersGet } from '../functions/api/admin/customers.ts';
@@ -143,8 +146,13 @@ async function grantSavedAuthorization(
     stripeCustomerId?: string;
     methodStatus?: 'active' | 'revoked';
     withMethod?: boolean;
+    authorizationKind?: 'one_time' | 'recurring';
+    frequency?: string;
+    expiresAt?: string;
+    collectionTiming?: 'before_service' | 'after_service' | 'on_billing_date';
   } = {},
 ): Promise<{ authorizationId: string; savedMethodId: string | null }> {
+  const authorizationKind = options.authorizationKind ?? 'recurring';
   const created = await createPaymentAuthorization(base.db, base.actor, {
     customerId: base.customerId,
     ...(options.propertyId === null
@@ -154,6 +162,14 @@ async function grantSavedAuthorization(
     amountCents: options.amountCents ?? 15000,
     maxAmountCents: options.maxAmountCents ?? 20000,
     chargeAfterService: true,
+    authorizationKind,
+    ...(authorizationKind === 'recurring'
+      ? { frequency: options.frequency ?? 'weekly' }
+      : {}),
+    ...(authorizationKind === 'recurring'
+      ? { expiresAt: options.expiresAt ?? new Date(Date.now() + 30 * 86_400_000).toISOString() }
+      : {}),
+    ...(options.collectionTiming ? { collectionTiming: options.collectionTiming } : {}),
   });
   await signPaymentAuthorization(
     base.db,
@@ -203,6 +219,7 @@ async function makeInvoice(
       ? {}
       : { propertyId: options.propertyId ?? base.propertyId }),
     serviceCode: options.serviceCode ?? 'residential-cleaning',
+    serviceDate: new Date().toISOString().slice(0, 10),
     lines: [
       {
         kind: 'service',
@@ -316,9 +333,8 @@ test('P03/P04/P17 - disabling persists, blocks off-session collection before sub
     async (calls) => {
       await assert.rejects(
         () =>
-          chargeInvoiceWithAuthorization(
+          collectAuthorizedInvoiceAutomatically(
             base.db,
-            base.actor,
             invoice.id,
             authorizationId,
             STRIPE_ENV,
@@ -895,7 +911,7 @@ test('P18/P19 - disabled preference is rechecked before retry submission and pro
     },
     async (calls) => {
       await assert.rejects(
-        () => chargeInvoiceWithAuthorization(base.db, base.actor, invoice.id, authorizationId, STRIPE_ENV),
+        () => collectAuthorizedInvoiceAutomatically(base.db, invoice.id, authorizationId, STRIPE_ENV),
         (error: { code?: string }) => error.code === 'automatic_payments_disabled',
       );
       assert.equal(calls.length, 0);
@@ -942,9 +958,8 @@ test('P18/P19 - disabled preference is rechecked before retry submission and pro
     async (calls) => {
       await assert.rejects(
         () =>
-          chargeInvoiceWithAuthorization(
+          collectAuthorizedInvoiceAutomatically(
             processing.db,
-            processing.actor,
             processingInvoice.id,
             processingGrant.authorizationId,
             STRIPE_ENV,
@@ -1023,6 +1038,7 @@ test('P20 - authorization service and property scope prevents unrelated charges'
   const unscoped = await createInvoice(base.db, base.actor, {
     customerId: base.customerId,
     propertyId: base.propertyId,
+    serviceDate: new Date().toISOString().slice(0, 10),
     lines: [
       { kind: 'service', description: 'Unscoped service', quantity: 1, unitAmountCents: 15000, totalCents: 15000 },
     ],

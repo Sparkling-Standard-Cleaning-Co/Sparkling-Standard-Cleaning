@@ -87,19 +87,32 @@ cross-company infrastructure is explicitly out of scope.
 - Verified Stripe webhook reconciliation records an invoice payment exactly once, updates invoice
   balances/status and clears the stale payment link.
 - Branch-scoped financial summary, balances and reporting.
-- **Customer automatic-payment control (migration 0078):** the customer file shows the actual
-  Automatic payments ON/OFF preference, authorization state, saved payment method (brand and last
-  four digits only), applicable service/property scope, last payment result and outstanding invoice
-  status. Enabling requires a verified active signed authorization linked to an active saved payment
-  method for the same customer; it records the preference only and never charges or collects old
-  invoices. Off-session submission rechecks the preference, authorization scope and provider gate
-  before calling Stripe. Disabling blocks new automatic attempts without cancelling plans, deleting
-  invoices or methods, revoking authorization, or blocking manual invoice payments. Processing
-  payments remain visible and are not cancelled.
-- **Still gated:** saved-card enrollment, off-session execution and live card transactions require
-  the existing server gates (`ADMIN_STRIPE_SAVED_CARDS_ENABLED`,
-  `ADMIN_STRIPE_OFF_SESSION_ENABLED`), approved customer-consent wording, owner authorization and
-  live-mode testing. The customer preference alone does not activate those deployment gates.
+- **Customer Billing & Payments workspace (migration 0078, additive, not applied to production):**
+  the Customer File shows the billing profile and financial party, multiple saved cards (brand,
+  masked last four digits, expiration, billing name, default status, active/expired/removed status),
+  structured one-time and recurring authorizations (scope, maximum, timing, expiry, revocation and
+  consumption history), signed document packets, outstanding invoices, recent payments, automatic
+  payment readiness and the automatic-payment ON/OFF control. Cards are added only through the
+  Stripe hosted setup flow; raw card data/CVV is never accepted or stored. Adding or changing a
+  default card never authorizes a charge. Removing a card preserves historical payments, receipts
+  and audit evidence.
+- **Manual Charge card:** preview-then-confirm authorized one-time card charge using an active
+  saved card and active structured authorization, either against an existing invoice's
+  authoritative remaining balance or as a new custom-amount itemized invoice (service, description,
+  optional tax line, property/appointment, service date). Preview is server-calculated; confirmation
+  requires finance write permission, CSRF, password reauthentication and MFA step-up where
+  applicable. Idempotent charge requests prevent duplicate invoices/charges. Provider outcomes
+  (succeeded, processing, requires action, declined, failed, uncertain) are recorded accurately;
+  uncertain outcomes must be reconciled before another charge.
+- **Manual vs automatic:** disabling automatic payments blocks only system-initiated automatic
+  collection; separately authorized manual card charges and manual invoice payments remain
+  available. Enabling automatic payments requires a verified recurring authorization and linked
+  saved card and records the preference only (no charge, collection or subscription).
+- **Not activated:** no automatic collection trigger/worker/cron exists; recurring authorization
+  terms and collection timing require owner approval before activation. Saved-card setup,
+  off-session execution and live card transactions remain gated by
+  `ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`, approved customer-consent
+  wording, owner authorization and live-mode testing.
 
 ### Gifts, reports and settings
 

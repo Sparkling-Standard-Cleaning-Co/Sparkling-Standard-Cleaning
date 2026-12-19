@@ -36,6 +36,11 @@ export interface AutomaticPaymentState {
     amountCents: number;
     maxAmountCents: number;
     chargeAfterService: boolean;
+    authorizationKind: 'one_time' | 'recurring';
+    frequency: string | null;
+    collectionTiming: 'before_service' | 'after_service' | 'on_billing_date';
+    expiresAt: string | null;
+    revokedAt: string | null;
     status: string;
     signedAt: string | null;
     usedAt: string | null;
@@ -46,6 +51,10 @@ export interface AutomaticPaymentState {
     propertyAddress: string;
     maxAmountCents: number;
     chargeAfterService: boolean;
+    authorizationKind: 'one_time' | 'recurring';
+    frequency: string | null;
+    collectionTiming: 'before_service' | 'after_service' | 'on_billing_date';
+    expiresAt: string | null;
   } | null;
   prerequisites: string[];
   ready: boolean;
@@ -109,11 +118,46 @@ function propertyAddress(row: Record<string, unknown>): string {
     .join(', ');
 }
 
-function authorizationStatusOf(status: string): AutomaticPaymentAuthorizationStatus {
-  if (status === 'active') return 'verified';
-  if (status === 'revoked') return 'revoked';
-  if (status === 'expired') return 'expired';
-  if (status === 'used') return 'used';
+export function effectiveAuthorizationStatus(
+  status: string,
+  expiresAt: string | null | undefined,
+  now = new Date(),
+): string {
+  if (status === 'active' && expiresAt) {
+    const expiry = Date.parse(expiresAt);
+    if (Number.isFinite(expiry) && expiry <= now.getTime()) return 'expired';
+  }
+  return status;
+}
+
+export function isSavedMethodExpired(
+  expMonth: number | null | undefined,
+  expYear: number | null | undefined,
+  now = new Date(),
+): boolean {
+  if (!expMonth || !expYear) return false;
+  const expiry = new Date(Date.UTC(expYear, expMonth, 1, 0, 0, 0));
+  return expiry.getTime() <= now.getTime();
+}
+
+function collectionTimingOf(row: Record<string, unknown>): 'before_service' | 'after_service' | 'on_billing_date' {
+  const value = text(row.collection_timing);
+  if (value === 'before_service' || value === 'after_service' || value === 'on_billing_date') {
+    return value;
+  }
+  return Number(row.charge_after_service) === 1 ? 'after_service' : 'on_billing_date';
+}
+
+function authorizationStatusOf(
+  status: string,
+  expiresAt: string | null | undefined,
+  now = new Date(),
+): AutomaticPaymentAuthorizationStatus {
+  const effective = effectiveAuthorizationStatus(status, expiresAt, now);
+  if (effective === 'active') return 'verified';
+  if (effective === 'revoked') return 'revoked';
+  if (effective === 'expired') return 'expired';
+  if (effective === 'used') return 'used';
   return 'unverified';
 }
 
@@ -131,7 +175,7 @@ function linkedMethodReady(
   return text(authorization.method_stripe_customer_id) === customerStripeId;
 }
 
-async function customerStripeAssociation(db: D1Database, customerId: string): Promise<string> {
+export async function customerStripeAssociation(db: D1Database, customerId: string): Promise<string> {
   try {
     const customer = await db
       .prepare('SELECT stripe_customer_id FROM customers WHERE id = ? LIMIT 1')
@@ -172,7 +216,9 @@ export async function loadAutomaticPaymentState(
     .prepare(
       `SELECT pa.id, pa.agreement_id, pa.customer_id, pa.property_id, pa.service_code,
               pa.saved_payment_method_id, pa.amount_cents, pa.max_amount_cents,
-              pa.charge_after_service, pa.status, pa.signed_at, pa.used_at, pa.created_at,
+              pa.charge_after_service, pa.authorization_kind, pa.frequency,
+              pa.collection_timing, pa.expires_at, pa.revoked_at,
+              pa.status, pa.signed_at, pa.used_at, pa.created_at,
               spm.status AS method_status, spm.customer_id AS method_customer_id,
               spm.stripe_customer_id AS method_stripe_customer_id,
               spm.stripe_payment_method_id AS method_stripe_payment_method_id,
@@ -242,13 +288,21 @@ export async function loadAutomaticPaymentState(
     .all<Record<string, unknown>>()
     .catch(() => ({ results: [] as Array<Record<string, unknown>> }));
 
+  const now = new Date();
   const preferredAuthorizationId =
     text(options.authorizationId) || text(preference?.authorization_id);
   let selectedAuthorization: Record<string, unknown> | null = preferredAuthorizationId
     ? authorizationRows.find((row) => text(row.id) === preferredAuthorizationId) ?? null
     : null;
   if (!selectedAuthorization) {
+    const recurringRows = authorizationRows.filter(
+      (row) =>
+        text(row.authorization_kind) === 'recurring' &&
+        effectiveAuthorizationStatus(text(row.status), text(row.expires_at) || null, now) === 'active',
+    );
     selectedAuthorization =
+      recurringRows.find((row) => linkedMethodReady(row, customerId, customerStripeId)) ??
+      recurringRows[0] ??
       authorizationRows.find(
         (row) =>
           text(row.status) === 'active' &&
@@ -259,8 +313,14 @@ export async function loadAutomaticPaymentState(
       null;
   }
   const authorizationStatus = selectedAuthorization
-    ? authorizationStatusOf(text(selectedAuthorization.status))
+    ? authorizationStatusOf(
+        text(selectedAuthorization.status),
+        text(selectedAuthorization.expires_at) || null,
+        now,
+      )
     : 'unverified';
+  const authorizationKind: 'one_time' | 'recurring' =
+    text(selectedAuthorization?.authorization_kind) === 'recurring' ? 'recurring' : 'one_time';
   const linkedReady = linkedMethodReady(
     selectedAuthorization,
     customerId,
@@ -303,18 +363,28 @@ export async function loadAutomaticPaymentState(
             ? 'authorization_used'
             : 'verified_authorization_required',
     );
+  } else if (authorizationKind !== 'recurring') {
+    prerequisites.push('recurring_authorization_required');
   }
   if (paymentMethodStatus === 'missing') prerequisites.push('payment_method_required');
   if (paymentMethodStatus === 'requires_action') {
     prerequisites.push('authorization_payment_method_required');
   }
+  const selectedExpiresAt = text(selectedAuthorization?.expires_at) || null;
+  const selectedCollectionTiming = selectedAuthorization
+    ? collectionTimingOf(selectedAuthorization)
+    : 'after_service';
   const scope = selectedAuthorization
     ? {
         serviceCode: text(selectedAuthorization.service_code),
         propertyId: text(selectedAuthorization.property_id) || null,
         propertyAddress: propertyAddress(selectedAuthorization),
         maxAmountCents: Math.max(0, Number(selectedAuthorization.max_amount_cents) || 0),
-        chargeAfterService: Number(selectedAuthorization.charge_after_service) === 1,
+        chargeAfterService: selectedCollectionTiming === 'after_service',
+        authorizationKind,
+        frequency: text(selectedAuthorization.frequency) || null,
+        collectionTiming: selectedCollectionTiming,
+        expiresAt: selectedExpiresAt,
       }
     : null;
   const lastPaymentRow = lastPaymentRows.results?.[0] ?? null;
@@ -343,8 +413,17 @@ export async function loadAutomaticPaymentState(
           propertyAddress: propertyAddress(selectedAuthorization),
           amountCents: Math.max(0, Number(selectedAuthorization.amount_cents) || 0),
           maxAmountCents: Math.max(0, Number(selectedAuthorization.max_amount_cents) || 0),
-          chargeAfterService: Number(selectedAuthorization.charge_after_service) === 1,
-          status: text(selectedAuthorization.status),
+          chargeAfterService: selectedCollectionTiming === 'after_service',
+          authorizationKind,
+          frequency: text(selectedAuthorization.frequency) || null,
+          collectionTiming: selectedCollectionTiming,
+          expiresAt: selectedExpiresAt,
+          revokedAt: text(selectedAuthorization.revoked_at) || null,
+          status: effectiveAuthorizationStatus(
+            text(selectedAuthorization.status),
+            selectedExpiresAt,
+            now,
+          ),
           signedAt: text(selectedAuthorization.signed_at) || null,
           usedAt: text(selectedAuthorization.used_at) || null,
         }
@@ -430,13 +509,19 @@ export async function setAutomaticPaymentsEnabled(
         before.prerequisites[0] ?? 'automatic_payment_prerequisites_missing',
       );
     }
+    if (before.authorization.authorizationKind !== 'recurring') {
+      throw new AdminAuthError(409, 'recurring_authorization_required');
+    }
     const authorization = await db
       .prepare(
-        "SELECT id FROM payment_authorizations WHERE id = ? AND customer_id = ? AND status = 'active' LIMIT 1",
+        `SELECT id FROM payment_authorizations
+         WHERE id = ? AND customer_id = ? AND status = 'active'
+           AND authorization_kind = 'recurring'
+           AND (expires_at IS NULL OR expires_at > ?) LIMIT 1`,
       )
-      .bind(before.authorization.id, customerId)
+      .bind(before.authorization.id, customerId, new Date().toISOString())
       .first<{ id: string }>();
-    if (!authorization) throw new AdminAuthError(409, 'verified_authorization_required');
+    if (!authorization) throw new AdminAuthError(409, 'recurring_authorization_required');
     const now = (options.now ?? new Date()).toISOString();
     await db
       .prepare(
@@ -483,94 +568,4 @@ export async function setAutomaticPaymentsEnabled(
     detail: `previous=on;new=off;authorization=${before.authorization?.id ?? ''}`,
   });
   return loadAutomaticPaymentState(db, customerId);
-}
-
-export interface OffSessionChargeAuthorization {
-  authorization: Record<string, unknown>;
-  stripeCustomerId: string;
-  stripePaymentMethodId: string;
-}
-
-export async function authorizeOffSessionCharge(
-  db: D1Database,
-  actor: AdminActor,
-  invoice: Record<string, unknown>,
-  authorizationId: string,
-): Promise<OffSessionChargeAuthorization> {
-  if (actor.role !== 'owner') {
-    if (!actor.branchId || String(invoice.branch_id ?? '') !== actor.branchId) {
-      throw new AdminAuthError(403, 'forbidden');
-    }
-  }
-  const invoiceId = text(invoice.id);
-  const customerId = text(invoice.customer_id);
-  const balance = Math.max(0, Number(invoice.balance_cents) || 0);
-  if (balance <= 0) throw new AdminAuthError(409, 'invoice_paid');
-  if (!['open', 'partially_paid', 'overdue'].includes(text(invoice.status))) {
-    throw new AdminAuthError(409, 'invoice_not_payable');
-  }
-  const preference = await db
-    .prepare('SELECT * FROM customer_payment_preferences WHERE customer_id = ? LIMIT 1')
-    .bind(customerId)
-    .first<Record<string, unknown>>()
-    .catch(() => null);
-  if (!preference || Number(preference.automatic_payments_enabled) !== 1) {
-    throw new AdminAuthError(409, 'automatic_payments_disabled');
-  }
-  if (
-    text(preference.authorization_id) &&
-    text(preference.authorization_id) !== authorizationId
-  ) {
-    throw new AdminAuthError(409, 'automatic_payments_disabled');
-  }
-  const authorization = await db
-    .prepare(
-      `SELECT pa.*, spm.status AS method_status, spm.customer_id AS method_customer_id,
-              spm.stripe_customer_id AS method_stripe_customer_id,
-              spm.stripe_payment_method_id AS method_stripe_payment_method_id
-       FROM payment_authorizations pa
-       LEFT JOIN saved_payment_methods spm ON spm.id = pa.saved_payment_method_id
-       WHERE pa.id = ? AND pa.customer_id = ? AND pa.status = 'active' LIMIT 1`,
-    )
-    .bind(authorizationId, customerId)
-    .first<Record<string, unknown>>();
-  if (!authorization || text(authorization.method_status) !== 'active') {
-    throw new AdminAuthError(409, 'valid_authorization_not_found');
-  }
-  if (text(authorization.method_customer_id) !== customerId) {
-    throw new AdminAuthError(409, 'valid_authorization_not_found');
-  }
-  const customerStripeId = await customerStripeAssociation(db, customerId);
-  const methodStripeCustomerId = text(authorization.method_stripe_customer_id);
-  const methodStripePaymentMethodId = text(authorization.method_stripe_payment_method_id);
-  if (
-    !customerStripeId ||
-    !methodStripeCustomerId ||
-    methodStripeCustomerId !== customerStripeId ||
-    !methodStripePaymentMethodId
-  ) {
-    throw new AdminAuthError(409, 'payment_method_customer_mismatch');
-  }
-  if (balance > Number(authorization.max_amount_cents)) {
-    throw new AdminAuthError(409, 'authorization_amount_exceeded');
-  }
-  if (Number(authorization.charge_after_service) !== 1) {
-    throw new AdminAuthError(409, 'authorization_not_for_after_service');
-  }
-  if (authorization.property_id) {
-    if (!invoice.property_id || text(invoice.property_id) !== text(authorization.property_id)) {
-      throw new AdminAuthError(409, 'authorization_property_mismatch');
-    }
-  }
-  if (authorization.service_code) {
-    if (text(invoice.service_code) !== text(authorization.service_code)) {
-      throw new AdminAuthError(409, 'authorization_service_mismatch');
-    }
-  }
-  if (!invoiceId) throw new AdminAuthError(404, 'invoice_not_found');
-  return {
-    authorization,
-    stripeCustomerId: methodStripeCustomerId,
-    stripePaymentMethodId: methodStripePaymentMethodId,
-  };
 }

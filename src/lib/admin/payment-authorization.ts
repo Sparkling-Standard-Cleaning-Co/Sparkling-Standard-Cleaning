@@ -7,6 +7,9 @@ import { legalTerms } from '../../config/legal.ts';
 export const PAYMENT_AUTHORIZATION_VERSION = '2026-10-30.payment-authorization.v1';
 export const ESIGN_CONSENT_VERSION = '2026-10-30.esign-consent.v1';
 
+export type AuthorizationKind = 'one_time' | 'recurring';
+export type CollectionTiming = 'before_service' | 'after_service' | 'on_billing_date';
+
 export interface PaymentAuthorizationInput {
   customerId: string;
   propertyId?: string;
@@ -14,6 +17,10 @@ export interface PaymentAuthorizationInput {
   amountCents: number;
   maxAmountCents: number;
   chargeAfterService: boolean;
+  authorizationKind?: AuthorizationKind;
+  frequency?: string;
+  collectionTiming?: CollectionTiming;
+  expiresAt?: string;
   signerName?: string;
   signerEmail?: string;
 }
@@ -30,6 +37,10 @@ export interface PaymentAuthorizationView {
   amountCents: number;
   maxAmountCents: number;
   chargeAfterService: boolean;
+  authorizationKind: AuthorizationKind;
+  frequency: string | null;
+  collectionTiming: CollectionTiming;
+  authorizationExpiresAt: string | null;
   status: string;
   termsVersion: string;
   content: string;
@@ -41,6 +52,10 @@ function money(cents: number): string {
   return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(cents / 100);
 }
 
+function textValue(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 export function paymentAuthorizationText(input: {
   customerName: string;
   customerEmail: string;
@@ -49,11 +64,29 @@ export function paymentAuthorizationText(input: {
   amountCents: number;
   maxAmountCents: number;
   chargeAfterService: boolean;
+  authorizationKind?: AuthorizationKind;
+  frequency?: string | null;
+  collectionTiming?: CollectionTiming;
+  expiresAt?: string | null;
 }): string {
-  const timing = input.chargeAfterService
-    ? 'The saved payment method may be charged after the cleaning is completed, only for the service described here and only up to the maximum stated below.'
-    : 'The saved payment method may be charged only after a separate customer-approved invoice or payment request is issued for the service described here.';
+  const kind = input.authorizationKind ?? 'one_time';
+  const timing =
+    input.collectionTiming === 'before_service'
+      ? 'The saved payment method may be charged before the scheduled service, only for the service described here and only up to the maximum stated below.'
+      : input.collectionTiming === 'on_billing_date'
+        ? 'The saved payment method may be charged on the stated billing date for the service described here, only after a customer-approved invoice or payment request is issued and only up to the maximum stated below.'
+        : input.chargeAfterService
+          ? 'The saved payment method may be charged after the cleaning is completed, only for the service described here and only up to the maximum stated below.'
+          : 'The saved payment method may be charged only after a separate customer-approved invoice or payment request is issued for the service described here.';
   const serviceLabel = input.serviceCode.replace(/[-_]+/g, ' ').replace(/\b\w/g, (character) => character.toUpperCase());
+  const scope =
+    kind === 'recurring'
+      ? `The customer authorizes Sparkling Standard to save a payment method with Stripe and to charge that reusable payment method for completed visits under the recurring service described above, up to ${money(input.maxAmountCents)} per charge, until this authorization expires or is revoked.`
+      : `The customer authorizes Sparkling Standard to save a payment method with Stripe and to charge that payment method for the single service described above, up to ${money(input.maxAmountCents)}.`;
+  const extras: string[] = [];
+  extras.push(`Authorization type: ${kind === 'recurring' ? 'Recurring (reusable within the stated scope and validity period)' : 'One-time (single charge)'}`);
+  if (input.frequency) extras.push(`Recurring frequency: ${input.frequency}`);
+  if (input.expiresAt) extras.push(`Authorization expires: ${input.expiresAt}`);
   return `SPARKLING STANDARD - PAYMENT METHOD AUTHORIZATION
 
 Customer: ${input.customerName}
@@ -61,7 +94,9 @@ Email: ${input.customerEmail}
 Service address: ${input.propertyAddress}
 Service: ${serviceLabel}
 
-Authorization: The customer authorizes Sparkling Standard to save a payment method with Stripe and to charge that payment method for the service described above, up to ${money(input.maxAmountCents)}. The expected service amount is ${money(input.amountCents)}.
+Authorization: ${scope} The expected service amount is ${money(input.amountCents)}.
+
+${extras.join('\n')}
 
 Timing: ${timing}
 
@@ -100,6 +135,35 @@ export async function createPaymentAuthorization(
   const amount = Math.max(0, Math.round(input.amountCents));
   const max = Math.max(amount, Math.round(input.maxAmountCents));
   if (amount <= 0 || max <= 0) throw new AdminAuthError(400, 'authorization_amount_invalid');
+  const authorizationKind: AuthorizationKind =
+    input.authorizationKind === 'recurring' ? 'recurring' : 'one_time';
+  const frequency = textValue(input.frequency).toLowerCase();
+  if (authorizationKind === 'recurring') {
+    if (!['weekly', 'biweekly', 'monthly'].includes(frequency)) {
+      throw new AdminAuthError(400, 'recurring_frequency_required');
+    }
+  } else if (frequency && !['weekly', 'biweekly', 'monthly'].includes(frequency)) {
+    throw new AdminAuthError(400, 'recurring_frequency_invalid');
+  }
+  const collectionTiming: CollectionTiming =
+    input.collectionTiming === 'before_service' ||
+    input.collectionTiming === 'on_billing_date' ||
+    input.collectionTiming === 'after_service'
+      ? input.collectionTiming
+      : input.chargeAfterService
+        ? 'after_service'
+        : 'on_billing_date';
+  const requestedExpiresAt = textValue(input.expiresAt);
+  if (requestedExpiresAt && !Number.isFinite(Date.parse(requestedExpiresAt))) {
+    throw new AdminAuthError(400, 'authorization_expiry_invalid');
+  }
+  if (authorizationKind === 'recurring' && !requestedExpiresAt) {
+    throw new AdminAuthError(400, 'recurring_authorization_expiry_required');
+  }
+  if (requestedExpiresAt && Date.parse(requestedExpiresAt) <= Date.now()) {
+    throw new AdminAuthError(400, 'authorization_expiry_in_past');
+  }
+  const normalizedExpiry = requestedExpiresAt ? new Date(requestedExpiresAt).toISOString() : null;
   let propertyAddress = '';
   if (input.propertyId) {
     const property = await db
@@ -122,6 +186,10 @@ export async function createPaymentAuthorization(
     amountCents: amount,
     maxAmountCents: max,
     chargeAfterService: input.chargeAfterService,
+    authorizationKind,
+    frequency: frequency || null,
+    collectionTiming,
+    expiresAt: normalizedExpiry,
   });
   const token = randomToken(32);
   const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
@@ -142,7 +210,15 @@ export async function createPaymentAuthorization(
       PAYMENT_AUTHORIZATION_VERSION,
       input.serviceCode,
       await sha256(content),
-      JSON.stringify({ amountCents: amount, maxAmountCents: max, chargeAfterService: input.chargeAfterService }),
+      JSON.stringify({
+        amountCents: amount,
+        maxAmountCents: max,
+        chargeAfterService: input.chargeAfterService,
+        authorizationKind,
+        frequency: frequency || null,
+        collectionTiming,
+        expiresAt: normalizedExpiry,
+      }),
       content,
     )
     .run();
@@ -151,8 +227,8 @@ export async function createPaymentAuthorization(
       `INSERT INTO payment_authorizations
        (id, agreement_id, customer_id, property_id, service_code, amount_cents, max_amount_cents,
         charge_after_service, terms_version, status, signing_token_hash, token_expires_at,
-        created_by_admin_user_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_signature', ?, ?, ?)`,
+        created_by_admin_user_id, authorization_kind, frequency, collection_timing, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_signature', ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       authorizationId,
@@ -162,11 +238,15 @@ export async function createPaymentAuthorization(
       input.serviceCode,
       amount,
       max,
-      input.chargeAfterService ? 1 : 0,
+      collectionTiming === 'after_service' ? 1 : 0,
       legalTerms.termsVersion,
       await hashToken(token),
       expiresAt,
       actor.id,
+      authorizationKind,
+      frequency || null,
+      collectionTiming,
+      normalizedExpiry,
     )
     .run();
   await audit(db, { actorUserId: actor.id, action: 'payment_authorization.created', entityType: 'payment_authorization', entityId: authorizationId });
@@ -197,6 +277,14 @@ export async function getPaymentAuthorization(
     .prepare("SELECT value FROM customer_contacts WHERE customer_id = ? AND kind = 'email' ORDER BY is_primary DESC LIMIT 1")
     .bind(row.customer_id)
     .first<{ value: string }>();
+  const collectionTiming: CollectionTiming =
+    row.collection_timing === 'before_service' ||
+    row.collection_timing === 'on_billing_date' ||
+    row.collection_timing === 'after_service'
+      ? row.collection_timing
+      : Number(row.charge_after_service) === 1
+        ? 'after_service'
+        : 'on_billing_date';
   return {
     id: String(row.id),
     agreementId: String(row.agreement_id),
@@ -209,6 +297,10 @@ export async function getPaymentAuthorization(
     amountCents: Number(row.amount_cents),
     maxAmountCents: Number(row.max_amount_cents),
     chargeAfterService: Number(row.charge_after_service) === 1,
+    authorizationKind: row.authorization_kind === 'recurring' ? 'recurring' : 'one_time',
+    frequency: textValue(row.frequency) || null,
+    collectionTiming,
+    authorizationExpiresAt: textValue(row.expires_at) || null,
     status: String(row.status),
     termsVersion: String(row.terms_version),
     content: String(row.signed_content_text || ''),
@@ -282,11 +374,53 @@ export async function listPaymentAuthorizations(
 ): Promise<Array<Record<string, unknown>>> {
   const result = await db
     .prepare(
-      `SELECT pa.*, a.signed_at, a.sha256, a.signature_json
+      `SELECT pa.*, a.signed_at, a.sha256, a.signature_json, a.signed_content_text
        FROM payment_authorizations pa JOIN agreements a ON a.id = pa.agreement_id
        WHERE pa.customer_id = ? ORDER BY pa.created_at DESC LIMIT 50`,
     )
     .bind(customerId)
     .all();
   return result.results ?? [];
+}
+
+export async function revokePaymentAuthorization(
+  db: D1Database,
+  actor: AdminActor,
+  authorizationId: string,
+  reason = '',
+): Promise<{ id: string; status: string }> {
+  if (!authorizationId) throw new AdminAuthError(400, 'authorization_required');
+  const row = await db
+    .prepare(
+      `SELECT pa.id, pa.customer_id, pa.status, c.primary_branch_id
+       FROM payment_authorizations pa JOIN customers c ON c.id = pa.customer_id
+       WHERE pa.id = ? AND c.source <> 'financial_system' LIMIT 1`,
+    )
+    .bind(authorizationId)
+    .first<{ id: string; status: string; primary_branch_id: string | null }>();
+  if (!row) throw new AdminAuthError(404, 'authorization_not_found');
+  if (actor.role !== 'owner') {
+    if (!actor.branchId || row.primary_branch_id !== actor.branchId) {
+      throw new AdminAuthError(403, 'forbidden');
+    }
+  }
+  if (row.status === 'used') throw new AdminAuthError(409, 'authorization_already_used');
+  if (row.status === 'revoked') return { id: row.id, status: 'revoked' };
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `UPDATE payment_authorizations
+       SET status = 'revoked', revoked_at = ?, revoked_by_admin_user_id = ?, updated_at = ?
+       WHERE id = ?`,
+    )
+    .bind(now, actor.id, now, authorizationId)
+    .run();
+  await audit(db, {
+    actorUserId: actor.id,
+    action: 'payment_authorization.revoked',
+    entityType: 'payment_authorization',
+    entityId: authorizationId,
+    detail: reason.slice(0, 300),
+  });
+  return { id: authorizationId, status: 'revoked' };
 }

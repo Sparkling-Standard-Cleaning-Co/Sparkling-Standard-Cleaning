@@ -44,7 +44,17 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
               offSessionEnabled: context.env.ADMIN_STRIPE_OFF_SESSION_ENABLED === 'true',
             }
           : null;
-      return json({ ok: true, ...detail, automaticPayments });
+      const billingWorkspace =
+        detail.billingWorkspace && typeof detail.billingWorkspace === 'object'
+          ? {
+              ...(detail.billingWorkspace as Record<string, unknown>),
+              deployment: {
+                savedCardsEnabled: context.env.ADMIN_STRIPE_SAVED_CARDS_ENABLED === 'true',
+                offSessionEnabled: context.env.ADMIN_STRIPE_OFF_SESSION_ENABLED === 'true',
+              },
+            }
+          : null;
+      return json({ ok: true, ...detail, automaticPayments, billingWorkspace });
     }
     const input = {
       q: url.searchParams.get('q') ?? '',

@@ -1,7 +1,7 @@
 import { AdminAuthError, audit, type AdminActor } from './operations.ts';
 import type { D1Database } from './d1.ts';
-import { beginRefund, completeRefund, failRefund, recomputeInvoiceFinancials } from './refunds.ts';
-import { authorizeOffSessionCharge } from './automatic-payments.ts';
+import { beginRefund, completeRefund, failRefund } from './refunds.ts';
+import { customerStripeAssociation } from './automatic-payments.ts';
 import { createInvoicePayUrl, verifyInvoicePayToken } from '../tips/token.ts';
 import { normalizeTipCents, tipsEnabled } from '../../config/tips.ts';
 
@@ -24,12 +24,12 @@ export interface StripeBillingResult {
   sessionId: string;
 }
 
-async function stripeRequest(
+export async function stripeRequestDetailed(
   env: StripeBillingEnv,
   path: string,
   form: URLSearchParams,
   idempotencyKey: string,
-): Promise<Record<string, unknown>> {
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
   const key = env.STRIPE_SECRET_KEY?.trim();
   if (!key) throw new AdminAuthError(503, 'stripe_not_configured');
   const response = await fetch(`https://api.stripe.com/v1/${path}`, {
@@ -43,11 +43,21 @@ async function stripeRequest(
     signal: AbortSignal.timeout(15_000),
   });
   const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!response.ok) {
-    const error = data.error as Record<string, unknown> | undefined;
+  return { ok: response.ok, status: response.status, data };
+}
+
+async function stripeRequest(
+  env: StripeBillingEnv,
+  path: string,
+  form: URLSearchParams,
+  idempotencyKey: string,
+): Promise<Record<string, unknown>> {
+  const result = await stripeRequestDetailed(env, path, form, idempotencyKey);
+  if (!result.ok) {
+    const error = result.data.error as Record<string, unknown> | undefined;
     throw new AdminAuthError(502, String(error?.code ?? error?.message ?? 'stripe_failed'));
   }
-  return data;
+  return result.data;
 }
 
 export async function createCustomerBillingPortalSession(
@@ -573,7 +583,7 @@ export async function expireInvoiceCheckoutSession(env: StripeBillingEnv, sessio
   }
 }
 
-async function stripeGet(env: StripeBillingEnv, path: string): Promise<Record<string, unknown>> {
+export async function stripeGet(env: StripeBillingEnv, path: string): Promise<Record<string, unknown>> {
   const key = env.STRIPE_SECRET_KEY?.trim();
   if (!key) throw new AdminAuthError(503, 'stripe_not_configured');
   const response = await fetch(`https://api.stripe.com/v1/${path}`, {
@@ -608,6 +618,72 @@ async function reusableStripeCustomer(
   return id;
 }
 
+async function createHostedSetupSession(
+  db: D1Database,
+  actor: AdminActor | null,
+  input: {
+    customerId: string;
+    email: string;
+    name: string;
+    authorizationId?: string | null;
+  },
+  env: StripeBillingEnv,
+  idempotencyKey: string,
+): Promise<{ url: string; sessionId: string; enrollmentId: string; stripeCustomerId: string }> {
+  if (env.ADMIN_STRIPE_SAVED_CARDS_ENABLED !== 'true') {
+    throw new AdminAuthError(503, 'saved_cards_disabled');
+  }
+  const stripeCustomerId = await reusableStripeCustomer(
+    db,
+    input.customerId,
+    input.email,
+    input.name,
+    env,
+  );
+  const origin = (env.PUBLIC_SITE_URL?.trim() || 'https://sparkling-standard.com').replace(/\/+$/, '');
+  const enrollmentId = `pmenr_${crypto.randomUUID()}`;
+  const form = new URLSearchParams();
+  form.set('mode', 'setup');
+  form.set('customer', stripeCustomerId);
+  form.set('payment_method_types[0]', 'card');
+  form.set('success_url', `${origin}/payment-authorization/?status=card_saved&session_id={CHECKOUT_SESSION_ID}`);
+  form.set('cancel_url', `${origin}/payment-authorization/?status=card_cancelled`);
+  form.set('metadata[checkout_kind]', 'saved_card_setup');
+  form.set('metadata[customer_id]', input.customerId);
+  form.set('metadata[enrollment_id]', enrollmentId);
+  if (input.authorizationId) form.set('metadata[authorization_id]', input.authorizationId);
+  const session = await stripeRequest(env, 'checkout/sessions', form, idempotencyKey);
+  const url = String(session.url ?? '');
+  const sessionId = String(session.id ?? '');
+  if (!url || !sessionId) throw new AdminAuthError(502, 'stripe_session_failed');
+  await db
+    .prepare(
+      `INSERT INTO payment_method_enrollments
+       (id, customer_id, stripe_customer_id, stripe_checkout_session_id, status, authorization_id,
+        created_by_admin_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+    )
+    .bind(
+      enrollmentId,
+      input.customerId,
+      stripeCustomerId,
+      sessionId,
+      input.authorizationId ?? null,
+      actor?.id ?? null,
+      new Date().toISOString(),
+      new Date().toISOString(),
+    )
+    .run();
+  await audit(db, {
+    actorUserId: actor?.id ?? null,
+    action: 'customer.payment_method_enrollment_created',
+    entityType: 'customer',
+    entityId: input.customerId,
+    detail: `${enrollmentId}:${input.authorizationId ?? ''}`,
+  });
+  return { url, sessionId, enrollmentId, stripeCustomerId };
+}
+
 export async function createSavedCardSetupSession(
   db: D1Database,
   actor: AdminActor | null,
@@ -628,488 +704,234 @@ export async function createSavedCardSetupSession(
   if (auth.status !== 'pending_card') throw new AdminAuthError(409, 'authorization_not_ready_for_card');
   if (!auth.email) throw new AdminAuthError(400, 'customer_email_required');
   const name = [auth.first_name, auth.last_name].filter(Boolean).join(' ') || 'Customer';
-  const stripeCustomerId = await reusableStripeCustomer(db, String(auth.customer_id), String(auth.email), name, env);
-  const origin = (env.PUBLIC_SITE_URL?.trim() || 'https://sparkling-standard.com').replace(/\/+$/, '');
-  const form = new URLSearchParams();
-  form.set('mode', 'setup');
-  form.set('customer', stripeCustomerId);
-  form.set('payment_method_types[0]', 'card');
-  form.set('success_url', `${origin}/payment-authorization/?status=card_saved&session_id={CHECKOUT_SESSION_ID}`);
-  form.set('cancel_url', `${origin}/payment-authorization/?status=card_cancelled`);
-  form.set('metadata[checkout_kind]', 'saved_card_setup');
-  form.set('metadata[authorization_id]', authorizationId);
-  form.set('metadata[customer_id]', String(auth.customer_id));
-  const session = await stripeRequest(env, 'checkout/sessions', form, `saved-card-setup-${authorizationId}`);
-  const url = String(session.url ?? '');
-  const sessionId = String(session.id ?? '');
-  if (!url || !sessionId) throw new AdminAuthError(502, 'stripe_session_failed');
+  const setup = await createHostedSetupSession(
+    db,
+    actor,
+    {
+      customerId: String(auth.customer_id),
+      email: String(auth.email),
+      name,
+      authorizationId,
+    },
+    env,
+    `saved-card-setup-${authorizationId}`,
+  );
   await db
     .prepare("UPDATE payment_authorizations SET stripe_setup_session_id = ?, setup_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-    .bind(sessionId, url, authorizationId)
+    .bind(setup.sessionId, setup.url, authorizationId)
     .run();
   if (actor) {
     await audit(db, { actorUserId: actor.id, action: 'payment_authorization.card_setup_created', entityType: 'payment_authorization', entityId: authorizationId });
   }
-  return { url, sessionId };
+  return { url: setup.url, sessionId: setup.sessionId };
+}
+
+export async function createCustomerCardSetupSession(
+  db: D1Database,
+  actor: AdminActor,
+  customerId: string,
+  env: StripeBillingEnv,
+  options: { authorizationId?: string } = {},
+): Promise<{ url: string; sessionId: string; enrollmentId: string }> {
+  if (actor.role !== 'owner' && !actor.permissions.includes('finance.write')) {
+    throw new AdminAuthError(403, 'forbidden');
+  }
+  const customer = await db
+    .prepare(
+      `SELECT c.id, c.primary_branch_id, c.first_name, c.last_name, c.company_name,
+              (SELECT value FROM customer_contacts cc WHERE cc.customer_id = c.id AND cc.kind = 'email' ORDER BY cc.is_primary DESC, cc.created_at ASC LIMIT 1) AS email
+       FROM customers c WHERE c.id = ? AND c.source <> 'financial_system' LIMIT 1`,
+    )
+    .bind(customerId)
+    .first<Record<string, unknown>>();
+  if (!customer) throw new AdminAuthError(404, 'customer_not_found');
+  if (actor.role !== 'owner') {
+    if (!actor.branchId || String(customer.primary_branch_id ?? '') !== actor.branchId) {
+      throw new AdminAuthError(403, 'forbidden');
+    }
+  }
+  if (!customer.email) throw new AdminAuthError(400, 'customer_email_required');
+  const authorizationId = options.authorizationId?.trim() || null;
+  if (authorizationId) {
+    const authorization = await db
+      .prepare('SELECT id, status FROM payment_authorizations WHERE id = ? AND customer_id = ? LIMIT 1')
+      .bind(authorizationId, customerId)
+      .first<{ id: string; status: string }>();
+    if (!authorization) throw new AdminAuthError(404, 'authorization_not_found');
+    if (authorization.status !== 'pending_card') {
+      throw new AdminAuthError(409, 'authorization_not_ready_for_card');
+    }
+  }
+  const name =
+    [customer.first_name, customer.last_name].filter(Boolean).join(' ') ||
+    String(customer.company_name ?? '') ||
+    'Customer';
+  const setup = await createHostedSetupSession(
+    db,
+    actor,
+    { customerId, email: String(customer.email), name, authorizationId },
+    env,
+    `customer-card-setup-${customerId}-${crypto.randomUUID()}`,
+  );
+  return { url: setup.url, sessionId: setup.sessionId, enrollmentId: setup.enrollmentId };
 }
 
 export async function recordSavedCardSetup(
   db: D1Database,
   session: { id?: string; customer?: string; setup_intent?: string; metadata?: Record<string, string> },
   env: StripeBillingEnv,
-): Promise<{ saved: boolean }> {
+): Promise<{ saved: boolean; savedPaymentMethodId?: string; isDefault?: boolean }> {
   const metadata = session.metadata ?? {};
   const authorizationId = String(metadata.authorization_id ?? '');
+  const enrollmentId = String(metadata.enrollment_id ?? '');
   const customerId = String(metadata.customer_id ?? '');
-  if (!authorizationId || !customerId || !session.setup_intent) return { saved: false };
+  if (!customerId || !session.setup_intent) return { saved: false };
+  if (!authorizationId && !enrollmentId) return { saved: false };
+  const sessionCustomerId = String(session.customer ?? '');
+  if (!sessionCustomerId) return { saved: false };
+  const enrollment = enrollmentId
+    ? await db
+        .prepare('SELECT * FROM payment_method_enrollments WHERE id = ? AND customer_id = ? LIMIT 1')
+        .bind(enrollmentId, customerId)
+        .first<Record<string, unknown>>()
+    : null;
+  if (enrollmentId && !enrollment) return { saved: false };
+  if (enrollment && enrollment.status === 'completed' && enrollment.stripe_checkout_session_id === String(session.id ?? '')) {
+    const enrollmentMethodId = String(enrollment.saved_payment_method_id ?? '');
+    return {
+      saved: true,
+      ...(enrollmentMethodId ? { savedPaymentMethodId: enrollmentMethodId } : {}),
+    };
+  }
+  const customer = await db
+    .prepare("SELECT id FROM customers WHERE id = ? AND source <> 'financial_system' LIMIT 1")
+    .bind(customerId)
+    .first<{ id: string }>();
+  if (!customer) return { saved: false };
+  let customerStripeId = await customerStripeAssociation(db, customerId);
+  if (customerStripeId && customerStripeId !== sessionCustomerId) {
+    throw new AdminAuthError(409, 'payment_method_customer_mismatch');
+  }
+  if (!customerStripeId) {
+    await db
+      .prepare('UPDATE customers SET stripe_customer_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+      .bind(sessionCustomerId, customerId)
+      .run();
+    customerStripeId = sessionCustomerId;
+  }
   const intent = await stripeGet(env, `setup_intents/${encodeURIComponent(session.setup_intent)}`);
+  const intentCustomer = String(intent.customer ?? '');
+  if (intentCustomer && intentCustomer !== sessionCustomerId) {
+    throw new AdminAuthError(409, 'payment_method_customer_mismatch');
+  }
   const paymentMethodId = String(intent.payment_method ?? '');
   if (!paymentMethodId) return { saved: false };
   const method = await stripeGet(env, `payment_methods/${encodeURIComponent(paymentMethodId)}`);
+  const methodCustomer = String(method.customer ?? '');
+  if (methodCustomer && methodCustomer !== sessionCustomerId) {
+    throw new AdminAuthError(409, 'payment_method_customer_mismatch');
+  }
   const card = (method.card ?? {}) as Record<string, unknown>;
-  const consent = await db
-    .prepare("SELECT id FROM payment_method_consents WHERE customer_id = ? ORDER BY accepted_at DESC LIMIT 1")
+  const billingDetails =
+    method.billing_details && typeof method.billing_details === 'object'
+      ? (method.billing_details as Record<string, unknown>)
+      : {};
+  const billingName = String(billingDetails.name ?? '').trim().slice(0, 200);
+  const now = new Date().toISOString();
+  const consentId = `consent_${crypto.randomUUID()}`;
+  await db
+    .prepare(
+      `INSERT INTO payment_method_consents (id, customer_id, version, accepted_at, evidence_r2_key, ip_hash)
+       VALUES (?, ?, '2026-12-19.payment-method-enrollment.v1', ?, NULL, NULL)`,
+    )
+    .bind(consentId, customerId, now)
+    .run();
+  const existing = await db
+    .prepare('SELECT * FROM saved_payment_methods WHERE stripe_payment_method_id = ? LIMIT 1')
+    .bind(paymentMethodId)
+    .first<Record<string, unknown>>();
+  if (existing && String(existing.customer_id) !== customerId) {
+    throw new AdminAuthError(409, 'payment_method_customer_mismatch');
+  }
+  const activeRows = await db
+    .prepare("SELECT id, is_default FROM saved_payment_methods WHERE customer_id = ? AND status = 'active'")
     .bind(customerId)
-    .first<{ id: string }>();
-  const savedId = `pm_${crypto.randomUUID()}`;
+    .all<{ id: string; is_default: number }>();
+  const otherActive = (activeRows.results ?? []).filter((row) => String(row.id) !== String(existing?.id ?? ''));
+  const hasOtherDefault = otherActive.some((row) => Number(row.is_default) === 1);
+  let isDefault = 0;
+  if (existing && Number(existing.is_default) === 1 && !hasOtherDefault) isDefault = 1;
+  else if (otherActive.length === 0 && !hasOtherDefault) isDefault = 1;
+  const savedId = String(existing?.id ?? `pm_${crypto.randomUUID()}`);
   await db
     .prepare(
       `INSERT INTO saved_payment_methods
-       (id, customer_id, stripe_customer_id, stripe_payment_method_id, brand, last4, exp_month, exp_year, is_default, status, consent_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'active', ?)
+       (id, customer_id, stripe_customer_id, stripe_payment_method_id, brand, last4,
+        exp_month, exp_year, billing_name, is_default, status, consent_id, created_at,
+        updated_at, revoked_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, NULL)
        ON CONFLICT(stripe_payment_method_id) DO UPDATE SET
          status = 'active', brand = excluded.brand, last4 = excluded.last4,
-         exp_month = excluded.exp_month, exp_year = excluded.exp_year, consent_id = excluded.consent_id`,
+         exp_month = excluded.exp_month, exp_year = excluded.exp_year,
+         billing_name = excluded.billing_name, is_default = excluded.is_default,
+         consent_id = excluded.consent_id, updated_at = excluded.updated_at, revoked_at = NULL`,
     )
     .bind(
       savedId,
       customerId,
-      String(session.customer ?? ''),
+      sessionCustomerId,
       paymentMethodId,
       String(card.brand ?? ''),
       String(card.last4 ?? ''),
       Number(card.exp_month) || null,
       Number(card.exp_year) || null,
-      consent?.id ?? null,
+      billingName,
+      isDefault,
+      consentId,
+      now,
+      now,
     )
     .run();
   const saved = await db
-    .prepare('SELECT id FROM saved_payment_methods WHERE stripe_payment_method_id = ? LIMIT 1')
+    .prepare('SELECT id, is_default FROM saved_payment_methods WHERE stripe_payment_method_id = ? LIMIT 1')
     .bind(paymentMethodId)
-    .first<{ id: string }>();
-  await db
-    .prepare(
-      `UPDATE payment_authorizations SET saved_payment_method_id = ?, status = 'active',
-         stripe_setup_session_id = ?, setup_url = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-    )
-    .bind(saved?.id ?? savedId, String(session.id ?? ''), authorizationId)
-    .run();
-  await audit(db, { actorUserId: null, action: 'payment_authorization.card_saved', entityType: 'payment_authorization', entityId: authorizationId });
-  return { saved: true };
-}
-
-function metadataObject(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'string' || !value.trim()) return {};
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-async function stripePaymentIntentResponse(
-  env: StripeBillingEnv,
-  form: URLSearchParams,
-  idempotencyKey: string,
-): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
-  const key = env.STRIPE_SECRET_KEY?.trim();
-  if (!key) throw new AdminAuthError(503, 'stripe_not_configured');
-  const response = await fetch('https://api.stripe.com/v1/payment_intents', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${key}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'Idempotency-Key': idempotencyKey,
-    } as HeadersInit,
-    body: form,
-    signal: AbortSignal.timeout(15_000),
-  });
-  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-  return { ok: response.ok, status: response.status, data };
-}
-
-async function updatePendingOffSession(
-  db: D1Database,
-  paymentId: string,
-  providerStatus: string,
-  paymentIntentId: string,
-): Promise<void> {
-  const payment = await db
-    .prepare('SELECT id, metadata_json FROM payments WHERE id = ? LIMIT 1')
-    .bind(paymentId)
-    .first<Record<string, unknown>>();
-  if (!payment) return;
-  const metadata = metadataObject(payment.metadata_json);
-  metadata.provider_status = providerStatus;
-  if (paymentIntentId) metadata.payment_intent_id = paymentIntentId;
-  await db
-    .prepare(
-      `UPDATE payments
-       SET stripe_payment_intent_id = COALESCE(NULLIF(stripe_payment_intent_id, ''), ?),
-           metadata_json = ?
-       WHERE id = ? AND status = 'pending'`,
-    )
-    .bind(paymentIntentId, JSON.stringify(metadata), paymentId)
-    .run();
-}
-
-async function markOffSessionPaymentFailed(
-  db: D1Database,
-  paymentId: string,
-  errorCode: string,
-  actorUserId: string | null,
-  paymentIntentId = '',
-): Promise<void> {
-  const payment = await db
-    .prepare('SELECT * FROM payments WHERE id = ? LIMIT 1')
-    .bind(paymentId)
-    .first<Record<string, unknown>>();
-  if (!payment) return;
-  const currentStatus = String(payment.status ?? '');
-  if (currentStatus === 'succeeded' || currentStatus === 'failed') return;
-  const metadata = metadataObject(payment.metadata_json);
-  metadata.provider_status = 'failed';
-  metadata.error_code = errorCode.slice(0, 120);
-  metadata.failed_at = new Date().toISOString();
-  await db
-    .prepare(
-      `UPDATE payments
-       SET status = 'failed',
-           stripe_payment_intent_id = COALESCE(NULLIF(stripe_payment_intent_id, ''), ?),
-           metadata_json = ?
-       WHERE id = ? AND status = 'pending'`,
-    )
-    .bind(paymentIntentId, JSON.stringify(metadata), paymentId)
-    .run();
-  const invoiceId = String(payment.invoice_id ?? metadata.invoice_id ?? '');
-  if (invoiceId) {
-    await audit(db, {
-      actorUserId,
-      action: 'invoice.off_session_failed',
-      entityType: 'invoice',
-      entityId: invoiceId,
-      detail: `${paymentId}:${metadata.error_code}`,
-    });
-  }
-}
-
-async function completeOffSessionPayment(
-  db: D1Database,
-  payment: Record<string, unknown>,
-  paymentIntentId: string,
-  actorUserId: string | null,
-  source: 'admin' | 'webhook',
-): Promise<{ paymentId: string; duplicate: boolean }> {
-  const paymentId = String(payment.id ?? '');
-  const currentStatus = String(payment.status ?? '');
-  if (currentStatus === 'succeeded' || !['pending', 'failed'].includes(currentStatus)) {
-    return { paymentId, duplicate: true };
-  }
-  const metadata = metadataObject(payment.metadata_json);
-  metadata.provider_status = 'succeeded';
-  metadata.reconciled_by = source;
-  metadata.reconciled_at = new Date().toISOString();
-  const receivedAt = String(payment.received_at ?? '') || new Date().toISOString();
-  const amount = Math.max(0, Number(payment.amount_cents) || 0);
-  await db
-    .prepare(
-      `UPDATE payments
-       SET status = 'succeeded',
-           service_cents = CASE WHEN service_cents > 0 THEN service_cents ELSE ? END,
-           stripe_payment_intent_id = COALESCE(NULLIF(stripe_payment_intent_id, ''), ?),
-           received_at = COALESCE(received_at, ?),
-           metadata_json = ?
-       WHERE id = ? AND status IN ('pending', 'failed')`,
-    )
-    .bind(amount, paymentIntentId, receivedAt, JSON.stringify(metadata), paymentId)
-    .run();
-  const invoiceId = String(payment.invoice_id ?? metadata.invoice_id ?? '');
-  if (invoiceId) {
-    await recomputeInvoiceFinancials(db, invoiceId);
-  }
-  const authorizationId = String(metadata.authorization_id ?? '');
+    .first<{ id: string; is_default: number }>();
+  const savedMethodId = saved?.id ?? savedId;
   if (authorizationId) {
-    const now = new Date().toISOString();
     await db
       .prepare(
         `UPDATE payment_authorizations
-         SET status = 'used', used_at = COALESCE(used_at, ?), updated_at = ?
-         WHERE id = ? AND status = 'active'`,
+         SET saved_payment_method_id = ?,
+             status = CASE WHEN status = 'pending_card' THEN 'active' ELSE status END,
+             stripe_setup_session_id = ?, setup_url = NULL, updated_at = ?
+         WHERE id = ? AND customer_id = ?`,
       )
-      .bind(now, now, authorizationId)
+      .bind(savedMethodId, String(session.id ?? ''), now, authorizationId, customerId)
       .run();
-  }
-  if (invoiceId) {
     await audit(db, {
-      actorUserId,
-      action: 'invoice.off_session_paid',
-      entityType: 'invoice',
-      entityId: invoiceId,
-      detail: authorizationId || paymentId,
+      actorUserId: null,
+      action: 'payment_authorization.card_saved',
+      entityType: 'payment_authorization',
+      entityId: authorizationId,
     });
   }
-  return { paymentId, duplicate: false };
-}
-
-export async function chargeInvoiceWithAuthorization(
-  db: D1Database,
-  actor: AdminActor,
-  invoiceId: string,
-  authorizationId: string,
-  env: StripeBillingEnv,
-): Promise<{ paymentId: string; status: string; clientSecret?: string }> {
-  if (env.ADMIN_STRIPE_OFF_SESSION_ENABLED !== 'true') {
-    throw new AdminAuthError(503, 'off_session_disabled');
-  }
-  const invoice = await db
-    .prepare('SELECT * FROM invoices WHERE id = ? LIMIT 1')
-    .bind(invoiceId)
-    .first<Record<string, unknown>>();
-  if (!invoice) throw new AdminAuthError(404, 'invoice_not_found');
-  if (actor.role !== 'owner') {
-    if (!actor.branchId || String(invoice.branch_id ?? '') !== actor.branchId) {
-      throw new AdminAuthError(403, 'forbidden');
-    }
-  }
-  const attemptRows = await db
-    .prepare(
-      `SELECT id, status, stripe_payment_intent_id, metadata_json
-       FROM payments
-       WHERE invoice_id = ? AND provider = 'stripe' AND idempotency_key LIKE ?
-       ORDER BY created_at DESC`,
-    )
-    .bind(invoiceId, `stripe-offsession:${invoiceId}:%`)
-    .all<Record<string, unknown>>();
-  const existingRows = attemptRows.results ?? [];
-  const existingSucceeded = existingRows.find((row) => String(row.status) === 'succeeded');
-  if (existingSucceeded) {
-    return { paymentId: String(existingSucceeded.id), status: 'succeeded' };
-  }
-  const allowed = await authorizeOffSessionCharge(db, actor, invoice, authorizationId);
-  const balance = Math.max(0, Number(invoice.balance_cents) || 0);
-  const existingPending = existingRows.find((row) => String(row.status) === 'pending');
-  if (existingPending) {
-    const metadata = metadataObject(existingPending.metadata_json);
-    const providerStatus = String(metadata.provider_status ?? 'pending');
-    return {
-      paymentId: String(existingPending.id),
-      status:
-        providerStatus === 'requires_action'
-          ? 'requires_action'
-          : providerStatus === 'processing'
-            ? 'processing'
-            : 'pending',
-    };
-  }
-  const attempt = existingRows.filter((row) => String(row.status) === 'failed').length + 1;
-  const idempotencyKey = `stripe-offsession:${invoiceId}:${balance}:${authorizationId}:${attempt}`;
-  const paymentId = `payment_${crypto.randomUUID()}`;
-  const initialMetadata = {
-    source: 'off_session',
-    provider_status: 'pending',
-    invoice_id: invoiceId,
-    authorization_id: authorizationId,
-    payment_id: paymentId,
-    attempt,
-    service_amount_cents: balance,
-    tip_cents: 0,
-  };
-  try {
+  if (enrollmentId) {
     await db
       .prepare(
-        `INSERT INTO payments
-         (id, branch_id, customer_id, invoice_id, appointment_id, provider, status, amount_cents,
-          service_cents, tip_cents, currency, stripe_customer_id, idempotency_key,
-          created_by_admin_user_id, metadata_json)
-         VALUES (?, ?, ?, ?, ?, 'stripe', 'pending', ?, ?, 0, 'USD', ?, ?, ?, ?)`,
+        `UPDATE payment_method_enrollments
+         SET status = 'completed', completed_at = ?, updated_at = ?, error_detail = '',
+             saved_payment_method_id = ?
+         WHERE id = ? AND customer_id = ?`,
       )
-      .bind(
-        paymentId,
-        invoice.branch_id ?? null,
-        invoice.customer_id,
-        invoiceId,
-        invoice.appointment_id ?? null,
-        balance,
-        balance,
-        allowed.stripeCustomerId,
-        idempotencyKey,
-        actor.id,
-        JSON.stringify(initialMetadata),
-      )
+      .bind(now, now, savedMethodId, enrollmentId, customerId)
       .run();
-  } catch {
-    const raced = await db
-      .prepare(
-        `SELECT id, status, metadata_json FROM payments
-         WHERE invoice_id = ? AND provider = 'stripe' AND idempotency_key LIKE ?
-         ORDER BY created_at DESC`,
-      )
-      .bind(invoiceId, `stripe-offsession:${invoiceId}:%`)
-      .all<Record<string, unknown>>();
-    const rows = raced.results ?? [];
-    const winner = rows.find((row) => String(row.status) === 'succeeded') ?? rows.find((row) => String(row.status) === 'pending');
-    if (winner) {
-      if (String(winner.status) === 'succeeded') {
-        return { paymentId: String(winner.id), status: 'succeeded' };
-      }
-      const metadata = metadataObject(winner.metadata_json);
-      return { paymentId: String(winner.id), status: String(metadata.provider_status ?? 'pending') };
-    }
-    throw new AdminAuthError(409, 'payment_attempt_conflict');
   }
-
-  const form = new URLSearchParams();
-  form.set('amount', String(balance));
-  form.set('currency', 'usd');
-  form.set('customer', allowed.stripeCustomerId);
-  form.set('payment_method', allowed.stripePaymentMethodId);
-  form.set('off_session', 'true');
-  form.set('confirm', 'true');
-  form.set('metadata[invoice_id]', invoiceId);
-  form.set('metadata[authorization_id]', authorizationId);
-  form.set('metadata[payment_id]', paymentId);
-  form.set('metadata[source]', 'off_session');
-  form.set('metadata[attempt]', String(attempt));
-  let result: { ok: boolean; status: number; data: Record<string, unknown> };
-  try {
-    result = await stripePaymentIntentResponse(env, form, idempotencyKey);
-  } catch (error) {
-    if (error instanceof AdminAuthError && error.code === 'stripe_not_configured') {
-      await markOffSessionPaymentFailed(db, paymentId, 'stripe_not_configured', actor.id);
-      throw error;
-    }
-    await markOffSessionPaymentFailed(db, paymentId, 'provider_unreachable', actor.id);
-    throw new AdminAuthError(502, 'stripe_unreachable');
-  }
-  if (!result.ok) {
-    const error = (result.data.error ?? {}) as Record<string, unknown>;
-    const code = String(error.code ?? error.message ?? 'stripe_failed').slice(0, 120);
-    const errorIntent =
-      error.payment_intent && typeof error.payment_intent === 'object'
-        ? (error.payment_intent as Record<string, unknown>)
-        : null;
-    const intentId = String(errorIntent?.id ?? '');
-    if (code === 'authentication_required') {
-      await updatePendingOffSession(db, paymentId, 'requires_action', intentId);
-      await audit(db, {
-        actorUserId: actor.id,
-        action: 'invoice.off_session_authentication_required',
-        entityType: 'invoice',
-        entityId: invoiceId,
-        detail: `${paymentId}:${authorizationId}`,
-      });
-      const clientSecret = String(errorIntent?.client_secret ?? '');
-      return {
-        paymentId,
-        status: 'requires_action',
-        ...(clientSecret ? { clientSecret } : {}),
-      };
-    }
-    await markOffSessionPaymentFailed(db, paymentId, code, actor.id, intentId);
-    if (result.status === 402 || result.status === 400) {
-      throw new AdminAuthError(402, code === 'stripe_failed' ? 'off_session_failed' : code);
-    }
-    throw new AdminAuthError(502, code === 'stripe_failed' ? 'off_session_failed' : code);
-  }
-  const status = String(result.data.status ?? '');
-  const paymentIntentId = String(result.data.id ?? '');
-  const clientSecret = String(result.data.client_secret ?? '');
-  if (status === 'succeeded') {
-    const pending = await db
-      .prepare('SELECT * FROM payments WHERE id = ? LIMIT 1')
-      .bind(paymentId)
-      .first<Record<string, unknown>>();
-    if (pending) await completeOffSessionPayment(db, pending, paymentIntentId, actor.id, 'admin');
-    return { paymentId, status: 'succeeded' };
-  }
-  if (status === 'requires_action') {
-    await updatePendingOffSession(db, paymentId, 'requires_action', paymentIntentId);
-    await audit(db, {
-      actorUserId: actor.id,
-      action: 'invoice.off_session_authentication_required',
-      entityType: 'invoice',
-      entityId: invoiceId,
-      detail: `${paymentId}:${authorizationId}`,
-    });
-    return {
-      paymentId,
-      status: 'requires_action',
-      ...(clientSecret ? { clientSecret } : {}),
-    };
-  }
-  if (status === 'processing') {
-    await updatePendingOffSession(db, paymentId, 'processing', paymentIntentId);
-    await audit(db, {
-      actorUserId: actor.id,
-      action: 'invoice.off_session_processing',
-      entityType: 'invoice',
-      entityId: invoiceId,
-      detail: `${paymentId}:${authorizationId}`,
-    });
-    return { paymentId, status: 'processing' };
-  }
-  await markOffSessionPaymentFailed(db, paymentId, status || 'failed', actor.id, paymentIntentId);
-  throw new AdminAuthError(402, 'off_session_failed');
-}
-
-export async function reconcileOffSessionPaymentIntent(
-  db: D1Database,
-  eventType: string,
-  object: {
-    id?: string;
-    status?: string;
-    metadata?: Record<string, string>;
-    last_payment_error?: { code?: string };
-  },
-): Promise<{ matched: boolean; status: string; duplicate?: boolean }> {
-  const metadata = object.metadata ?? {};
-  if (String(metadata.source ?? '') !== 'off_session') {
-    return { matched: false, status: 'ignored' };
-  }
-  const paymentId = String(metadata.payment_id ?? '');
-  const paymentIntentId = String(object.id ?? '');
-  let payment = paymentId
-    ? await db
-        .prepare('SELECT * FROM payments WHERE id = ? LIMIT 1')
-        .bind(paymentId)
-        .first<Record<string, unknown>>()
-    : null;
-  if (!payment && paymentIntentId) {
-    payment = await db
-      .prepare(
-        "SELECT * FROM payments WHERE stripe_payment_intent_id = ? AND provider = 'stripe' LIMIT 1",
-      )
-      .bind(paymentIntentId)
-      .first<Record<string, unknown>>();
-  }
-  if (!payment) return { matched: false, status: 'unmatched' };
-  if (eventType === 'payment_intent.succeeded') {
-    if (String(payment.status) === 'succeeded') {
-      return { matched: true, status: 'succeeded', duplicate: true };
-    }
-    const result = await completeOffSessionPayment(db, payment, paymentIntentId, null, 'webhook');
-    return { matched: true, status: 'succeeded', duplicate: result.duplicate };
-  }
-  if (eventType === 'payment_intent.payment_failed' || eventType === 'payment_intent.canceled') {
-    const current = String(payment.status ?? '');
-    if (current === 'succeeded') return { matched: true, status: 'succeeded', duplicate: true };
-    if (current === 'failed') return { matched: true, status: 'failed', duplicate: true };
-    const errorCode = String(object.last_payment_error?.code ?? object.status ?? 'failed');
-    await markOffSessionPaymentFailed(db, String(payment.id), errorCode, null, paymentIntentId);
-    return { matched: true, status: 'failed' };
-  }
-  return { matched: true, status: 'ignored' };
+  await audit(db, {
+    actorUserId: null,
+    action: 'customer.payment_method_enrolled',
+    entityType: 'customer',
+    entityId: customerId,
+    detail: `${savedMethodId}:${String(card.brand ?? '')}:${String(card.last4 ?? '')}:default=${saved?.is_default === 1 ? 'yes' : 'no'};enrollment=${enrollmentId};authorization=${authorizationId}`,
+  });
+  return { saved: true, savedPaymentMethodId: savedMethodId, isDefault: saved?.is_default === 1 };
 }

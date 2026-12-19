@@ -228,9 +228,10 @@ try {
   }
 
   // 6. Our administrative billing functions against real Stripe ------------
-  const { createInvoicePaymentLink, refundStripePayment, chargeInvoiceWithAuthorization } = await import(
+  const { createInvoicePaymentLink, refundStripePayment } = await import(
     '../src/lib/admin/stripe-billing.ts'
   );
+  const { chargeInvoiceWithAuthorization } = await import('../src/lib/admin/card-charges.ts');
   const { createCustomer } = await import('../src/lib/admin/crm.ts');
   const { createInvoice, getInvoice, recordPayment } = await import('../src/lib/admin/billing.ts');
   const { applyInvoiceCheckoutPayment } = await import('../src/lib/admin/stripe-reconcile.ts');

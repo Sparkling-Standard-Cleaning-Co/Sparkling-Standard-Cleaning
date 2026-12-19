@@ -14,6 +14,7 @@ import { buildLeadNotification } from '../forms/lead-notification.ts';
 import { claimPrimaryContact } from '../customers/identity.ts';
 import { suspectTestReasons } from './lead-classification.ts';
 import { loadAutomaticPaymentState } from './automatic-payments.ts';
+import { loadBillingWorkspace } from './billing-workspace.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -325,7 +326,7 @@ export async function getCustomer(
   if (!customer) return null;
   const canSeeNotes = actor.role === 'owner' || actor.role === 'manager';
   const canSeeFinance = actor.role === 'owner' || actor.permissions.includes('finance.read');
-  const [contacts, properties, notes, leads, estimates, appointments, recurring, invoices, paymentAuthorizations, signingRequests, gifts, quickEstimates, reviewState, payments, communications, reviewRequests, jobMedia, tipAllocations, automaticPayments] = await Promise.all([
+  const [contacts, properties, notes, leads, estimates, appointments, recurring, invoices, paymentAuthorizations, signingRequests, gifts, quickEstimates, reviewState, payments, communications, reviewRequests, jobMedia, tipAllocations, automaticPayments, billingWorkspace] = await Promise.all([
     db.prepare('SELECT * FROM customer_contacts WHERE customer_id = ? ORDER BY is_primary DESC, created_at').bind(customerId).all(),
     db.prepare('SELECT * FROM properties WHERE customer_id = ? ORDER BY is_primary DESC, created_at').bind(customerId).all(),
     canSeeNotes
@@ -418,6 +419,9 @@ export async function getCustomer(
     canSeeFinance
       ? loadAutomaticPaymentState(db, customerId).catch(() => null)
       : Promise.resolve(null),
+    canSeeFinance
+      ? loadBillingWorkspace(db, customerId).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const [commercialProposals, commercialContracts] = await Promise.all([
     db
@@ -459,6 +463,7 @@ export async function getCustomer(
     invoices: invoices.results ?? [],
     paymentAuthorizations: paymentAuthorizations.results ?? [],
     automaticPayments,
+    billingWorkspace,
     signingRequests: signingRequests.results ?? [],
     gifts: gifts.results ?? [],
     quickEstimates: quickEstimates.results ?? [],

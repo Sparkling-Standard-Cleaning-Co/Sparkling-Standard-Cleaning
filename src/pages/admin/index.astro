@@ -2232,6 +2232,18 @@ import {
         </div>
       </div>
     </dialog>
+    <dialog class="admin-dialog admin-dialog--charge" data-admin-charge-dialog aria-labelledby="admin-charge-title">
+      <div class="admin-charge-dialog">
+        <div class="admin-detail-head">
+          <div>
+            <h2 id="admin-charge-title">Charge card</h2>
+            <p class="admin-muted">Preview and execute an authorized one-time saved-card charge.</p>
+          </div>
+          <button class="btn btn--ghost btn--small" type="button" data-charge-close>Close</button>
+        </div>
+        <div data-charge-dialog-body></div>
+      </div>
+    </dialog>
     <dialog class="admin-dialog" data-admin-dialog aria-labelledby="admin-dialog-title">
       <form method="dialog">
         <h2 id="admin-dialog-title" data-admin-dialog-title>Confirm action</h2>

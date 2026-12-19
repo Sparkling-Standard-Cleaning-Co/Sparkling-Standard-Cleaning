@@ -41,7 +41,9 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 </BaseLayout>
 
 <script>
-  const token = new URLSearchParams(window.location.search).get('token') ?? '';
+  const params = new URLSearchParams(window.location.search);
+  const token = params.get('token') ?? '';
+  const setupStatus = params.get('status') ?? '';
   const status = document.querySelector<HTMLElement>('[data-auth-status]');
   const panel = document.querySelector<HTMLElement>('[data-auth-panel]');
   const content = document.querySelector<HTMLElement>('[data-auth-content]');
@@ -52,6 +54,17 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 
   async function load() {
     if (!token) {
+      if (setupStatus === 'card_saved') {
+        if (status) {
+          status.textContent =
+            'Your payment method was saved securely. Saving a card does not authorize a charge by itself; the signed authorization controls any permitted charge. You may close this window.';
+        }
+        return;
+      }
+      if (setupStatus === 'card_cancelled') {
+        if (status) status.textContent = 'Card setup was cancelled. No payment method was saved.';
+        return;
+      }
       if (status) status.textContent = 'This authorization link is incomplete.';
       return;
     }

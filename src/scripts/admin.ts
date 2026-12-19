@@ -262,14 +262,48 @@ function friendly(error: unknown): string {
     stripe_billing_disabled: 'Stripe billing is not enabled for this deployment.',
     stripe_refunds_disabled: 'Stripe refund execution is not enabled for this deployment.',
     saved_cards_disabled: 'Saved-card setup is not enabled for this deployment.',
-    off_session_disabled: 'After-service charging is not enabled for this deployment.',
+    off_session_disabled: 'Saved-card charging is not enabled for this deployment.',
     authorization_amount_exceeded: 'The invoice exceeds the signed maximum authorization.',
     valid_authorization_not_found: 'No active signed authorization covers this invoice.',
     authorization_not_for_after_service: 'This authorization is not approved for after-service charging.',
     authorization_property_mismatch: 'The signed authorization is for a different property.',
     authorization_service_mismatch: 'The signed authorization does not cover this invoice service.',
+    authorization_payment_method_mismatch: 'The selected card is not the payment method covered by this authorization.',
+    authorization_payment_method_required: 'The signed authorization is not linked to a saved payment method yet.',
+    authorization_not_found: 'That payment authorization was not found for this customer.',
+    authorization_already_used: 'A one-time authorization that has already been used cannot be revoked; a new authorization is required for another charge.',
+    authorization_expiry_invalid: 'Enter a valid authorization expiration date.',
+    authorization_expiry_in_past: 'The authorization expiration must be in the future.',
+    recurring_frequency_required: 'Choose a recurring frequency for a recurring authorization.',
+    recurring_frequency_invalid: 'Choose weekly, biweekly or monthly for the recurring frequency.',
+    recurring_authorization_expiry_required: 'Recurring authorizations require an expiration date.',
+    recurring_authorization_required: 'A verified recurring authorization is required to enable automatic payments. A one-time authorization cannot be converted automatically.',
+    payment_method_required: 'Select an active saved payment method.',
+    payment_method_not_found: 'That saved payment method was not found for this customer.',
+    payment_method_removed: 'That saved payment method was removed. Add or select another active card.',
+    payment_method_expired: 'That saved payment method is expired. Add or select another card.',
+    payment_method_unavailable: 'That saved payment method is unavailable for this customer association. Check the card enrollment and Stripe customer link.',
+    payment_method_customer_mismatch: 'The saved payment method does not belong to this customer\'s verified financial association.',
+    charge_idempotency_conflict: 'This charge confirmation was already used for different charge details. Start a new charge attempt.',
+    charge_request_not_found: 'That card charge request could not be found.',
+    charge_not_permitted: 'This charge is not permitted under the selected card and authorization.',
+    preview_required: 'Run Preview charge before confirming the exact amount and selected card.',
+    preview_changed: 'The payment amount or scope changed after preview. Run Preview charge again before confirming.',
+    idempotency_key_required: 'A charge attempt key is required. Refresh the form and try again.',
+    invoice_required: 'Choose an outstanding invoice to collect.',
+    charge_amount_invalid: 'Enter a positive charge amount in valid currency units.',
+    charge_description_required: 'Enter the service or charge description.',
+    tax_amount_invalid: 'Enter a valid non-negative tax amount.',
+    service_invalid: 'Choose an active service from the catalog.',
+    property_invalid: 'Choose a valid active property for this customer.',
+    appointment_invalid: 'Choose a valid appointment for this customer.',
+    appointment_property_mismatch: 'The selected appointment belongs to a different property.',
+    service_not_completed: 'This authorization permits charging only after the service is completed. Link a completed appointment or use a recorded service date no later than today.',
+    service_date_invalid: 'Enter a valid service date.',
+    payment_outcome_uncertain: 'The provider outcome is uncertain. The attempt is recorded and must be reconciled before another charge; do not retry blindly.',
+    payment_requires_customer_action: 'A previous saved-card attempt for this invoice requires customer authentication. Complete or reconcile that attempt before another charge.',
     automatic_payments_disabled:
-      'Automatic payments are OFF for this customer. Enable them in the Customer File before charging the saved card. Manual invoice payments remain available.',
+      'Automatic payments are OFF for this customer. Automatic collection is blocked; separately authorized manual card charges and manual invoice payments remain available.',
     verified_authorization_required:
       'A verified active payment authorization is required before automatic payments can be enabled.',
     authorization_revoked:
@@ -278,11 +312,6 @@ function friendly(error: unknown): string {
       'The recorded payment authorization has expired. Obtain a new signed authorization before enabling automatic payments.',
     authorization_used:
       'The recorded payment authorization has already been used. Obtain a new signed authorization before enabling automatic payments.',
-    authorization_payment_method_required:
-      'Link an active saved payment method to the signed authorization before enabling automatic payments.',
-    payment_method_required: 'A saved payment method is required before automatic payments can be enabled.',
-    payment_method_customer_mismatch:
-      'The saved payment method does not match this customer\u2019s verified financial record.',
     off_session_failed:
       'The saved-card payment failed. The invoice remains unpaid; review the failure and use another payment method or retry after resolving the issue.',
     stripe_unreachable:
@@ -305,7 +334,7 @@ function friendly(error: unknown): string {
     invoice_document_failed: 'The invoice PDF could not be generated.',
     payment_link_failed: 'The secure Stripe payment link could not be created. No email was sent.',
     invoice_session_unverified: 'The existing Stripe session could not be verified. Try again.',
-    invoice_payment_processing: 'A Stripe payment is already processing for this invoice.',
+    invoice_payment_processing: 'A saved-card payment for this invoice is already processing. Wait for the provider result or reconcile it before another charge.',
     invoice_not_paid: 'Only a paid invoice can produce a payment receipt.',
     entitlement_preview_required: 'Preview the benefit before applying it.',
     entitlement_not_found: 'That benefit could not be found.',
@@ -2570,6 +2599,7 @@ let openCustomerId = '';
 function automaticPaymentPrerequisiteLabel(code: string): string {
   const labels: Record<string, string> = {
     verified_authorization_required: 'a verified active payment authorization',
+    recurring_authorization_required: 'a verified recurring payment authorization (a one-time authorization cannot enable automatic payments)',
     authorization_revoked: 'a new signed authorization (the previous authorization was revoked)',
     authorization_expired: 'a new signed authorization (the previous authorization expired)',
     authorization_used: 'a new signed authorization (the previous authorization was already used)',
@@ -2579,9 +2609,18 @@ function automaticPaymentPrerequisiteLabel(code: string): string {
   return labels[code] ?? titleCase(code.replaceAll('_', ' '));
 }
 
-function automaticPaymentsCard(customerId: string, raw: unknown): string {
-  if (!raw || typeof raw !== 'object') return '';
-  const state = raw as Record<string, unknown>;
+interface BillingCardContext {
+  customer: Record<string, unknown>;
+  contacts: Array<Record<string, unknown>>;
+  properties: Array<Record<string, unknown>>;
+  appointments: Array<Record<string, unknown>>;
+  invoices: Array<Record<string, unknown>>;
+  payments: Array<Record<string, unknown>>;
+  documentRequests: Array<Record<string, unknown>>;
+  recurringPlans: Array<Record<string, unknown>>;
+}
+
+function automaticPaymentsSection(customerId: string, state: Record<string, unknown>, gates: { savedCardsEnabled: boolean; offSessionEnabled: boolean }): string {
   const enabled = state.enabled === true;
   const authorizationStatus = String(state.authorizationStatus ?? 'unverified');
   const methodStatus = String(state.paymentMethodStatus ?? 'missing');
@@ -2614,10 +2653,18 @@ function automaticPaymentsCard(customerId: string, raw: unknown): string {
     : 'No active saved payment method on file';
   const scopeSummary = scope
     ? [
+        scope.authorizationKind === 'recurring'
+          ? `Recurring${scope.frequency ? ` (${titleCase(String(scope.frequency))})` : ''}`
+          : 'One-time authorization',
         scope.serviceCode ? titleCase(String(scope.serviceCode).replaceAll(/[-_]+/g, ' ')) : '',
         scope.propertyAddress ? String(scope.propertyAddress) : '',
         scope.maxAmountCents ? `${money(Number(scope.maxAmountCents) || 0)} maximum per charge` : '',
-        scope.chargeAfterService === true ? 'After-service charges only' : 'Separate approved invoice only',
+        scope.collectionTiming === 'before_service'
+          ? 'Before-service charges'
+          : scope.collectionTiming === 'on_billing_date'
+            ? 'On billing date only'
+            : 'After-service charges only',
+        scope.expiresAt ? `expires ${dateTime(String(scope.expiresAt))}` : '',
       ]
         .filter(Boolean)
         .join(' \u00b7 ')
@@ -2636,7 +2683,7 @@ function automaticPaymentsCard(customerId: string, raw: unknown): string {
       ? `<p class="admin-error">Before enabling, the customer needs ${esc(prerequisites.map(automaticPaymentPrerequisiteLabel).join('; '))}.</p>`
       : '';
   const processingNotice = processing
-    ? `<p class="admin-error" role="status">A saved-card payment of ${esc(money(Number(processing.amountCents) || 0))} was already submitted and is ${esc(titleCase(String(processing.providerStatus ?? 'pending')))}. Disabling automatic payments will not cancel a payment that is already processing.</p>`
+    ? `<p class="admin-error" role="status">A saved-card payment of ${esc(money(Number(processing.amountCents) || 0))} was already submitted and is ${esc(titleCase(String(processing.providerStatus ?? 'pending')))}. Disabling automatic payments will not cancel a payment that is already processing. Reconcile an uncertain outcome before another charge.</p>`
     : '';
   const plansSummary = plans.length
     ? `<p class="admin-muted">Recurring service: ${plans
@@ -2649,9 +2696,8 @@ function automaticPaymentsCard(customerId: string, raw: unknown): string {
   const toggle = can('finance.write')
     ? `<div class="admin-actions"><button class="btn btn--${enabled ? 'danger' : 'primary'} btn--small" type="button" data-admin-action="automatic-payments-toggle" data-id="${esc(customerId)}" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Disable automatic payments' : 'Enable automatic payments'}</button></div>`
     : '<p class="admin-muted">Finance write permission is required to change this setting.</p>';
-  return `<h3>Billing &amp; Payments</h3>
-    <div class="admin-card" data-automatic-payments="${esc(customerId)}">
-      <div class="admin-detail-head"><h3 style="margin:0;">Automatic payments</h3><span class="admin-status">${enabled ? 'ON' : 'OFF'}</span></div>
+  return `<div class="admin-billing-section" data-automatic-payments="${esc(customerId)}">
+      <div class="admin-detail-head"><h4 style="margin:0;">Automatic payments</h4><span class="admin-status">${enabled ? 'ON' : 'OFF'}</span></div>
       <dl class="admin-definition">
         <dt>Automatic payments</dt><dd>${enabled ? 'ON' : 'OFF'}</dd>
         <dt>Authorization</dt><dd>${esc(authorizationLabels[authorizationStatus] ?? titleCase(authorizationStatus))}${authorization ? ` \u00b7 ${esc(titleCase(String(authorization.status ?? '')))}` : ''}</dd>
@@ -2659,13 +2705,710 @@ function automaticPaymentsCard(customerId: string, raw: unknown): string {
         <dt>Applicable scope</dt><dd>${esc(scopeSummary)}</dd>
         <dt>Last payment result</dt><dd>${esc(lastPaymentSummary)}</dd>
         <dt>Outstanding invoices</dt><dd>${esc(outstandingSummary)}</dd>
-        <dt>Deployment collection</dt><dd>Saved-card setup ${state.savedCardsEnabled === true ? 'enabled' : 'disabled'}; off-session charging ${state.offSessionEnabled === true ? 'enabled' : 'disabled'}</dd>
+        <dt>Deployment collection</dt><dd>Saved-card setup ${gates.savedCardsEnabled ? 'enabled' : 'disabled'}; off-session charging ${gates.offSessionEnabled ? 'enabled' : 'disabled'}</dd>
       </dl>
       ${plansSummary}
       ${blocked}${missing}${processingNotice}
-      <p class="admin-muted">Enabling records the preference only. It does not charge the customer, collect outstanding invoices, or create a Stripe subscription. Disabling stops future automatic attempts under this scope without cancelling the cleaning plan, deleting invoices, revoking the signed authorization, deleting the saved payment method, or blocking manual invoice payments.</p>
+      <p class="admin-muted">Enabling requires a verified recurring authorization and a linked active card. It records the preference only; it does not charge the customer, collect outstanding invoices, or create a Stripe subscription. Disabling blocks future automatic attempts without cancelling the plan, deleting invoices or cards, revoking the signed authorization, or blocking separately authorized manual charges and manual invoice payments.</p>
       ${toggle}
     </div>`;
+}
+
+function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace: unknown, context: BillingCardContext): string {
+  const auto = rawAuto && typeof rawAuto === 'object' ? (rawAuto as Record<string, unknown>) : {};
+  if (!rawAuto && !rawWorkspace) return '';
+  const workspace = rawWorkspace && typeof rawWorkspace === 'object' ? (rawWorkspace as Record<string, unknown>) : {};
+  const profile = (workspace.profile as Record<string, unknown> | undefined) ?? {};
+  const financialParty = (profile.financialParty as Record<string, unknown> | null | undefined) ?? null;
+  const methods = Array.isArray(workspace.paymentMethods) ? (workspace.paymentMethods as Array<Record<string, unknown>>) : [];
+  const authorizations = Array.isArray(workspace.authorizations) ? (workspace.authorizations as Array<Record<string, unknown>>) : [];
+  const services = Array.isArray(workspace.services) ? (workspace.services as Array<Record<string, unknown>>) : [];
+  const openInvoices = Array.isArray(workspace.outstandingInvoices)
+    ? (workspace.outstandingInvoices as Array<Record<string, unknown>>)
+    : [];
+  const deployment = (workspace.deployment as Record<string, unknown> | undefined) ?? {};
+  const gates = {
+    savedCardsEnabled:
+      auto.savedCardsEnabled === true || deployment.savedCardsEnabled === true,
+    offSessionEnabled:
+      auto.offSessionEnabled === true || deployment.offSessionEnabled === true,
+  };
+  const canWrite = can('finance.write');
+  const primaryEmail = String(context.contacts.find((contact) => contact.kind === 'email')?.value ?? '');
+  const primaryProperty = context.properties.find((property) => Number(property.is_primary) === 1) ?? context.properties[0] ?? null;
+  const billingName =
+    String(profile.billingName ?? '') ||
+    [context.customer.first_name, context.customer.last_name].filter(Boolean).join(' ') ||
+    String(context.customer.company_name ?? '') ||
+    'Customer';
+  const billingEmail = String(profile.billingEmail ?? '') || primaryEmail;
+  const billingAddress =
+    String(profile.billingAddress ?? '') ||
+    (primaryProperty
+      ? [primaryProperty.line1, primaryProperty.line2, primaryProperty.city, primaryProperty.state, primaryProperty.postal_code]
+          .filter(Boolean)
+          .join(', ')
+      : '');
+  const openBalance = openInvoices.reduce((sum, invoice) => sum + Math.max(0, Number(invoice.balanceCents) || 0), 0);
+  const financialPartyLabel = financialParty
+    ? `${String(financialParty.displayName || 'Financial party')} (${String(financialParty.kind || 'party')}${financialParty.stripeCustomerId ? `, Stripe customer linked` : ''})`
+    : 'No separate financial party record';
+  const methodRows = methods.length
+    ? methods
+        .map((method) => {
+          const methodId = String(method.id ?? '');
+          const isDefault = method.isDefault === true;
+          const status = String(method.status ?? 'unavailable');
+          const statusLabel = String(method.statusLabel ?? titleCase(status));
+          const brand = titleCase(String(method.brand ?? 'Card'));
+          const last4 = String(method.last4 ?? '');
+          const exp =
+            method.expMonth && method.expYear
+              ? `Expires ${String(method.expMonth).padStart(2, '0')}/${String(method.expYear)}`
+              : 'Expiration not recorded';
+          const authCount = Array.isArray(method.authorizationIds) ? method.authorizationIds.length : 0;
+          const authorizationText =
+            authCount > 0
+              ? `${authCount} active authorization(s) cover this card`
+              : status === 'active'
+                ? 'No active structured authorization covers this card'
+                : 'Not eligible for charging';
+          const actions = [
+            canWrite && status === 'active' && !isDefault
+              ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="payment-method-default" data-id="${esc(customerId)}" data-method-id="${esc(methodId)}">Set default</button>`
+              : '',
+            canWrite && String(method.storedStatus ?? '') !== 'revoked'
+              ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="payment-method-remove" data-id="${esc(customerId)}" data-method-id="${esc(methodId)}">Remove card</button>`
+              : '',
+            authCount > 0
+              ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-review-authorizations" data-id="${esc(customerId)}">Review authorization</button>`
+              : '',
+            canWrite && authCount === 0 && status === 'active'
+              ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-request-authorization" data-id="${esc(customerId)}">Request authorization</button>`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('');
+          return `<div class="admin-method-row" data-payment-method-row="${esc(methodId)}">
+            <p><strong>${esc(brand)} ending in ${esc(last4)}</strong> ${isDefault ? '<span class="admin-status">Default</span>' : ''} <span class="admin-status">${esc(statusLabel)}</span></p>
+            <p class="admin-muted">${esc(exp)}${method.billingName ? ` \u00b7 Billing name: ${esc(String(method.billingName))}` : ''} \u00b7 ${esc(authorizationText)}</p>
+            ${actions ? `<div class="admin-actions">${actions}</div>` : ''}
+          </div>`;
+        })
+        .join('')
+    : '<p class="admin-muted">No saved payment methods are recorded. Use Add payment method to create a secure hosted card setup link.</p>';
+  const authorizationRows = authorizations.length
+    ? authorizations
+        .map((authorization) => {
+          const id = String(authorization.id ?? '');
+          const effectiveStatus = String(authorization.effectiveStatus ?? authorization.status ?? '');
+          const kind = String(authorization.authorizationKind ?? 'one_time');
+          const timing = String(authorization.collectionTiming ?? 'after_service');
+          const timingLabel =
+            timing === 'before_service'
+              ? 'Before service'
+              : timing === 'on_billing_date'
+                ? 'On billing date'
+                : 'After service';
+          const revocable = canWrite && effectiveStatus === 'active';
+          const details = authorization.signedContentText
+            ? `<details class="admin-detail-toggle"><summary>View signed authorization document</summary><pre style="white-space:pre-wrap">${esc(String(authorization.signedContentText))}</pre><p class="admin-muted">${authorization.documentSha256 ? `SHA-256 ${esc(String(authorization.documentSha256))}` : ''}</p></details>`
+            : '';
+          return `<div class="admin-auth-row" data-authorization-row="${esc(id)}">
+            <p><strong>${kind === 'recurring' ? `Recurring authorization${authorization.frequency ? ` (${esc(titleCase(String(authorization.frequency)))})` : ''}` : 'One-time authorization'}</strong> <span class="admin-status">${esc(String(authorization.statusLabel ?? titleCase(effectiveStatus)))}</span></p>
+            <p class="admin-muted">Maximum ${esc(money(Number(authorization.maxAmountCents) || 0))} per charge \u00b7 ${esc(titleCase(String(authorization.serviceCode ?? '').replaceAll(/[-_]+/g, ' ')))}${authorization.propertyAddress ? ` \u00b7 ${esc(String(authorization.propertyAddress))}` : ''} \u00b7 ${esc(timingLabel)} \u00b7 ${authorization.expiresAt ? `Expires ${esc(dateTime(String(authorization.expiresAt)))}` : 'No expiration recorded'}</p>
+            <p class="admin-muted">Payment method: ${esc(String(authorization.savedPaymentMethodLabel || 'Not linked'))} \u00b7 Used ${esc(String(Number(authorization.usageCount) || 0))} time(s)${Number(authorization.usageTotalCents) > 0 ? ` (${esc(money(Number(authorization.usageTotalCents)))} collected)` : ''}${authorization.lastUsedAt ? ` \u00b7 Last ${esc(dateTime(String(authorization.lastUsedAt)))}` : ''}${authorization.revokedAt ? ` \u00b7 Revoked ${esc(dateTime(String(authorization.revokedAt)))}` : ''}</p>
+            ${details}
+            ${revocable ? `<div class="admin-actions"><button class="btn btn--danger btn--small" type="button" data-admin-action="authorization-revoke" data-id="${esc(customerId)}" data-authorization-id="${esc(id)}">Revoke authorization</button></div>` : ''}
+          </div>`;
+        })
+        .join('')
+    : '<p class="admin-muted">No structured payment authorizations are recorded. Signed packet documents are preserved below and under Documents &amp; agreements.</p>';
+  const serviceOptions = services.length
+    ? services
+        .map((service) => `<option value="${esc(String(service.code ?? ''))}">${esc(String(service.name ?? service.code ?? ''))}</option>`)
+        .join('')
+    : '<option value="residential-cleaning">Residential cleaning</option>';
+  const propertyOptions = context.properties
+    .filter((property) => String(property.status ?? 'active') !== 'archived')
+    .map(
+      (property) =>
+        `<option value="${esc(String(property.id ?? ''))}">${esc([property.label, property.line1, property.city].filter(Boolean).join(' \u2014 '))}</option>`,
+    )
+    .join('');
+  const requestAuthorizationForm = canWrite
+    ? `<div class="admin-billing-section" data-authorization-request-section>
+        <details class="admin-detail-toggle" data-authorization-request>
+          <summary>Request payment authorization</summary>
+          <p class="admin-muted">Creates a single-use customer signing link. One-time authorization permits one charge up to the maximum. Recurring authorization requires a frequency and expiration date and remains reusable within its scope until revoked or expired. Signing does not save a card or charge the customer. A recurring authorization does not enable automatic collection: automatic charging remains OFF until separately enabled, requires an owner-approved collection timing policy and is subject to deployment gates.</p>
+          <form class="admin-form admin-form--grid" data-form="payment-auth">
+            <input type="hidden" name="customerId" value="${esc(customerId)}" />
+            <label>Authorization type <select name="authorizationKind"><option value="one_time">One-time charge authorization</option><option value="recurring">Recurring collection authorization</option></select></label>
+            <label>Covered service <input name="serviceCode" list="billing-service-codes" value="${esc(services[0]?.code ? String(services[0].code) : 'residential-cleaning')}" required /><datalist id="billing-service-codes">${serviceOptions}</datalist></label>
+            <label>Property <select name="propertyId"><option value="">No specific property</option>${propertyOptions}</select></label>
+            <label>Expected amount (USD) <input name="amount" type="number" min="0.01" step="0.01" required /></label>
+            <label>Maximum authorized per charge (USD) <input name="maxAmount" type="number" min="0.01" step="0.01" required /></label>
+            <label>Collection timing <select name="collectionTiming"><option value="after_service">After service completed</option><option value="before_service">Before service</option><option value="on_billing_date">On billing date</option></select></label>
+            <label>Recurring frequency <select name="frequency"><option value="">Not recurring</option><option value="weekly">Weekly</option><option value="biweekly">Every two weeks</option><option value="monthly">Monthly</option></select></label>
+            <label>Expires at <input name="expiresAt" type="datetime-local" /></label>
+            <div class="admin-field--wide admin-actions"><button class="btn btn--secondary btn--small" type="submit">Create signing link</button></div>
+          </form>
+          <div data-payment-auth-result></div>
+        </details>
+      </div>`
+    : '';
+  const signedPackets = context.documentRequests.length
+    ? context.documentRequests
+        .slice(0, 6)
+        .map(
+          (request) =>
+            `<div class="admin-record"><p><strong>${esc(String(request.packet_name || request.bundle_code || 'Signed packet'))}</strong> \u00b7 ${esc(titleCase(String(request.status ?? '')))}${request.executed_at ? ` \u00b7 Executed ${esc(dateTime(String(request.executed_at)))}` : ''}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(String(request.id ?? ''))}">View signed documents</button></div></div>`,
+        )
+        .join('')
+    : '<p class="admin-muted">No signed document packets are recorded.</p>';
+  const invoiceRows = openInvoices.length
+    ? openInvoices
+        .map(
+          (invoice) =>
+            `<div class="admin-record"><p><strong>${esc(String(invoice.number ?? 'Invoice'))}</strong> \u00b7 ${esc(titleCase(String(invoice.status ?? '')))} \u00b7 ${esc(money(Number(invoice.balanceCents) || 0))} balance \u00b7 due ${esc(String(invoice.dueDate ?? ''))}</p><p class="admin-muted">${esc(String(invoice.serviceLabel || invoice.serviceCode || 'Service'))}${invoice.serviceDate ? ` \u00b7 service ${esc(String(invoice.serviceDate))}` : ''}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(String(invoice.id ?? ''))}">Open invoice</button>${canWrite ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-collect-invoice" data-invoice-id="${esc(String(invoice.id ?? ''))}">Collect invoice payment</button>` : ''}</div></div>`,
+        )
+        .join('')
+    : '<p class="admin-muted">No outstanding invoices.</p>';
+  const recentPayments = context.payments.slice(0, 5).map((payment) => {
+    const invoice = context.invoices.find((row) => String(row.id) === String(payment.invoice_id));
+    return `<div class="admin-record"><p><strong>${esc(money(Number(payment.amount_cents) || 0))}</strong> \u00b7 ${esc(titleCase(String(payment.status ?? '')))} \u00b7 ${esc(titleCase(String(payment.provider ?? '')))}${Number(payment.tip_cents ?? 0) > 0 ? ` \u00b7 ${esc(money(Number(payment.tip_cents)))} tip` : ''}</p><p class="admin-muted">${esc(dateTime(String(payment.received_at || payment.created_at)))}${invoice ? ` \u00b7 Invoice ${esc(String(invoice.number ?? ''))}` : ''}</p>${invoice ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(String(invoice.id ?? ''))}">View invoice &amp; receipt</button></div>` : ''}</div>`;
+  });
+  const recurringRows = context.recurringPlans.length
+    ? `<div class="admin-muted">Recurring plans: ${context.recurringPlans
+        .map(
+          (plan) =>
+            `${esc(titleCase(String(plan.frequency ?? '')))} (${esc(String(plan.status ?? ''))}, ${esc(money(Number(plan.ongoing_price_cents) || 0))} per visit${plan.next_visit_date ? `, next ${esc(String(plan.next_visit_date))}` : ''})`,
+        )
+        .join('; ')}</div>`
+    : '<p class="admin-muted">No recurring service plans recorded.</p>';
+  const primaryActions = [
+    canWrite && gates.offSessionEnabled
+      ? `<button class="btn btn--primary btn--small" type="button" data-admin-action="billing-charge-card" data-id="${esc(customerId)}">Charge card</button>`
+      : canWrite
+        ? `<button class="btn btn--primary btn--small" type="button" data-admin-action="billing-charge-card" data-id="${esc(customerId)}" disabled title="Off-session charging is disabled for this deployment">Charge card</button>`
+        : '',
+    canWrite && openInvoices.length > 0
+      ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-collect-invoice" data-invoice-id="${esc(String(openInvoices[0]?.id ?? ''))}">Collect invoice payment</button>`
+      : '',
+    canWrite
+      ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-add-method" data-id="${esc(customerId)}">Add payment method</button>`
+      : '',
+    `<button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-manage-methods" data-id="${esc(customerId)}">Manage payment methods</button>`,
+    `<button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-review-authorizations" data-id="${esc(customerId)}">View authorizations</button>`,
+    canWrite
+      ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-request-authorization" data-id="${esc(customerId)}">Request authorization</button>`
+      : '',
+    `<button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-scroll-automatic" data-id="${esc(customerId)}">Enable / disable automatic payments</button>`,
+    `<button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-view-history" data-id="${esc(customerId)}">View invoices, payments &amp; receipts</button>`,
+  ]
+    .filter(Boolean)
+    .join('');
+  return `<h3>Billing &amp; Payments</h3>
+    <div class="admin-card" data-billing-workspace="${esc(customerId)}">
+      <div class="admin-billing-grid">
+        <div>
+          <h4>Billing profile</h4>
+          <dl class="admin-definition">
+            <dt>Billing name</dt><dd>${esc(billingName)}</dd>
+            <dt>Billing email</dt><dd>${esc(billingEmail || 'Not recorded')}</dd>
+            <dt>Billing address</dt><dd>${esc(billingAddress || 'Not recorded')}</dd>
+            <dt>Customer</dt><dd>${esc(customerId)}</dd>
+            <dt>Financial party</dt><dd>${esc(financialPartyLabel)}</dd>
+            <dt>Stripe association</dt><dd>${profile.stripeCustomerId ? 'Linked' : 'Not linked'}</dd>
+            <dt>Outstanding balance</dt><dd>${esc(openInvoices.length)} invoice(s) \u00b7 ${esc(money(openBalance))}</dd>
+          </dl>
+        </div>
+        <div>
+          <h4>Primary actions</h4>
+          <div class="admin-actions" style="flex-wrap:wrap">${primaryActions || '<span class="admin-muted">Finance write permission is required for collection actions.</span>'}</div>
+          <p class="admin-muted" style="margin-top:.6rem;">Manual card charges are separate from automatic payments: turning automatic payments OFF does not block an authorized one-time manual charge.</p>
+          ${recurringRows}
+        </div>
+      </div>
+
+      <div class="admin-billing-section" data-billing-methods="${esc(customerId)}">
+        <div class="admin-detail-head"><h4 style="margin:0;">Saved payment methods</h4>${canWrite ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-add-method" data-id="${esc(customerId)}">Add another payment method</button>` : ''}</div>
+        <p class="admin-muted">Only brand, last four digits, expiration and billing name are displayed. Full card numbers and security codes are never stored. Selecting a default card does not authorize a charge.</p>
+        <div data-payment-method-result></div>
+        ${methodRows}
+      </div>
+
+      <div class="admin-billing-section" data-billing-authorizations="${esc(customerId)}">
+        <div class="admin-detail-head"><h4 style="margin:0;">Payment authorizations</h4></div>
+        <p class="admin-muted">A signed packet document and the structured authorization are distinct. Only an active structured authorization within its service, property, amount, timing and validity scope permits a charge.</p>
+        ${authorizationRows}
+      </div>
+      ${requestAuthorizationForm}
+
+      <div class="admin-billing-section" data-billing-signed-documents="${esc(customerId)}">
+        <h4>Executed signed documents</h4>
+        ${signedPackets}
+      </div>
+
+      ${automaticPaymentsSection(customerId, auto, gates)}
+
+      <div class="admin-billing-section" data-billing-invoices="${esc(customerId)}">
+        <h4>Outstanding invoices</h4>
+        ${invoiceRows}
+        <h4 style="margin-top:.75rem;">Recent payments</h4>
+        ${recentPayments.length ? recentPayments.join('') : '<p class="admin-muted">No payments recorded.</p>'}
+      </div>
+    </div>`;
+}
+
+interface OpenBillingContext {
+  customerId: string;
+  customerName: string;
+  methods: Array<Record<string, unknown>>;
+  authorizations: Array<Record<string, unknown>>;
+  openInvoices: Array<Record<string, unknown>>;
+  services: Array<Record<string, unknown>>;
+  properties: Array<Record<string, unknown>>;
+  appointments: Array<Record<string, unknown>>;
+}
+let openBillingContext: OpenBillingContext | null = null;
+let lastChargeAttempted = false;
+
+function billingChargeIdempotencyKey(): string {
+  return `charge-ui-${crypto.randomUUID()}`;
+}
+
+function moneyInputToCents(value: string): number {
+  const parsed = Number(String(value ?? '').replace(/[$,\s]/g, ''));
+  return Number.isFinite(parsed) ? Math.round(parsed * 100) : 0;
+}
+
+function closeChargeDialog(): void {
+  const dialog = document.querySelector<HTMLDialogElement>('[data-admin-charge-dialog]');
+  if (!dialog) return;
+  dialog.close();
+  if (lastChargeAttempted && openCustomerId) {
+    lastChargeAttempted = false;
+    void openCustomer(openCustomerId).catch((error) => setAppError(friendly(error)));
+  }
+}
+
+function chargeDialogFormMarkup(context: OpenBillingContext, input: { mode: 'invoice' | 'new_charge'; invoiceId?: string }): string {
+  const activeMethods = context.methods.filter((method) => String(method.status ?? '') === 'active');
+  const methods = context.methods.length ? context.methods : [];
+  const methodOptions = methods
+    .map((method) => {
+      const id = String(method.id ?? '');
+      const status = String(method.statusLabel ?? method.status ?? '');
+      const defaultLabel = method.isDefault === true ? ' \u00b7 Default' : '';
+      return `<option value="${esc(id)}"${activeMethods.some((entry) => entry.id === id) ? '' : ' disabled'}>${esc(titleCase(String(method.brand ?? 'Card')))} ending in ${esc(String(method.last4 ?? ''))} \u00b7 ${esc(status)}${defaultLabel}</option>`;
+    })
+    .join('');
+  const activeAuthorizationOptions = context.authorizations
+    .filter((authorization) => ['active'].includes(String(authorization.effectiveStatus ?? '')))
+    .map((authorization) => {
+      const id = String(authorization.id ?? '');
+      const kind = String(authorization.authorizationKind ?? 'one_time');
+      return `<option value="${esc(id)}">${kind === 'recurring' ? 'Recurring' : 'One-time'} \u00b7 ${esc(titleCase(String(authorization.serviceCode ?? '').replaceAll(/[-_]+/g, ' ')))} \u00b7 max ${esc(money(Number(authorization.maxAmountCents) || 0))}${authorization.expiresAt ? ` \u00b7 expires ${esc(dateTime(String(authorization.expiresAt)))}` : ''}</option>`;
+    })
+    .join('');
+  const invoiceOptions = context.openInvoices
+    .map(
+      (invoice) =>
+        `<option value="${esc(String(invoice.id ?? ''))}"${input.invoiceId === String(invoice.id ?? '') ? ' selected' : ''}>${esc(String(invoice.number ?? 'Invoice'))} \u00b7 ${esc(money(Number(invoice.balanceCents) || 0))} balance \u00b7 ${esc(String(invoice.serviceLabel || invoice.serviceCode || 'Service'))}</option>`,
+    )
+    .join('');
+  const serviceOptions = context.services.length
+    ? context.services
+        .map((service) => `<option value="${esc(String(service.code ?? ''))}">${esc(String(service.name ?? service.code ?? ''))}</option>`)
+        .join('')
+    : '<option value="residential-cleaning">Residential cleaning</option>';
+  const propertyOptions = context.properties
+    .filter((property) => String(property.status ?? 'active') !== 'archived')
+    .map(
+      (property) =>
+        `<option value="${esc(String(property.id ?? ''))}">${esc([property.label, property.line1, property.city].filter(Boolean).join(' \u2014 '))}</option>`,
+    )
+    .join('');
+  const appointmentOptions = context.appointments
+    .map(
+      (appointment) =>
+        `<option value="${esc(String(appointment.id ?? ''))}">${esc(String(appointment.reference ?? 'Appointment'))} \u00b7 ${esc(titleCase(String(appointment.status ?? '')))} \u00b7 ${esc(dateTime(String(appointment.start_at ?? '')))}</option>`,
+    )
+    .join('');
+  const today = new Date().toISOString().slice(0, 10);
+  return `<div class="admin-charge-steps">
+    <div class="admin-charge-step">
+      <h3>1. Customer</h3>
+      <p><strong>${esc(context.customerName)}</strong> <span class="admin-muted">\u00b7 ${esc(context.customerId)}</span></p>
+      <p class="admin-muted">The customer and financial-party association come from this Customer File. Selecting another customer's card is rejected server-side.</p>
+    </div>
+    <div class="admin-charge-step">
+      <h3>2. Payment method</h3>
+      <label>Authorized saved card <select name="paymentMethodId" required>${methodOptions || '<option value="">No saved cards available</option>'}</select></label>
+      <p class="admin-muted">Only active cards linked to the selected authorization can be charged. The server resolves the selected saved-method id to the provider identifier and verifies customer ownership.</p>
+    </div>
+    <div class="admin-charge-step">
+      <h3>3. Charge details</h3>
+      <div class="admin-form admin-form--grid">
+        <label>Charge target
+          <select name="mode">
+            <option value="invoice"${input.mode === 'invoice' ? ' selected' : ''}${invoiceOptions ? '' : ' disabled'}>Collect existing invoice balance</option>
+            <option value="new_charge"${input.mode === 'new_charge' ? ' selected' : ''}>Charge a new amount</option>
+          </select>
+        </label>
+        <label data-charge-invoice-field${input.mode === 'invoice' ? '' : ' hidden'}>Outstanding invoice
+          <select name="invoiceId">${invoiceOptions || '<option value="">No outstanding invoices</option>'}</select>
+        </label>
+        <label data-charge-new-field${input.mode === 'new_charge' ? '' : ' hidden'}>Service
+          <select name="serviceCode">${serviceOptions}</select>
+        </label>
+        <label data-charge-new-field${input.mode === 'new_charge' ? '' : ' hidden'}>Service amount (USD)
+          <input name="amount" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00" />
+        </label>
+        <label data-charge-new-field${input.mode === 'new_charge' ? '' : ' hidden'}>Service date
+          <input name="serviceDate" type="date" max="${esc(today)}" value="${esc(today)}" />
+        </label>
+        <label data-charge-new-field${input.mode === 'new_charge' ? '' : ' hidden'}>Description
+          <input name="description" maxlength="300" placeholder="Completed cleaning service" />
+        </label>
+        <label data-charge-new-field${input.mode === 'new_charge' ? '' : ' hidden'}>Property
+          <select name="propertyId"><option value="">No specific property</option>${propertyOptions}</select>
+        </label>
+        <label data-charge-new-field${input.mode === 'new_charge' ? '' : ' hidden'}>Related appointment
+          <select name="appointmentId"><option value="">No linked appointment</option>${appointmentOptions}</select>
+        </label>
+        <label data-charge-new-field${input.mode === 'new_charge' ? '' : ' hidden'}>Tax amount (USD, optional)
+          <input name="tax" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" />
+        </label>
+        <label data-charge-new-field${input.mode === 'new_charge' ? '' : ' hidden'}>Tax label
+          <input name="taxLabel" maxlength="120" placeholder="Tax" />
+        </label>
+        <label class="admin-field--wide">Applicable payment authorization
+          <select name="authorizationId" required>${activeAuthorizationOptions || '<option value="">No active authorization</option>'}</select>
+        </label>
+      </div>
+      <input type="hidden" name="idempotencyKey" value="${esc(billingChargeIdempotencyKey())}" />
+      <p class="admin-muted">For an existing invoice the server always uses its authoritative remaining balance and never changes the finalized invoice total.</p>
+    </div>
+    <div class="admin-charge-step">
+      <h3>4. Preview</h3>
+      <p class="admin-muted">Preview calculates the permitted scope, selected card, subtotal, tax, total, invoice relationship and authorization limit on the server.</p>
+      <div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-charge-preview-action>Preview charge</button></div>
+      <div data-charge-preview aria-live="polite"></div>
+    </div>
+    <div class="admin-charge-step">
+      <h3>5. Confirm and charge</h3>
+      <p class="admin-muted">Confirm after reviewing the preview. Finance permission, CSRF protection, password reauthentication and MFA step-up where applicable are required.</p>
+      <label>Your password (reauthentication) <input name="password" type="password" autocomplete="current-password" data-charge-password /></label>
+      <label class="checkbox"><input type="checkbox" name="confirmCharge" data-charge-confirm-check /> <span data-charge-confirm-text>Preview the charge, then confirm the exact amount and selected card.</span></label>
+      <div class="admin-actions"><button class="btn btn--primary btn--small" type="button" data-charge-submit disabled>Charge card</button></div>
+    </div>
+    <div data-charge-result aria-live="polite"></div>
+  </div>`;
+}
+
+function openChargeDialog(input: { mode: 'invoice' | 'new_charge'; invoiceId?: string }): void {
+  const context = openBillingContext;
+  const dialog = document.querySelector<HTMLDialogElement>('[data-admin-charge-dialog]');
+  const body = dialog?.querySelector<HTMLElement>('[data-charge-dialog-body]');
+  if (!context || !dialog || !body) {
+    setAppError('Open the customer Billing & Payments workspace before charging a card.');
+    return;
+  }
+  lastChargeAttempted = false;
+  body.innerHTML = chargeDialogFormMarkup(context, input);
+  if (!dialog.open) dialog.showModal();
+  syncChargeDialogMode();
+}
+
+function currentChargeDialogData(): CardChargePayload | null {
+  const dialog = document.querySelector<HTMLDialogElement>('[data-admin-charge-dialog]');
+  const body = dialog?.querySelector<HTMLElement>('[data-charge-dialog-body]');
+  if (!body || !openBillingContext) return null;
+  const value = (name: string): string => {
+    const field = body.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`);
+    return field?.value ?? '';
+  };
+  const mode = value('mode') === 'new_charge' ? 'new_charge' : 'invoice';
+  const amountCents = moneyInputToCents(value('amount'));
+  const taxCents = moneyInputToCents(value('tax'));
+  const base: CardChargePayload = {
+    customerId: openBillingContext.customerId,
+    paymentMethodId: value('paymentMethodId'),
+    authorizationId: value('authorizationId'),
+    mode,
+    idempotencyKey: value('idempotencyKey'),
+  };
+  if (mode === 'invoice') {
+    return { ...base, invoiceId: value('invoiceId') };
+  }
+  return {
+    ...base,
+    amountCents,
+    taxCents,
+    description: value('description'),
+    serviceCode: value('serviceCode'),
+    propertyId: value('propertyId'),
+    appointmentId: value('appointmentId'),
+    serviceDate: value('serviceDate'),
+    taxLabel: value('taxLabel'),
+  };
+}
+
+interface CardChargePayload {
+  customerId: string;
+  paymentMethodId: string;
+  authorizationId: string;
+  mode: 'invoice' | 'new_charge';
+  invoiceId?: string;
+  amountCents?: number;
+  taxCents?: number;
+  description?: string;
+  serviceCode?: string;
+  propertyId?: string;
+  appointmentId?: string;
+  serviceDate?: string;
+  taxLabel?: string;
+  idempotencyKey: string;
+  expectedTotalCents?: number;
+}
+
+interface CardChargePreviewView {
+  permitted: boolean;
+  reasons: string[];
+  customer: { name: string; email: string };
+  paymentMethod: { brand: string; last4: string; billingName: string; isDefault: boolean };
+  authorization: { authorizationKind: string; frequency: string | null; maxAmountCents: number; serviceCode: string; propertyId: string | null; collectionTiming: string; expiresAt: string | null; effectiveStatus: string };
+  service: { description: string; propertyAddress: string; appointmentId: string | null; serviceDate: string };
+  amounts: { subtotalCents: number; taxCents: number; discountCents: number; totalCents: number };
+  invoice: { number: string; status: string; balanceCents: number } | null;
+  willCreateInvoice: boolean;
+  deployment: { offSessionEnabled: boolean };
+}
+
+function renderChargePreview(preview: CardChargePreviewView, payload: CardChargePayload): void {
+  const dialog = document.querySelector<HTMLDialogElement>('[data-admin-charge-dialog]');
+  const body = dialog?.querySelector<HTMLElement>('[data-charge-dialog-body]');
+  if (!body) return;
+  const target = body.querySelector<HTMLElement>('[data-charge-preview]');
+  const submit = body.querySelector<HTMLButtonElement>('[data-charge-submit]');
+  const confirmText = body.querySelector<HTMLElement>('[data-charge-confirm-text]');
+  const check = body.querySelector<HTMLInputElement>('[data-charge-confirm-check]');
+  if (!target) return;
+  const reasons = Array.isArray(preview.reasons) ? preview.reasons : [];
+  const reasonLabels = reasons.map((reason) => friendly(new Error(reason)));
+  const methodLabel = `${titleCase(String(preview.paymentMethod.brand || 'Card'))} ending in ${String(preview.paymentMethod.last4 || '')}`;
+  const authLabel =
+    preview.authorization.authorizationKind === 'recurring'
+      ? `Recurring${preview.authorization.frequency ? ` (${String(preview.authorization.frequency)})` : ''}`
+      : 'One-time';
+  target.innerHTML = `<div class="admin-charge-preview">
+    <dl class="admin-definition">
+      <dt>Customer</dt><dd>${esc(preview.customer.name)}${preview.customer.email ? ` \u00b7 ${esc(preview.customer.email)}` : ''}</dd>
+      <dt>Selected card</dt><dd>${esc(methodLabel)}${preview.paymentMethod.isDefault ? ' \u00b7 Default' : ''}</dd>
+      <dt>Service</dt><dd>${esc(preview.service.description)}${preview.service.propertyAddress ? ` \u00b7 ${esc(preview.service.propertyAddress)}` : ''}${preview.service.serviceDate ? ` \u00b7 service ${esc(preview.service.serviceDate)}` : ''}</dd>
+      <dt>Subtotal</dt><dd>${esc(money(preview.amounts.subtotalCents))}</dd>
+      <dt>Tax</dt><dd>${esc(money(preview.amounts.taxCents))}</dd>
+      <dt>Adjustments</dt><dd>${esc(money(preview.amounts.discountCents))}</dd>
+      <dt><strong>Total charge</strong></dt><dd><strong>${esc(money(preview.amounts.totalCents))}</strong></dd>
+      <dt>Invoice</dt><dd>${preview.invoice ? `${esc(preview.invoice.number)} \u00b7 ${esc(preview.invoice.status)} \u00b7 ${esc(money(preview.invoice.balanceCents))} balance` : preview.willCreateInvoice ? 'A new itemized invoice will be created for this charge' : 'No invoice'}</dd>
+      <dt>Authorization</dt><dd>${esc(authLabel)} \u00b7 ${esc(preview.authorization.effectiveStatus)} \u00b7 max ${esc(money(preview.authorization.maxAmountCents))} per charge${preview.authorization.expiresAt ? ` \u00b7 expires ${esc(dateTime(preview.authorization.expiresAt))}` : ''}</dd>
+    </dl>
+    <p class="${preview.permitted ? 'admin-status-message' : 'admin-error'}" role="status">${preview.permitted ? 'Permitted under the selected authorization and card scope.' : `Not permitted: ${esc(reasonLabels.join('; '))}`}</p>
+  </div>`;
+  if (submit) {
+    submit.disabled = !preview.permitted;
+    submit.textContent = preview.permitted ? `Charge ${money(preview.amounts.totalCents)} to ${methodLabel}` : 'Charge card';
+    submit.dataset.chargeAmount = String(preview.amounts.totalCents);
+    submit.dataset.chargePreviewPermitted = preview.permitted ? 'true' : 'false';
+  }
+  if (confirmText && preview.permitted) {
+    confirmText.textContent = `I confirm charging exactly ${money(preview.amounts.totalCents)} to ${methodLabel} for ${preview.service.description}.`;
+  } else if (confirmText) {
+    confirmText.textContent = 'Resolve the preview requirements before confirming.';
+  }
+  if (check) check.checked = false;
+  void payload;
+}
+
+function chargeOutcomeMessage(charge: Record<string, unknown>): { tone: string; title: string; body: string } {
+  const status = String(charge.status ?? '');
+  const amount = money(Number(charge.amountCents) || 0);
+  const paymentId = String(charge.paymentId ?? '');
+  const invoiceId = String(charge.invoiceId ?? '');
+  const invoiceNumber = String(charge.invoiceNumber ?? '');
+  const errorCode = String(charge.errorCode ?? '');
+  if (status === 'succeeded') {
+    return {
+      tone: 'is-success',
+      title: 'Payment succeeded',
+      body: `The saved-card charge succeeded and was reconciled${invoiceNumber ? ` to invoice ${invoiceNumber}` : invoiceId ? ` to invoice ${invoiceId}` : ''}.${paymentId ? ` Payment ${paymentId}.` : ''}${amount !== '$0.00' ? ` Amount ${amount}.` : ''}`,
+    };
+  }
+  if (status === 'processing') {
+    return {
+      tone: 'is-warning',
+      title: 'Payment processing',
+      body: `The provider accepted the request and is processing it. The invoice remains unpaid/open until the provider confirms payment. Do not submit another charge for the same invoice.${paymentId ? ` Payment attempt ${paymentId}.` : ''}`,
+    };
+  }
+  if (status === 'requires_action') {
+    return {
+      tone: 'is-warning',
+      title: 'Customer action required',
+      body: `The card requires customer authentication before the charge can complete. The invoice remains unpaid and the attempt is recorded as requiring action. Collect payment later through another method or after authentication.${paymentId ? ` Attempt ${paymentId}.` : ''}`,
+    };
+  }
+  if (status === 'declined') {
+    return {
+      tone: 'is-error',
+      title: 'Payment declined',
+      body: `The card was declined${errorCode ? ` (${errorCode})` : ''}. The invoice remains unpaid and no duplicate charge was recorded.${invoiceId ? ` Invoice ${invoiceNumber || invoiceId} remains open.` : ''}`,
+    };
+  }
+  if (status === 'uncertain') {
+    return {
+      tone: 'is-warning',
+      title: 'Outcome uncertain — reconciliation required',
+      body: `The provider result could not be confirmed${errorCode ? ` (${errorCode})` : ''}. The attempt is recorded as uncertain and no new charge can be submitted until it is reconciled through the provider webhook or reconciliation action. Do not retry blindly.${paymentId ? ` Attempt ${paymentId}.` : ''}`,
+    };
+  }
+  return {
+    tone: 'is-error',
+    title: status === 'failed' ? 'Payment failed' : 'Charge not completed',
+    body: `The charge did not complete${errorCode ? ` (${errorCode})` : ''}. The invoice remains unpaid.${paymentId ? ` Attempt ${paymentId}.` : ''}`,
+  };
+}
+
+function showChargeResult(charge: Record<string, unknown>): void {
+  const body = document.querySelector<HTMLElement>('[data-admin-charge-dialog] [data-charge-dialog-body]');
+  const target = body?.querySelector<HTMLElement>('[data-charge-result]');
+  if (!body || !target) return;
+  const outcome = chargeOutcomeMessage(charge);
+  const requestId = String(charge.requestId ?? '');
+  const status = String(charge.status ?? '');
+  const invoiceId = String(charge.invoiceId ?? '');
+  target.innerHTML = `<div class="admin-charge-result ${outcome.tone}" role="status" data-charge-result-status="${esc(status)}" data-charge-request-id="${esc(requestId)}" data-charge-invoice-id="${esc(invoiceId)}">
+    <p><strong>${esc(outcome.title)}</strong></p>
+    <p>${esc(outcome.body)}</p>
+    <div class="admin-actions">
+      ${status === 'uncertain' && requestId ? '<button class="btn btn--secondary btn--small" type="button" data-charge-reconcile>Reconcile outcome</button>' : ''}
+      ${['declined', 'failed'].includes(status) ? '<button class="btn btn--secondary btn--small" type="button" data-charge-new-attempt>Start a new attempt</button>' : ''}
+      ${invoiceId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(invoiceId)}">Open invoice</button>` : ''}
+    </div>
+  </div>`;
+  const submit = body.querySelector<HTMLButtonElement>('[data-charge-submit]');
+  const check = body.querySelector<HTMLInputElement>('[data-charge-confirm-check]');
+  if (submit) submit.disabled = true;
+  if (check) check.disabled = true;
+  lastChargeAttempted = true;
+}
+
+async function previewChargeFromDialog(): Promise<void> {
+  const body = document.querySelector<HTMLElement>('[data-admin-charge-dialog] [data-charge-dialog-body]');
+  const payload = currentChargeDialogData();
+  if (!body || !payload) return;
+  const target = body.querySelector<HTMLElement>('[data-charge-preview]');
+  if (target) target.innerHTML = '<p class="admin-muted">Calculating preview…</p>';
+  try {
+    const result = await api<{ ok: boolean; preview: CardChargePreviewView }>('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'preview_charge', ...payload }),
+    });
+    renderChargePreview(result.preview, payload);
+  } catch (error) {
+    if (target) target.innerHTML = `<p class="admin-error">${esc(friendly(error))}</p>`;
+    const submit = body.querySelector<HTMLButtonElement>('[data-charge-submit]');
+    if (submit) submit.disabled = true;
+  }
+}
+
+async function submitChargeFromDialog(): Promise<void> {
+  const body = document.querySelector<HTMLElement>('[data-admin-charge-dialog] [data-charge-dialog-body]');
+  const payload = currentChargeDialogData();
+  if (!body || !payload) return;
+  const submit = body.querySelector<HTMLButtonElement>('[data-charge-submit]');
+  if (submit?.dataset.chargePreviewPermitted !== 'true' || !submit.dataset.chargeAmount) {
+    setAppError('Run Preview charge and review the exact amount and selected card first.');
+    return;
+  }
+  payload.expectedTotalCents = Number(submit.dataset.chargeAmount);
+  const password = body.querySelector<HTMLInputElement>('[data-charge-password]')?.value ?? '';
+  const confirmChecked = body.querySelector<HTMLInputElement>('[data-charge-confirm-check]')?.checked === true;
+  if (!confirmChecked) {
+    setAppError('Confirm the exact amount and selected card before charging.');
+    return;
+  }
+  if (!password) {
+    setAppError('Enter your password to reauthenticate this charge.');
+    return;
+  }
+  const target = body.querySelector<HTMLElement>('[data-charge-result]');
+  if (target) target.innerHTML = '<p class="admin-muted">Submitting charge…</p>';
+  if (submit) submit.disabled = true;
+  try {
+    const result = await api<{ ok: boolean; charge: Record<string, unknown> }>('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'charge_card', ...payload, password }),
+    });
+    showChargeResult({ ...result.charge, amountCents: payload.expectedTotalCents });
+  } catch (error) {
+    const code = error instanceof Error ? error.message : 'charge_failed';
+    if (code === 'reauth_failed') {
+      if (submit) submit.disabled = false;
+      if (target) target.innerHTML = `<div class="admin-charge-result is-error"><p>${esc(friendly(error))}</p></div>`;
+      return;
+    }
+    showChargeResult({ status: 'failed', errorCode: code });
+  }
+}
+
+function syncChargeDialogMode(): void {
+  const body = document.querySelector<HTMLElement>('[data-admin-charge-dialog] [data-charge-dialog-body]');
+  if (!body) return;
+  const modeField = body.querySelector<HTMLSelectElement>('[name="mode"]');
+  const mode = modeField?.value === 'new_charge' ? 'new_charge' : 'invoice';
+  for (const field of body.querySelectorAll<HTMLElement>('[data-charge-invoice-field]')) {
+    field.hidden = mode !== 'invoice';
+  }
+  for (const field of body.querySelectorAll<HTMLElement>('[data-charge-new-field]')) {
+    field.hidden = mode !== 'new_charge';
+  }
+}
+
+function invalidateChargePreview(): void {
+  const body = document.querySelector<HTMLElement>('[data-admin-charge-dialog] [data-charge-dialog-body]');
+  if (!body) return;
+  const preview = body.querySelector<HTMLElement>('[data-charge-preview]');
+  const submit = body.querySelector<HTMLButtonElement>('[data-charge-submit]');
+  const confirmText = body.querySelector<HTMLElement>('[data-charge-confirm-text]');
+  const check = body.querySelector<HTMLInputElement>('[data-charge-confirm-check]');
+  if (preview) preview.innerHTML = '';
+  if (submit) {
+    submit.disabled = true;
+    submit.textContent = 'Charge card';
+    submit.dataset.chargeAmount = '';
+    submit.dataset.chargePreviewPermitted = 'false';
+  }
+  if (confirmText) confirmText.textContent = 'Preview the charge, then confirm the exact amount and selected card.';
+  if (check) check.checked = false;
+}
+
+async function reconcileChargeFromDialog(): Promise<void> {
+  const body = document.querySelector<HTMLElement>('[data-admin-charge-dialog] [data-charge-dialog-body]');
+  const holder = body?.querySelector<HTMLElement>('[data-charge-result-status]');
+  const requestId = holder?.dataset.chargeRequestId ?? '';
+  if (!body || !requestId) return;
+  try {
+    const result = await api<{ ok: boolean; charge: Record<string, unknown> }>('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'reconcile_card_charge', requestId }),
+    });
+    showChargeResult(result.charge);
+  } catch (error) {
+    setAppError(friendly(error));
+  }
 }
 
 async function openCustomer(customerId: string): Promise<void> {  const data = await api<Record<string, unknown>>(`/api/admin/customers?id=${encodeURIComponent(customerId)}`);
@@ -2680,8 +3423,6 @@ async function openCustomer(customerId: string): Promise<void> {  const data = a
   const estimates = (data.estimates as Array<Record<string, unknown>>) ?? [];
   const appointments = (data.appointments as Array<Record<string, unknown>>) ?? [];
   const invoices = (data.invoices as Array<Record<string, unknown>>) ?? [];
-  const paymentAuthorizations = (data.paymentAuthorizations as Array<Record<string, unknown>>) ?? [];
-  const automaticPaymentsHtml = automaticPaymentsCard(customerId, data.automaticPayments);
   const recurringPlans = (data.recurringPlans as Array<Record<string, unknown>>) ?? [];
   const quickEstimates = (data.quickEstimates as Array<Record<string, unknown>>) ?? [];
   const gifts = (data.gifts as Array<Record<string, unknown>>) ?? [];
@@ -2697,6 +3438,47 @@ async function openCustomer(customerId: string): Promise<void> {  const data = a
     : await api<{ requests?: Array<Record<string, unknown>> }>(
         `/api/admin/documents?view=requests&customerId=${encodeURIComponent(customerId)}`,
       ).then((result) => result.requests ?? []).catch(() => []);
+  const billingWorkspaceRaw =
+    data.billingWorkspace && typeof data.billingWorkspace === 'object'
+      ? (data.billingWorkspace as Record<string, unknown>)
+      : null;
+  const billingCustomerName =
+    [customer.first_name, customer.last_name].filter(Boolean).join(' ').trim() ||
+    String(customer.company_name ?? '') ||
+    'Customer';
+  openBillingContext = {
+    customerId,
+    customerName: billingCustomerName,
+    methods: Array.isArray(billingWorkspaceRaw?.paymentMethods)
+      ? (billingWorkspaceRaw?.paymentMethods as Array<Record<string, unknown>>)
+      : [],
+    authorizations: Array.isArray(billingWorkspaceRaw?.authorizations)
+      ? (billingWorkspaceRaw?.authorizations as Array<Record<string, unknown>>)
+      : [],
+    openInvoices: Array.isArray(billingWorkspaceRaw?.outstandingInvoices)
+      ? (billingWorkspaceRaw?.outstandingInvoices as Array<Record<string, unknown>>)
+      : [],
+    services: Array.isArray(billingWorkspaceRaw?.services)
+      ? (billingWorkspaceRaw?.services as Array<Record<string, unknown>>)
+      : [],
+    properties,
+    appointments,
+  };
+  const automaticPaymentsHtml = billingWorkspaceCard(
+    customerId,
+    data.automaticPayments,
+    billingWorkspaceRaw,
+    {
+      customer,
+      contacts,
+      properties,
+      appointments,
+      invoices,
+      payments,
+      documentRequests,
+      recurringPlans,
+    },
+  );
   const benefitData = actor?.role === 'owner'
     ? await api<{ entitlements?: Array<Record<string, unknown>>; history?: Array<Record<string, unknown>> }>(
         `/api/admin/entitlements?customerId=${encodeURIComponent(customerId)}`,
@@ -2788,7 +3570,7 @@ async function openCustomer(customerId: string): Promise<void> {  const data = a
     }
     <h3>Jobs</h3>
     ${appointments.length ? appointments.map((appointment) => `<div class="admin-record"><p><strong>${esc(appointment.reference)}</strong> · ${esc(titleCase(String(appointment.status ?? '')))} · ${esc(dateTime(appointment.start_at))}</p><p class="admin-muted">${esc(jobMedia.filter((media) => String(media.appointment_id) === String(appointment.id)).length)} photo(s) linked</p><div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="job-open" data-id="${esc(appointment.id)}">Open Job File</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="job-invoice-open" data-id="${esc(appointment.id)}">${invoices.some((invoice) => String(invoice.appointment_id) === String(appointment.id)) ? 'Open Invoice' : 'Create Invoice'}</button></div></div>`).join('') : '<p class="admin-muted">No jobs are recorded.</p>'}
-    <h3>Payments</h3>
+    <h3 data-billing-see-history>Payments</h3>
     ${payments.length ? payments.map((payment) => `<div class="admin-record"><p><strong>${esc(money(payment.amount_cents))}</strong> · ${esc(titleCase(String(payment.status ?? '')))} · ${esc(titleCase(String(payment.provider ?? '')))}${Number(payment.tip_cents ?? 0) > 0 ? ` · ${esc(money(payment.tip_cents))} gratuity` : ''}</p><p class="admin-muted">${esc(dateTime(payment.received_at || payment.created_at))}${payment.invoice_id ? ` · invoice ${esc(payment.invoice_id)}` : ''}</p>${payment.invoice_id ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(payment.invoice_id)}">Open Invoice</button></div>` : ''}</div>`).join('') : '<p class="admin-muted">No payments are recorded.</p>'}
     ${automaticPaymentsHtml}
     <h3>Communications</h3>
@@ -2816,16 +3598,6 @@ async function openCustomer(customerId: string): Promise<void> {  const data = a
   </div>`;
   if (!can('customer.write')) {
     for (const form of detail.querySelectorAll<HTMLElement>('[data-form]')) form.hidden = true;
-  }
-  if (can('finance.write')) {
-    detail.insertAdjacentHTML(
-      'beforeend',
-      `<div class="admin-card" style="margin-top:1rem;"><h3>Saved-card payment authorization</h3><p class="admin-muted">Create a one-time signing link. The customer signs before any card is saved; a saved card never authorizes a charge by itself.</p><form class="admin-form" data-form="payment-auth"><input type="hidden" name="customerId" value="${esc(customerId)}" /><label>Service <input name="serviceCode" value="residential-cleaning" required /></label><label>Property <select name="propertyId"><option value="">No specific property</option>${properties.map((property) => `<option value="${esc(property.id)}">${esc([property.label, property.line1, property.city].filter(Boolean).join(' — '))}</option>`).join('')}</select></label><label>Expected amount (USD) <input name="amount" type="number" min="0.01" step="0.01" required /></label><label>Maximum authorized (USD) <input name="maxAmount" type="number" min="0.01" step="0.01" required /></label><button class="btn btn--secondary btn--small" type="submit">Create signing link</button></form><div data-payment-auth-result></div></div>`,
-    );
-  }
-  if (paymentAuthorizations.length > 0) {
-    const rows = paymentAuthorizations.map((authorization) => `<div class="admin-record"><strong>${esc(titleCase(authorization.status))}</strong> · ${esc(money(authorization.max_amount_cents))} max · signed ${esc(dateTime(authorization.signed_at))}<p class="admin-muted">SHA-256 ${esc(authorization.sha256)}</p><details class="admin-detail-toggle"><summary>View signed authorization</summary><pre style="white-space:pre-wrap">${esc(authorization.signed_content_text)}</pre></details></div>`).join('');
-    detail.insertAdjacentHTML('beforeend', `<div class="admin-card" style="margin-top:1rem;"><h3>Signed payment authorizations</h3>${rows}</div>`);
   }
 }
 
@@ -10161,6 +10933,13 @@ document.addEventListener('submit', (event) => {
   }
   if (kind === 'payment-auth') {
     setAppError();
+    const authorizationKind = value('authorizationKind') === 'recurring' ? 'recurring' : 'one_time';
+    const collectionTiming = value('collectionTiming') || 'after_service';
+    const expiresRaw = value('expiresAt');
+    const expiresAt =
+      expiresRaw && Number.isFinite(Date.parse(expiresRaw))
+        ? new Date(expiresRaw).toISOString()
+        : '';
     void api<{ link: string; expiresAt: string }>('/api/admin/payment-authorizations', {
       method: 'POST',
       body: JSON.stringify({
@@ -10170,11 +10949,18 @@ document.addEventListener('submit', (event) => {
         serviceCode: value('serviceCode'),
         amountCents: Math.round(Number(value('amount')) * 100),
         maxAmountCents: Math.round(Number(value('maxAmount')) * 100),
-        chargeAfterService: true,
+        chargeAfterService: collectionTiming === 'after_service',
+        authorizationKind,
+        frequency: value('frequency'),
+        collectionTiming,
+        expiresAt,
       }),
     }).then((result) => {
       const target = document.querySelector<HTMLElement>('[data-payment-auth-result]');
-      if (target) target.innerHTML = `<p><a href="${esc(result.link)}" target="_blank" rel="noopener noreferrer">${esc(result.link)}</a></p><p class="admin-muted">Single-use signing link. Expires ${esc(dateTime(result.expiresAt))}.</p>`;
+      if (target) {
+        target.innerHTML = `<div class="admin-record"><p><a href="${esc(result.link)}" target="_blank" rel="noopener noreferrer">${esc(result.link)}</a></p><p class="admin-muted">Single-use signing link. Expires ${esc(dateTime(result.expiresAt))}. Signing establishes the authorization only; a saved card is still required and no charge occurs automatically.</p></div>`;
+      }
+      setSuccess('Signing link created. No card was saved and no charge was made.');
     }).catch((error) => setAppError(friendly(error)));
   }
   if (kind === 'gift-action') {
@@ -10809,6 +11595,128 @@ document.addEventListener('click', (event) => {
         return openCustomer(id);
       })
       .catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  if (actionName === 'billing-charge-card') {
+    openChargeDialog({ mode: 'new_charge' });
+    return;
+  }
+  if (actionName === 'billing-collect-invoice') {
+    openChargeDialog({ mode: 'invoice', invoiceId: target.dataset.invoiceId ?? '' });
+    return;
+  }
+  if (actionName === 'billing-add-method') {
+    setAppError();
+    void api<{ url: string; sessionId: string; enrollmentId: string }>('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'create_card_setup', customerId: id || openCustomerId }),
+    })
+      .then((result) => {
+        const host = document.querySelector<HTMLElement>('[data-payment-method-result]');
+        if (host) {
+          host.innerHTML = `<div class="admin-record"><p><strong>Secure card setup link created</strong></p><p><a href="${esc(result.url)}" target="_blank" rel="noopener noreferrer">Open secure hosted card setup</a></p><p class="admin-muted">Send this single-purpose link to the customer or open it in a private browser. The customer enters card details only on Stripe's hosted page. No card is saved and no charge is made until the customer completes setup; saving a card does not authorize a charge by itself.</p></div>`;
+          host.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        setSuccess('Secure card setup link created. No card was saved and no charge was initiated.');
+      })
+      .catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  if (actionName === 'payment-method-default') {
+    setAppError();
+    void api('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'set_default_payment_method',
+        customerId: id,
+        paymentMethodId: target.dataset.methodId ?? '',
+      }),
+    })
+      .then(() => {
+        setSuccess('Default payment method updated. This does not authorize a charge.');
+        return openCustomer(id);
+      })
+      .catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  if (actionName === 'payment-method-remove') {
+    const methodId = target.dataset.methodId ?? '';
+    const method = openBillingContext?.methods.find((entry) => String(entry.id) === methodId);
+    void adminConfirm({
+      title: 'Remove this saved payment method?',
+      body: `<p>${esc(titleCase(String(method?.brand ?? 'Card')))} ending in ${esc(String(method?.last4 ?? ''))} will be marked removed and can no longer be charged. Historical payments, receipts, authorization documents and audit evidence are preserved.</p>`,
+      confirmLabel: 'Remove payment method',
+      danger: true,
+    }).then((confirmed) => {
+      if (!confirmed) return;
+      return api('/api/admin/payment-authorizations', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'remove_payment_method',
+          customerId: id,
+          paymentMethodId: methodId,
+        }),
+      })
+        .then(() => {
+          setSuccess('Payment method removed. Historical financial records were preserved.');
+          return openCustomer(id);
+        })
+        .catch((error) => setAppError(friendly(error)));
+    });
+    return;
+  }
+  if (actionName === 'authorization-revoke') {
+    const authorizationId = target.dataset.authorizationId ?? '';
+    void adminConfirm({
+      title: 'Revoke this payment authorization?',
+      body: '<p>Revocation immediately blocks any future card charge under this authorization. Signed document history, completed payments and receipts are preserved. This does not cancel the customer\'s recurring cleaning plan or delete saved cards.</p>',
+      confirmLabel: 'Revoke authorization',
+      danger: true,
+    }).then((confirmed) => {
+      if (!confirmed) return;
+      return api('/api/admin/payment-authorizations', {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'revoke_authorization',
+          authorizationId,
+          reason: 'Revoked from Customer File Billing & Payments',
+        }),
+      })
+        .then(() => {
+          setSuccess('Payment authorization revoked.');
+          return openCustomer(id);
+        })
+        .catch((error) => setAppError(friendly(error)));
+    });
+    return;
+  }
+  if (actionName === 'billing-request-authorization') {
+    const details = document.querySelector<HTMLDetailsElement>('[data-authorization-request]');
+    if (details) {
+      details.open = true;
+      details.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    return;
+  }
+  if (actionName === 'billing-manage-methods') {
+    document.querySelector<HTMLElement>('[data-billing-methods]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (actionName === 'billing-review-authorizations') {
+    document.querySelector<HTMLElement>('[data-billing-authorizations]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (actionName === 'billing-scroll-automatic') {
+    document.querySelector<HTMLElement>('[data-automatic-payments]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (actionName === 'billing-view-history') {
+    const targetSection = document.querySelector<HTMLElement>('[data-billing-see-history]');
+    if (targetSection) {
+      targetSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else {
+      void loadView('finance').catch((error) => setAppError(friendly(error)));
+    }
     return;
   }
   if (actionName === 'benefit-preview') void previewCustomerBenefit(id, target.dataset.code ?? 'FRIENDS15');
@@ -12110,4 +13018,73 @@ document.addEventListener('keydown', (event) => {
   card.click();
 });
 
+document.addEventListener('click', (event) => {
+  const target = event.target as HTMLElement;
+  if (target.closest('[data-charge-close]')) {
+    event.preventDefault();
+    closeChargeDialog();
+    return;
+  }
+  if (target.closest('[data-charge-preview-action]')) {
+    event.preventDefault();
+    void previewChargeFromDialog();
+    return;
+  }
+  if (target.closest('[data-charge-submit]')) {
+    event.preventDefault();
+    void submitChargeFromDialog();
+    return;
+  }
+  if (target.closest('[data-charge-reconcile]')) {
+    event.preventDefault();
+    void reconcileChargeFromDialog();
+    return;
+  }
+  if (target.closest('[data-charge-new-attempt]')) {
+    event.preventDefault();
+    const body = document.querySelector<HTMLElement>('[data-admin-charge-dialog] [data-charge-dialog-body]');
+    if (!body) return;
+    const key = body.querySelector<HTMLInputElement>('[name="idempotencyKey"]');
+    if (key) key.value = billingChargeIdempotencyKey();
+    const result = body.querySelector<HTMLElement>('[data-charge-result]');
+    if (result) result.innerHTML = '';
+    const check = body.querySelector<HTMLInputElement>('[data-charge-confirm-check]');
+    if (check) {
+      check.disabled = false;
+      check.checked = false;
+    }
+    invalidateChargePreview();
+    return;
+  }
+  const insideChargeDialog = target.closest('[data-admin-charge-dialog]');
+  if (insideChargeDialog && target.closest('[data-admin-action="invoice-open"]')) {
+    const dialog = document.querySelector<HTMLDialogElement>('[data-admin-charge-dialog]');
+    if (dialog?.open) dialog.close();
+  }
+});
 
+document.addEventListener('change', (event) => {
+  const target = event.target as HTMLElement;
+  if (!target.closest('[data-admin-charge-dialog]')) return;
+  const name = target.getAttribute('name') ?? '';
+  if (name === 'password' || name === 'confirmCharge') return;
+  if (name === 'mode') syncChargeDialogMode();
+  invalidateChargePreview();
+});
+
+document.addEventListener('input', (event) => {
+  const target = event.target as HTMLElement;
+  if (!target.closest('[data-admin-charge-dialog]')) return;
+  const name = target.getAttribute('name') ?? '';
+  if (name === 'password' || name === 'confirmCharge') return;
+  if ((target as HTMLInputElement).type === 'checkbox') return;
+  invalidateChargePreview();
+});
+
+const adminChargeDialog = document.querySelector<HTMLDialogElement>('[data-admin-charge-dialog]');
+adminChargeDialog?.addEventListener('close', () => {
+  if (lastChargeAttempted && openCustomerId) {
+    lastChargeAttempted = false;
+    void openCustomer(openCustomerId).catch((error) => setAppError(friendly(error)));
+  }
+});

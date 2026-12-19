@@ -47,7 +47,8 @@ import { deliverInvoiceReceipt } from '../../src/lib/invoicing/invoice-receipt.t
 import { queueReviewForAppointment } from '../../src/lib/reviews/service.ts';
 import { completeCheckoutSlotByAttempt, expireCheckoutSlotByAttempt } from '../../src/lib/payments/checkout-registry.ts';
 import { sendSigningEmail } from '../../src/lib/documents/service.ts';
-import { reconcileOffSessionPaymentIntent, recordSavedCardSetup } from '../../src/lib/admin/stripe-billing.ts';
+import { reconcileOffSessionPaymentIntent } from '../../src/lib/admin/card-charges.ts';
+import { recordSavedCardSetup } from '../../src/lib/admin/stripe-billing.ts';
 import { redeemPromotionRedemption, releasePromotionRedemption } from '../../src/lib/promotions/service.ts';
 import {
   projectStripeDispute,

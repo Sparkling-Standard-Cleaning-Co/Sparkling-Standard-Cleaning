@@ -130,25 +130,69 @@ No Stripe subscription or future off-session charge is created by this flow.
 Generating or changing the recurring schedule never creates an invoice, payment
 or automatic-payment preference.
 
-## 6a. Automatic payment preference
+## 6a. Billing workspace, manual card charges and automatic collection
 
-The customer file stores a customer-level automatic-payment preference
-(`customer_payment_preferences`, migration 0078) and displays actual readiness
-from the existing signed `payment_authorizations` and active
-`saved_payment_methods`. Enabling requires a verified active authorization linked
-to an active saved method for the same customer and preserves service, property,
-maximum-amount and after-service scope. Enabling records the preference only; it
-never charges the customer, collects old invoices or creates a subscription.
-Disabling blocks future off-session submissions before any provider call without
-cancelling plans, deleting methods or blocking manual invoice payments. A
-processing payment remains represented and is not cancelled by disabling. The
-existing `ADMIN_STRIPE_SAVED_CARDS_ENABLED` and
-`ADMIN_STRIPE_OFF_SESSION_ENABLED` deployment gates still control whether card
-setup and off-session execution are available; the `charge_invoice` action
-rechecks the preference, authorization, scope, amount and provider gate before
-submission. A single-use authorization becomes `used` after a successful charge;
-recurring service charges require a fresh signed authorization until an approved
-recurring-authorization schedule workflow exists.
+Migration `0078` (additive, not yet applied to production) provides:
+
+- `customer_payment_preferences` — customer-level automatic-payment preference;
+- multiple `saved_payment_methods` metadata (`billing_name`, one active default);
+- structured `payment_authorizations` scope (`authorization_kind` one-time or
+  recurring, `frequency`, `collection_timing`, `expires_at`, revocation fields);
+- `payment_method_enrollments` — hosted Stripe card setup metadata;
+- `card_charge_requests` — idempotent manual charge confirmations and outcomes;
+- bounded geocoding retry fields on `properties`.
+
+**Customer Billing & Payments workspace.** The customer file shows the billing
+profile/financial party, multiple saved cards (brand, masked last four,
+expiration, billing name, default status), structured authorizations (kind,
+frequency, scope, maximum per charge, collection timing, expiry, revocation,
+consumption history and signed text), signed packets, automatic-payment
+readiness, open invoices and recent payments.
+
+**Manual card charge.** The workspace provides a preview-then-confirm workflow:
+select an active saved card and active authorization; collect an existing open
+invoice's authoritative remaining balance or create a new itemized invoice for a
+custom amount plus optional tax; preview the server-calculated result; confirm
+the exact amount/card with password reauthentication and MFA step-up where
+applicable. The provider is called only after finance permission, CSRF, scope,
+card ownership, authorization validity, amount limits, collection timing,
+duplicate-attempt and deployment-gate checks. Pending/failed/declined/
+authentication-required/uncertain outcomes are recorded distinctly; an
+uncertain attempt blocks another charge for that invoice until reconciled by
+webhook or the explicit reconciliation action. A manual charge never marks an
+appointment completed. Adding/changing the default card never authorizes a
+charge.
+
+**Separate collection mechanisms.**
+
+- Manual one-time authorized card charge works even when automatic payments is
+  OFF, but still requires a valid active authorization, active linked card,
+  scope, deployment gate and reauthentication.
+- Manual existing-invoice card collection follows the same authorization rules;
+  it is not blocked by automatic-payment OFF.
+- System-initiated automatic recurring collection is isolated in
+  `collectAuthorizedInvoiceAutomatically`: it requires automatic preference ON,
+  a verified **recurring** authorization (never a one-time authorization),
+  completed service, finalized open invoice, active linked card, scope/limits/
+  validity, deployment gate and idempotent request identity. **No trigger is
+  wired or active.** Enabling automatic payments remains preference-only and
+  never charges, collects old invoices or creates a subscription.
+
+**Single-use versus recurring.** A one-time authorization becomes `used` after
+one successful charge. A recurring authorization remains active within its
+frequency, scope, per-charge maximum and expiration until revoked or expired.
+Disabling automatic payments does not revoke the underlying authorization.
+
+**Proposed automatic collection policy (owner decision required before
+activation).** Eligible service is completed; the matching invoice is finalized;
+the recurring authorization is active and covers the service/property/timing and
+maximum; automatic-payment preference is ON; an active saved method is linked;
+and one idempotent attempt is recorded before provider submission. Before
+activating any trigger the owner must approve collection timing, recurring
+authorization-document terms/values, deployment gates, retry/failure policy and
+notification/receipt rules. The existing `ADMIN_STRIPE_SAVED_CARDS_ENABLED` and
+`ADMIN_STRIPE_OFF_SESSION_ENABLED` deployment gates still control card setup and
+off-session execution.
 
 ## 7. Admin recurring operations
 

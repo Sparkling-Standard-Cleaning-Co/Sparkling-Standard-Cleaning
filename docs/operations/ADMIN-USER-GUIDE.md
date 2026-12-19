@@ -256,41 +256,105 @@ does nothing except report that billing is disabled.
 gates and a password step-up. They are disabled until the owner authorizes them after sandbox
 verification.
 
-**Create a saved-card signing link**
+**Billing & Payments workspace**
 
-1. Open the customer.
-2. In **Saved-card payment authorization**, choose the service, property, expected amount and
-   maximum authorized amount.
-3. Create the link and send it to the customer.
-4. The customer signs. A saved card never authorizes a charge by itself; the signed authorization,
-   maximum amount, property and invoice must all match.
+Open the customer and use **Billing & Payments**. The workspace shows:
 
-**Billing & Payments — automatic payments control**
+- Billing profile (billing name, billing email, billing address, customer ID, branch, financial
+  party, Stripe association), outstanding balance and recurring service plans.
+- Saved payment methods with brand, masked last four digits, expiration, billing name, default
+  status, active/expired/removed/unavailable status and authorization readiness.
+- Structured payment authorizations with kind (one-time or recurring), frequency, status, maximum
+  per charge, covered service/property, collection timing, expiration, linked card, consumption
+  history and signed document text.
+- Executed signed document packets, automatic-payment readiness, outstanding invoices, recent
+  payments and invoice/receipt entry points.
+- Primary actions: **Charge card**, **Collect invoice payment**, **Add payment method / Add another
+  payment method**, **Manage payment methods**, **View authorizations**, **Request authorization**,
+  **Enable / disable automatic payments**, and **View invoices, payments & receipts**.
 
-The customer file shows the customer's actual billing state: **Automatic payments** ON/OFF,
-**Authorization** (Verified / Unverified / Revoked / Expired / Used), **Payment method**
-(Available / Missing / Requires action) with brand and last four digits only, applicable service
-and property scope, last payment result and outstanding invoice status.
+**Create or request a payment authorization**
 
-- **Enable automatic payments** requires finance write permission and a verified active signed
-  payment authorization linked to an active saved payment method for the same customer. A signed
-  card, a payment receipt or a generic document without the required structured authorization values
-  is not sufficient. The server lists the exact missing prerequisite.
-- Enabling records the preference and audit history. It does **not** charge the customer, collect
-  outstanding invoices, or create a Stripe subscription. Existing outstanding invoices stay unpaid
-  until a separate authorized collection action or manual payment.
-- **Disable automatic payments** immediately blocks future off-session collection attempts for that
-  customer before any new provider submission. It does not cancel the recurring cleaning plan,
-  delete invoices, revoke the signed authorization, delete the saved payment method, refund payments
-  or block manual invoice payments.
-- A payment already submitted/processing is shown as such. Disabling automatic payments does not
-  cancel an in-flight payment; wait for the processor's result.
-- Deployment gates still control whether card setup and off-session charging are available. The
-  customer card shows whether each capability is enabled for the current deployment; the owner must
-  authorize those gates separately.
-- A past-due invoice is never charged merely because automatic payments is ON. The saved-card
-  charge action also requires the customer's signed authorization scope (service, property, maximum
-  amount), password/reactivation confirmation and a matching open invoice.
+1. In **Request payment authorization**, choose authorization type. **One-time** permits one charge
+   up to the maximum. **Recurring** requires a frequency and expiration date and remains reusable
+   within scope until revoked or expired.
+2. Choose the covered service, property, collection timing, expected amount and maximum authorized
+   per charge.
+3. Create the signing link and send it to the customer. The customer signs before a card is saved;
+   signing does not save a card or charge the customer.
+4. The structured authorization is stored separately from the signed packet document. A signed
+   card never authorizes a charge by itself; the signed structured authorization, maximum, service,
+   property, timing, validity and card must match.
+5. **Revoke authorization** records revocation immediately and blocks any later collection under
+   that authorization. Signed documents, payments and receipts remain preserved.
+
+**Add or manage saved payment methods**
+
+- **Add payment method** creates a secure Stripe-hosted setup link for this customer. Open or send
+  the link; the customer enters card details only on Stripe's hosted page. No card number or CVV is
+  stored in Sparkling Standard.
+- Multiple cards can be saved. Each card displays only brand, last four digits, expiration and
+  billing name. **Set default** changes the default card only; it never authorizes a charge.
+- **Remove card** marks the card removed without deleting historical payments, receipts,
+  authorizations or audit evidence.
+- Card selection for a charge always uses the saved-method record and authoritative provider
+  identifier, verified server-side against the customer; never select a card by its last four
+  digits.
+
+**Charge card (manual authorized one-time charge)**
+
+1. Choose **Charge card** (new amount) or **Collect invoice payment** (existing outstanding
+   invoice).
+2. Select an active saved card and an active structured authorization.
+3. Enter charge details:
+   - Existing invoice: the server uses the invoice's authoritative remaining balance and never
+     permits editing the finalized invoice total.
+   - New amount: enter service, description, service date, property, optional related appointment
+     and optional tax amount/label. A corresponding itemized invoice is created for the charge.
+4. Choose **Preview charge**. The server displays customer, selected card, service, subtotal, tax,
+   adjustments, total, invoice relationship, authorization scope/limit and whether the charge is
+   permitted. Resolve any listed restrictions before continuing.
+5. Confirm the exact amount and selected card, enter your password and confirm. Finance write
+   permission, CSRF protection, password reauthentication and MFA step-up where applicable are
+   required.
+6. The result displays **Succeeded**, **Processing**, **Requires customer action**, **Declined**,
+   **Failed**, or **Outcome uncertain — reconciliation required**. Never treat a submitted request
+   as paid until the provider result is reconciled. An uncertain outcome blocks new charges against
+   that invoice until reconciled through the webhook or **Reconcile outcome**.
+7. A manual charge never marks an appointment completed. A repeated confirmation uses one
+   idempotency key and cannot create duplicate invoices or charges.
+
+**Automatic payments control (separate from manual charges)**
+
+The Customer File shows actual readiness: **Automatic payments** ON/OFF, **Authorization**
+(Verified / Unverified / Revoked / Expired / Used), **Payment method** (Available / Missing /
+Requires action) with brand and last four digits only, applicable service/property scope, last
+payment result and outstanding invoice status.
+
+- **Enable automatic payments** requires finance write permission, a verified active **recurring**
+  structured authorization linked to an active saved payment method for the same customer, valid
+  scope and an unexpired authorization. A one-time authorization, signed packet, payment receipt or
+  generic document without required structured values is not sufficient. The server lists the
+  exact missing prerequisite.
+- Enabling records the preference only. It does **not** charge the customer, collect outstanding
+  invoices, or create a Stripe subscription. Existing outstanding invoices stay unpaid until a
+  separate authorized collection action or manual payment.
+- **Disable automatic payments** immediately blocks future automatic initiation before any new
+  provider submission. It does not cancel the recurring cleaning plan, delete invoices, revoke the
+  signed authorization, delete saved payment methods, refund payments, or block separately
+  authorized manual card charges and manual invoice payments.
+- **Manual charges are independent of the automatic-payment preference.** Turning automatic
+  payments OFF does not block a separately authorized one-time manual card charge, which still
+  requires valid authorization, active card, scope, deployment gate, password and step-up.
+- A payment already submitted or processing is shown as such. Disabling automatic payments does not
+  cancel an in-flight payment; wait for the processor result or reconcile an uncertain outcome.
+- Deployment gates (`ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`) still
+  control whether card setup and off-session charging are available. The workspace shows the
+  current gate state; enabling the preference alone does not activate a deployment gate.
+- **No automatic collection trigger is active.** The system contains the isolated readiness and
+  collection function for a future owner-approved trigger, but no worker, cron or invoice event
+  initiates automatic collection. A separate owner decision is required for collection timing and
+  recurring authorization terms before any automatic trigger is activated.
 
 ### 4.8 Gift Certificates
 
