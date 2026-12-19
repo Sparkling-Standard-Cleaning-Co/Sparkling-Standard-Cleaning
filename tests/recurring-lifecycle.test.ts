@@ -613,13 +613,13 @@ test('a partially scheduled plan records its conflict and a retry fills only the
   const partial = await syncRecurringPlan(env, f.db, f.actor, plan.id, { deps: calendar.deps });
   assert.equal(partial.ok, false);
   assert.equal(partial.status, 'partially_scheduled');
-  assert.ok(partial.conflicts.some((conflict) => conflict.date === f.startDate && conflict.reason === 'slot_unavailable'));
+  assert.ok(partial.conflicts.some((conflict) => conflict.date === f.startDate && conflict.reason === 'fully_booked'));
   const stored = f.db.raw.prepare('SELECT sync_status, sync_error FROM recurring_plans WHERE id = ?').get(plan.id) as {
     sync_status: string;
     sync_error: string;
   };
   assert.equal(stored.sync_status, 'partially_scheduled');
-  assert.match(stored.sync_error, new RegExp(`${f.startDate}:slot_unavailable`));
+  assert.match(stored.sync_error, new RegExp(`${f.startDate}:fully_booked`));
   const before = f.db.raw.prepare("SELECT COUNT(*) AS n FROM recurring_occurrences WHERE plan_id = ? AND status = 'scheduled'").get(plan.id) as { n: number };
 
   conflicts.delete(f.startDate);

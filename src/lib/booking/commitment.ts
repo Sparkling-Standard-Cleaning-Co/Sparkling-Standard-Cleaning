@@ -38,6 +38,7 @@ import { writeLedgerJson } from '../payments/ledger.ts';
 import { syncRecurringPlan, occurrenceDate } from '../admin/recurring-schedule.ts';
 import { isUsableLatLng } from '../travel/server-routing.ts';
 import { claimPrimaryContact, findCustomerByContact, findCustomerProperty } from '../customers/identity.ts';
+import { effectivePropertyPrecision } from '../admin/property-profile.ts';
 
 function storedCoordinates(latValue: unknown, lngValue: unknown): { lat: number; lng: number } | null {
   if (typeof latValue !== 'string' && typeof latValue !== 'number') return null;
@@ -244,7 +245,7 @@ async function ensureCustomerAndProperty(
           zip,
           coordinates?.lat ?? null,
           coordinates?.lng ?? null,
-          text(fields.pin_precision, 20) || 'exact',
+          effectivePropertyPrecision(fields.pin_precision, coordinates !== null, zip),
         )
         .run();
     }
@@ -715,10 +716,17 @@ export async function ensureRecurringPlan(
       cancelSuperseded: false,
       deps,
     }).catch(() => null);
-    await db
-      .prepare('UPDATE recurring_plans SET sync_status = ?, sync_error = ?, updated_at = ? WHERE id = ?')
-      .bind(sync?.status ?? 'sync_failed', sync?.errors.join('; ') ?? '', new Date().toISOString(), existing.id)
-      .run();
+    if (!sync) {
+      await db
+        .prepare(
+          `UPDATE recurring_plans
+           SET sync_status = 'sync_failed', sync_error = 'sync_failed', updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(new Date().toISOString(), existing.id)
+        .run()
+        .catch(() => undefined);
+    }
     return {
       planId: existing.id,
       status: sync?.status ?? 'sync_failed',
@@ -784,10 +792,17 @@ export async function ensureRecurringPlan(
     deps,
   }).catch(() => null);
   const status = sync?.status ?? 'sync_failed';
-  await db
-    .prepare('UPDATE recurring_plans SET sync_status = ?, sync_error = ?, updated_at = ? WHERE id = ?')
-    .bind(status, sync?.errors.join('; ') ?? '', new Date().toISOString(), planId)
-    .run();
+  if (!sync) {
+    await db
+      .prepare(
+        `UPDATE recurring_plans
+         SET sync_status = 'sync_failed', sync_error = 'sync_failed', updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(new Date().toISOString(), planId)
+      .run()
+      .catch(() => undefined);
+  }
   await audit(db, {
     actorUserId: null,
     action: 'recurring.created_from_paid_booking',

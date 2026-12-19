@@ -301,6 +301,8 @@ function friendly(error: unknown): string {
       'The property address could not be located for scheduling. Check the saved address or add the map coordinates, then use Sync.',
     recurring_property_coordinates_missing:
       'The property has no usable map coordinates. Correct the saved property location, then use Sync.',
+    recurring_geocoder_unavailable:
+      'The address lookup provider was unavailable. Correct the property manually or retry Sync later.',
     contact_in_use: 'That email or phone belongs to another customer.',
     customer_archived:
       'This customer is archived. Restore the customer before creating a new booking.',
@@ -2867,6 +2869,12 @@ function recurringReasonLabel(reason: string): string {
     crew_unavailable: 'no qualified crew available',
     property_location_missing: 'property address could not be located',
     property_coordinates_missing: 'property map coordinates are missing',
+    property_coordinates_invalid: 'property map coordinates are invalid or incomplete',
+    property_address_incomplete: 'property address is incomplete for scheduling',
+    property_address_changed: 'property address changed while it was being located',
+    geocoder_unavailable: 'address lookup provider was unavailable',
+    geocoder_invalid_response: 'address lookup returned invalid coordinates',
+    past_start_unscheduled: 'start date is in the past without an occurrence - owner review required',
     past_cutoff: 'date is inside the booking cutoff',
     day_closed: 'day is closed',
     beyond_window: 'date is beyond the booking window',
@@ -2935,9 +2943,10 @@ async function createRecurringPlan(form: HTMLFormElement): Promise<void> {
         'Recurring plan saved. Calendar synchronization is pending; the plan already exists, so use Sync to retry and do not submit it again.',
       );
     } else {
-      const affected = (result.sync?.conflicts ?? [])
-        .map((conflict) => `${conflict.date ?? 'date'}: ${recurringReasonLabel(conflict.reason ?? '')}`)
-        .join(' · ');
+      const affected = [
+        ...(result.sync?.conflicts ?? []).map((conflict) => `${conflict.date ?? 'date'}: ${recurringReasonLabel(conflict.reason ?? '')}`),
+        ...(result.sync?.errors ?? []).map((error) => recurringSyncDetail(error)),
+      ].join(' · ');
       setAppError(
         `Recurring plan saved, but scheduling needs attention${affected ? ` — ${affected}` : ''}. The plan already exists; do not create it again. Use Sync to retry.`,
       );
@@ -2958,7 +2967,7 @@ function renderRecurringPlans(
 ): void {
   const notice = document.querySelector<HTMLElement>('[data-admin-recurring-notice]');
   const activeAttention = allPlans.filter(
-    (plan) => String(plan.status) === 'active' && !['fully_scheduled', 'synced'].includes(String(plan.sync_status ?? '')),
+    (plan) => String(plan.status) === 'active' && !['fully_scheduled', 'synced', 'deferred'].includes(String(plan.sync_status ?? '')),
   );
   const failedRuns = workerRuns.filter((run) => String(run.status) === 'failed');
   const latestFailed = failedRuns[0];
@@ -3001,12 +3010,14 @@ function renderRecurringPlans(
     const syncStatus = String(plan.sync_status ?? 'pending');
     const syncLabel = ['fully_scheduled', 'synced'].includes(syncStatus)
       ? 'Fully scheduled'
-      : ['failed', 'sync_failed'].includes(syncStatus)
-        ? 'Needs retry'
-        : syncStatus === 'partially_scheduled'
-          ? 'Partially scheduled'
-          : titleCase(syncStatus);
-    const syncClass = ['fully_scheduled', 'synced'].includes(syncStatus) ? 'admin-status--success' : 'admin-status--danger';
+      : syncStatus === 'deferred'
+        ? 'Awaiting scheduling window'
+        : ['failed', 'sync_failed'].includes(syncStatus)
+          ? 'Needs attention'
+          : syncStatus === 'partially_scheduled'
+            ? 'Partially scheduled'
+            : titleCase(syncStatus);
+    const syncClass = ['fully_scheduled', 'synced', 'deferred'].includes(syncStatus) ? 'admin-status--success' : 'admin-status--danger';
     const startTime = String(plan.start_time ?? '');
     const hours = Math.floor(duration / 60);
     const minutes = duration % 60;
@@ -3016,8 +3027,8 @@ function renderRecurringPlans(
         <div><span class="admin-plan-grid__label">Assigned crew</span><strong>${esc(crew.length ? crew.join(', ') : 'Unassigned')}</strong><span class="admin-muted">${crewSize} cleaner${crewSize === 1 ? '' : 's'}</span></div>
         <div><span class="admin-plan-grid__label">Expected time on site</span><strong>${esc(durationLabel(duration))}</strong><span class="admin-muted">Per visit</span></div>
         <div><span class="admin-plan-grid__label">Total labor hours</span><strong>${esc(durationLabel(totalLaborMinutes))}</strong><span class="admin-muted">${crewSize === 1 ? 'One cleaner' : `${crewSize} cleaners`}</span></div>
-        <div><span class="admin-plan-grid__label">Next appointment</span><strong>${esc(plan.next_visit_date ? dateTime(plan.next_visit_date) : 'Not scheduled')}</strong><span class="admin-muted">${esc(plan.window ? `${titleCase(String(plan.window))}${startTime ? ` · ${startTime}` : ''}` : 'No window')}</span></div>
-        <div><span class="admin-plan-grid__label">Scheduling status</span><strong>${esc(syncLabel)}</strong><span class="admin-muted">${esc(plan.sync_error ? recurringSyncDetail(plan.sync_error) : 'No scheduling conflicts')}</span></div>
+        <div><span class="admin-plan-grid__label">Next appointment</span><strong>${esc(plan.next_visit_date ? dateTime(plan.next_visit_date) : 'Not scheduled')}</strong><span class="admin-muted">${esc(plan.window ? `${titleCase(String(plan.window))}${startTime ? ` · ${startTime}` : ''}` : 'No window')} · Start ${esc(plan.start_date ? dateTime(plan.start_date) : 'not set')}${plan.next_deferred_date ? ` · Deferred outside window ${esc(dateTime(plan.next_deferred_date))}` : ''}</span></div>
+        <div><span class="admin-plan-grid__label">Scheduling status</span><strong>${esc(syncLabel)}</strong><span class="admin-muted">${esc(plan.sync_error ? recurringSyncDetail(plan.sync_error) : 'No scheduling issues recorded')}</span></div>
         <div><span class="admin-plan-grid__label">Calendar synchronization</span><strong><span class="admin-status ${syncClass}">${esc(syncLabel)}</span></strong><span class="admin-muted">${esc(plan.updated_at ? dateTime(plan.updated_at) : '')}</span></div>
       </div>
       <p class="admin-muted">Price per visit: <strong>${esc(money(plan.ongoing_price_cents))}</strong></p>
@@ -3025,6 +3036,7 @@ function renderRecurringPlans(
         <div class="admin-form admin-form--grid">
           <label>Window <select data-recurring-window="${esc(id)}"><option value="">Not scheduled</option><option value="morning"${plan.window === 'morning' ? ' selected' : ''}>Morning</option><option value="afternoon"${plan.window === 'afternoon' ? ' selected' : ''}>Afternoon</option></select></label>
           <label>Start time <input type="time" step="900" min="07:00" max="14:30" value="${esc(startTime)}" data-recurring-start="${esc(id)}" /></label>
+          <label>Intended anchor date <input type="date" value="${esc(String(plan.start_date ?? '').slice(0, 10))}" data-recurring-start-date="${esc(id)}" /><span class="admin-muted">Change only after owner review; it moves the recurrence sequence.</span></label>
           <fieldset class="admin-duration-fieldset"><legend>Ongoing duration</legend><label>Hours <input type="number" min="0" max="10" step="1" value="${esc(hours)}" data-recurring-hours="${esc(id)}" /></label><label>Minutes <select data-recurring-minutes="${esc(id)}">${[0, 15, 30, 45].map((value) => `<option value="${value}"${value === minutes ? ' selected' : ''}>${value}</option>`).join('')}</select></label></fieldset>
           <label>Crew size <select data-recurring-crew="${esc(id)}"><option value="1"${crewSize === 1 ? ' selected' : ''}>One cleaner</option><option value="2"${crewSize === 2 ? ' selected' : ''}>Two cleaners</option></select></label>
           <label>Plan status <select data-recurring-status="${esc(id)}">${['active', 'paused', 'cancelled', 'completed'].map((status) => `<option value="${status}"${status === plan.status ? ' selected' : ''}>${esc(titleCase(status))}</option>`).join('')}</select></label>
@@ -3076,7 +3088,7 @@ async function loadRecurring(): Promise<void> {
         .filter((detail) => {
           const errors = (detail.errors as string[]) ?? [];
           const conflicts = (detail.conflictDetails as Array<Record<string, unknown>>) ?? [];
-          return errors.length > 0 || conflicts.length > 0 || String(detail.status ?? '') === 'failed' || String(detail.status ?? '') === 'exception';
+          return errors.length > 0 || conflicts.length > 0 || ['failed', 'exception', 'sync_failed', 'conflict'].includes(String(detail.status ?? ''));
         })
         .slice(0, 12);
       for (const detail of details) {
@@ -10753,6 +10765,7 @@ document.addEventListener('click', (event) => {
     const minutesInput = document.querySelector<HTMLSelectElement>(`[data-recurring-minutes="${CSS.escape(id)}"]`);
     const crew = document.querySelector<HTMLSelectElement>(`[data-recurring-crew="${CSS.escape(id)}"]`);
     const window = document.querySelector<HTMLSelectElement>(`[data-recurring-window="${CSS.escape(id)}"]`);
+    const startDate = document.querySelector<HTMLInputElement>(`[data-recurring-start-date="${CSS.escape(id)}"]`);
     const durationMinutes = (Number(hoursInput?.value ?? 0) || 0) * 60 + (Number(minutesInput?.value ?? 0) || 0);
     if (durationMinutes < 30) {
       setAppError('Enter a cleaning duration of at least 30 minutes.');
@@ -10762,6 +10775,7 @@ document.addEventListener('click', (event) => {
       action: 'update_recurring',
       planId: id,
       status: select?.value ?? '',
+      startDate: startDate?.value ?? '',
       window: window?.value ?? '',
       startTime: start?.value ?? '',
       durationMinutes,
@@ -10773,11 +10787,23 @@ document.addEventListener('click', (event) => {
   }
   if (actionName === 'recurring-sync') {
     setAppError();
-    void api('/api/admin/operations', {
+    void api<{
+      sync?: { ok?: boolean; status?: string; errors?: string[]; conflicts?: Array<{ date?: string; reason?: string }> };
+    }>('/api/admin/operations', {
       method: 'POST',
       body: JSON.stringify({ action: 'sync_recurring', planId: id, cancelSuperseded: false }),
     })
-      .then(() => loadRecurringOccurrences(id))
+      .then(async (result) => {
+        await loadRecurring();
+        await loadRecurringOccurrences(id).catch(() => undefined);
+        if (result.sync && result.sync.ok === false) {
+          const detail = [
+            ...(result.sync.errors ?? []).map((error) => recurringSyncDetail(error)),
+            ...(result.sync.conflicts ?? []).map((conflict) => recurringSyncDetail(`${conflict.date ?? ''}:${conflict.reason ?? ''}`)),
+          ].filter(Boolean).join(' · ');
+          setAppError(`Synchronization still needs attention${detail ? ` — ${detail}` : ''}.`);
+        }
+      })
       .catch((error) => setAppError(friendly(error)));
   }
   if (actionName === 'recurring-occurrence-skip') {

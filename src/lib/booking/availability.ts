@@ -24,6 +24,27 @@ import {
 import { planCrew } from './crew.ts';
 import type { LatLng } from '../travel/server-routing.ts';
 
+export interface SchedulingWindowBounds {
+  earliest: Date;
+  latest: Date;
+}
+
+/**
+ * Shared rolling scheduling window used by both public availability and
+ * recurring occurrence generation. A local slot is eligible only inside these
+ * exact timestamp bounds; a date label alone is not an eligibility test.
+ */
+export function schedulingWindowBounds(
+  now: Date,
+  maxAdvanceDays: number,
+  minimumNoticeHours: number,
+): SchedulingWindowBounds {
+  return {
+    earliest: addMinutes(now, minimumNoticeHours * 60),
+    latest: addMinutes(now, maxAdvanceDays * 24 * 60),
+  };
+}
+
 export interface BookingResourceWindow {
   id: string;
   workdays: ReadonlyArray<number>;
@@ -296,8 +317,11 @@ export async function calculateAvailability(
     return { available: false, enabled: true, reason: 'duration_invalid', slots: [] };
   }
 
-  const earliest = addMinutes(request.now, request.minimumNoticeHours * 60);
-  const latest = addMinutes(request.now, request.maxAdvanceDays * 24 * 60);
+  const { earliest, latest } = schedulingWindowBounds(
+    request.now,
+    request.maxAdvanceDays,
+    request.minimumNoticeHours,
+  );
   const overallStart = zonedTimeToUtc(request.date, request.workdayStart, request.timeZone);
   const overallEnd = zonedTimeToUtc(request.date, request.workdayEnd, request.timeZone);
   if (overallEnd <= earliest) {
@@ -488,8 +512,11 @@ export function calculateScheduleAvailability(
   if (request.durationMinutes < request.minimumJobMinutes || request.durationMinutes > request.maximumJobMinutes) {
     return { available: false, enabled: true, reason: 'duration_invalid', slots: [] };
   }
-  const earliest = addMinutes(request.now, request.minimumNoticeHours * 60);
-  const latest = addMinutes(request.now, request.maxAdvanceDays * 24 * 60);
+  const { earliest, latest } = schedulingWindowBounds(
+    request.now,
+    request.maxAdvanceDays,
+    request.minimumNoticeHours,
+  );
   const dayStart = zonedTimeToUtc(request.date, request.workdayStart, request.timeZone);
   const dayEnd = zonedTimeToUtc(request.date, request.workdayEnd, request.timeZone);
   if (dayEnd <= earliest) return { available: false, enabled: true, reason: 'past_cutoff', slots: [] };

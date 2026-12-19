@@ -98,7 +98,7 @@ function planSyncResponse(planId: string, sync: Awaited<ReturnType<typeof syncRe
       ok: true,
       saved: true,
       planId,
-      scheduling: sync.ok ? 'scheduled' : sync.errors.length > 0 ? 'sync_pending' : 'needs_attention',
+      scheduling: sync.ok ? 'scheduled' : 'needs_attention',
       sync,
     },
     200,

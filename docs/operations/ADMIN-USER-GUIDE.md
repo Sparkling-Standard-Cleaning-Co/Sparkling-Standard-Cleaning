@@ -196,6 +196,22 @@ Do not store payment card numbers, passwords, government IDs or medical informat
 Remember the published rule: a new recurring residential arrangement requires a Deep Cleaning as the
 first visit. The console records the plan; it does not waive that rule.
 
+**Recurring plan health**
+
+- **Fully scheduled** means every eligible occurrence in the current rolling window has an
+  appointment, or was deliberately cancelled/completed by the owner.
+- **Awaiting scheduling window** means the next intended date is beyond the rolling window; it is
+  deferred and will become eligible on a later daily run. This is not a failure.
+- **Needs attention** or **Partially scheduled** shows the exact persisted reason, such as
+  `property_coordinates_invalid`, `property_location_missing`,
+  `past_start_unscheduled`, `fully_booked`, or `calendar_auth_failed`.
+- If a plan's start date is in the past without an occurrence, correct the intended start date in
+  the plan before retrying; the system does not silently move the recurrence anchor.
+- Correct missing/invalid property coordinates under the customer's **Edit property** form, then
+  use **Retry sync**. Geocoded coordinates are persisted so later runs do not repeat the lookup.
+- Acknowledging a dashboard alert does not resolve the plan. Resolve it only after the plan is
+  fully scheduled or the owner explicitly accepts the remaining exception.
+
 ### 4.6 Jobs & Team
 
 - Each job shows the date, reference, customer, address and assigned crew.

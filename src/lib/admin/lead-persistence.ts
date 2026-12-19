@@ -5,6 +5,7 @@ import { bookingConfig } from '../../config/booking.ts';
 import { isUsableLatLng } from '../travel/server-routing.ts';
 import { resolveServiceBranchStrict } from '../branches/registry.ts';
 import { claimPrimaryContact, findCustomerByContact, findCustomerProperty } from '../customers/identity.ts';
+import { effectivePropertyPrecision } from './property-profile.ts';
 
 function storedCoordinates(latValue: unknown, lngValue: unknown): { lat: number; lng: number } | null {
   if (typeof latValue !== 'string' && typeof latValue !== 'number') return null;
@@ -160,7 +161,11 @@ export async function persistLeadSubmission(
           fields.zip ?? '',
           coordinates?.lat ?? null,
           coordinates?.lng ?? null,
-          fields.pin_precision ?? 'exact',
+          effectivePropertyPrecision(
+            fields.pin_precision,
+            coordinates !== null,
+            fields.zip ?? '',
+          ),
         ];
         if (includeUsageType) binds.push(facilityRequest ? 'facility' : 'residential');
         await db.prepare(`INSERT INTO properties ${columns} VALUES ${values}`).bind(...binds).run();

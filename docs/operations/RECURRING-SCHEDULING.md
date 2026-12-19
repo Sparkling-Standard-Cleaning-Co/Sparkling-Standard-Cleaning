@@ -2,8 +2,8 @@
 
 **Feature gate:** `RECURRING_SCHEDULING_ENABLED` (remains **OFF** until the
 release gates in the owner directive pass)
-**Timezone:** America/Chicago
-**Last verified:** 2026-11-01
+**Timezone:** America/Chicago (branch-local for Tampa)
+**Last verified:** 2026-12-19
 
 ## 1. Authoritative capacity
 
@@ -52,11 +52,22 @@ confirmed booking.
 
 - Frequencies: weekly, biweekly, monthly (month-end anchored, no cumulative
   drift).
-- Horizon: `bookingConfig.maxAdvanceDays` (60 days).
+- Horizon: `bookingConfig.maxAdvanceDays` (60 days), evaluated with the same
+  timestamp bounds as public availability (`schedulingWindowBounds`). Dates
+  outside the rolling window are **deferred**, not failed; they become eligible
+  on a later daily run. Exact timestamp boundaries are inclusive.
+- Past-cutoff occurrences and a past anchor date without an occurrence require
+  owner review and are not silently moved forward.
 - First visit may use `first_duration_minutes`; ongoing visits use
   `duration_minutes`.
 - Each occurrence tracks its appointment, calendar event, resource ids, status
   and sync error.
+- A property needs usable coordinates for scheduling. Valid stored coordinates
+  are reused; missing coordinates are geocoded once and persisted, with the
+  precision label derived from the actual coordinate state. Invalid or stale
+  coordinates fail with a specific persisted plan error.
+- Existing confirmed occurrences matching the current schedule are skipped
+  without availability, geocoding or calendar calls.
 
 ## 4. Non-destructive rescheduling
 
@@ -73,13 +84,23 @@ confirmed visits are never erased first.
 ## 5. Idempotency and calendar safety
 
 - Occurrence ids and calendar references are deterministic.
+- Existing confirmed occurrences that match the plan are preserved without
+  duplicate writes or provider calls.
 - Existing events are inspected before reuse. Found, cancelled, missing,
   authentication-failed and unavailable states are distinguished.
-- A missing/cancelled event is recreated; an unverified authentication/API
-  failure is recorded as `calendar_unverified` rather than guessed.
+- A missing/cancelled event is reported; unverified authentication/API failure
+  is recorded as `calendar_unverified` rather than guessed.
 - Events are updated in place when the time or resource assignment changes.
 - Superseded occurrences are cancelled only after every desired occurrence has
   been written successfully.
+- A plan failure is persisted with a specific reason even when synchronization
+  exits early. `next_visit_date` is the earliest actual scheduled occurrence,
+  never merely the first desired calendar date.
+- The worker records deferred dates (`deferred` in its plan detail) without
+  turning them into failures. The admin overview alerts on active unresolved
+  plans and on a missing recent worker heartbeat; deferred dates are healthy.
+- Acknowledging an alert does not resolve the underlying plan, and a material
+  newer failure reopens the same alert.
 
 ## 6. Customer paid recurring checkout
 

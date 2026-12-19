@@ -101,6 +101,7 @@ export async function runRecurringReplenishment(
   env: RecurringEnv,
   db: D1Database,
   runKey = centralDateKey(new Date()),
+  now = new Date(),
 ): Promise<ReplenishSummary> {
   const claim = await claimRun(db, runKey);
   if (!claim.ok || !claim.id) {
@@ -145,6 +146,7 @@ export async function runRecurringReplenishment(
       try {
         const result = await syncRecurringPlan(env, db, SYSTEM_ACTOR, planId, {
           cancelSuperseded: false,
+          now,
         });
         if (result.ok) summary.synced += 1;
         else summary.errors += 1;
@@ -156,6 +158,8 @@ export async function runRecurringReplenishment(
           skipped: result.skipped,
           conflicts: result.conflicts.length,
           conflictDetails: result.conflicts.slice(0, 10),
+          deferred: result.deferred.length,
+          deferredDates: result.deferred.slice(0, 10),
           errors: result.errors,
         });
       } catch (error) {

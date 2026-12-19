@@ -4,15 +4,16 @@
  * reviews the availability preview. Free-text proposal terms never create
  * appointments.
  */
-import { bookingConfig } from '../../config/booking.ts';
 import { availabilityForDate, type BookingEnv } from '../booking/service.ts';
-import { addDays, zonedTimeToUtc } from '../booking/time.ts';
+import { zonedTimeToUtc } from '../booking/time.ts';
 import { resolveAddress } from '../location/server-geocode.ts';
 import type { AdminDbEnv, D1Database } from '../admin/d1.ts';
 import { AdminAuthError, audit, type AdminActor } from '../admin/operations.ts';
 import {
+  availabilityConflictReason,
   effectiveRecurringSchedule,
-  occurrenceDatesWithin,
+  recurringOccurrenceWindow,
+  resolveRecurringDestination,
   setRecurringStatus,
   syncRecurringPlan,
   type RecurringDependencies,
@@ -81,6 +82,7 @@ export interface CommercialSchedulePreview {
   };
   dates: Array<{ date: string; start: string; end: string; resourceIds: string[] }>;
   conflicts: Array<{ date: string; reason: string }>;
+  deferredDates?: string[];
   propertyId: string;
   accessInstructions: string;
   scopeNotes: string;
@@ -92,15 +94,6 @@ function text(value: unknown, max: number): string {
 
 function timeZoneForBranch(branchId: string | null | undefined): string {
   return branchId === 'branch_tampa' ? 'America/New_York' : 'America/Chicago';
-}
-
-function todayIn(timeZone: string): string {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
 }
 
 async function loadContract(
@@ -195,20 +188,24 @@ export function defaultScopeForProperty(contract: ContractRow, propertyId: strin
 
 async function destinationFor(
   env: CommercialScheduleEnv,
+  db: D1Database,
   property: PropertyRow,
   deps: CommercialScheduleDependencies,
-): Promise<{ lat: number; lng: number } | null> {
-  const lat = Number(property.latitude);
-  const lng = Number(property.longitude);
-  if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) > 0.01 && Math.abs(lng) > 0.01) {
-    return { lat, lng };
-  }
-  const address = [property.line1, property.city, property.state, property.postal_code]
-    .filter((part) => typeof part === 'string' && part.trim().length > 1)
-    .join(', ');
-  if (address.length < 5) return null;
-  const resolved = await (deps.geocode ?? resolveAddress)(env, address).catch(() => null);
-  return resolved ? { lat: resolved.lat, lng: resolved.lng } : null;
+) {
+  return resolveRecurringDestination(
+    env,
+    db,
+    {
+      id: property.id,
+      line1: property.line1,
+      city: property.city,
+      state: property.state,
+      postal_code: property.postal_code,
+      latitude: property.latitude,
+      longitude: property.longitude,
+    },
+    deps.geocode ?? resolveAddress,
+  );
 }
 
 function normalizeInput(input: CommercialScheduleInput): CommercialScheduleInput {
@@ -252,36 +249,52 @@ export async function previewCommercialSchedule(
     },
     {},
   );
-  const destination = await destinationFor(env, property, deps);
   const scopeNotes = normalized.scopeNotes || defaultScopeForProperty(contract, property.id);
   const accessInstructions =
     normalized.accessInstructions || text(property.access_notes, 2000);
-  if (!destination) {
+  const timeZone = timeZoneForBranch(contract.branch_id);
+  const now = new Date();
+  const window = recurringOccurrenceWindow(schedule, timeZone, now);
+  const startAnchor = zonedTimeToUtc(schedule.startDate, schedule.startTime, timeZone);
+  if (schedule.startDate < window.today || startAnchor.getTime() < now.getTime()) {
     return {
       ok: false,
       schedule,
       dates: [],
-      conflicts: [{ date: schedule.startDate, reason: 'property_location_missing' }],
+      conflicts: [{ date: schedule.startDate, reason: 'past_start_unscheduled' }],
+      deferredDates: window.deferredDates,
       propertyId: property.id,
       accessInstructions,
       scopeNotes,
     };
   }
-  const timeZone = timeZoneForBranch(contract.branch_id);
-  const today = todayIn(timeZone);
-  const horizon = addDays(today, bookingConfig.maxAdvanceDays);
-  const dates = occurrenceDatesWithin(schedule.startDate, schedule.frequency, today, horizon);
+  const dates = window.eligibleDates;
   if (dates.length === 0) {
     return {
       ok: false,
       schedule,
       dates: [],
       conflicts: [{ date: schedule.startDate, reason: 'no_occurrences_in_window' }],
+      deferredDates: window.deferredDates,
       propertyId: property.id,
       accessInstructions,
       scopeNotes,
     };
   }
+  const destinationResult = await destinationFor(env, db, property, deps);
+  if (!destinationResult.ok) {
+    return {
+      ok: false,
+      schedule,
+      dates: [],
+      conflicts: [{ date: schedule.startDate, reason: destinationResult.reason }],
+      deferredDates: window.deferredDates,
+      propertyId: property.id,
+      accessInstructions,
+      scopeNotes,
+    };
+  }
+  const destination = destinationResult.destination;
   const availability = deps.availability ?? availabilityForDate;
   const conflicts: CommercialSchedulePreview['conflicts'] = [];
   const prepared: CommercialSchedulePreview['dates'] = [];
@@ -289,6 +302,10 @@ export async function previewCommercialSchedule(
     const duration =
       date === schedule.startDate ? schedule.firstDurationMinutes : schedule.durationMinutes;
     const start = zonedTimeToUtc(date, schedule.startTime, timeZone);
+    if (start.getTime() < now.getTime()) {
+      conflicts.push({ date, reason: 'past_cutoff' });
+      continue;
+    }
     const result = await availability(env, {
       date,
       durationMinutes: duration,
@@ -298,6 +315,7 @@ export async function previewCommercialSchedule(
         ? { branchId: contract.branch_id as 'branch_pensacola' | 'branch_tampa' }
         : {}),
       excludeEventIds: [],
+      now,
     });
     if (!result.ok) {
       conflicts.push({ date, reason: result.reason });
@@ -305,7 +323,10 @@ export async function previewCommercialSchedule(
     }
     const exact = result.availability.slots.find((slot) => slot.start === start.toISOString());
     if (!exact) {
-      conflicts.push({ date, reason: 'slot_unavailable' });
+      conflicts.push({
+        date,
+        reason: availabilityConflictReason(result, start, window.bounds),
+      });
       continue;
     }
     prepared.push({ date, start: exact.start, end: exact.end, resourceIds: exact.resourceIds });
@@ -315,6 +336,7 @@ export async function previewCommercialSchedule(
     schedule,
     dates: prepared,
     conflicts,
+    deferredDates: window.deferredDates,
     propertyId: property.id,
     accessInstructions,
     scopeNotes,

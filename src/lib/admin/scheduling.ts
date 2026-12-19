@@ -6,6 +6,7 @@ import { bookingConfig } from '../../config/booking.ts';
 import { defaultActiveBranch } from './branches.ts';
 import { employeeOnboardingStatus, evaluateDocumentGate } from '../documents/service.ts';
 import { googleConfigured, updateCalendarEvent, type GoogleCalendarEnv } from '../booking/google-calendar.ts';
+import { recurringOccurrenceWindow } from './recurring-schedule.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -383,7 +384,23 @@ export async function listRecurring(
     )
     .bind(...branch.bind)
     .all();
-  return result.results ?? [];
+  const now = new Date();
+  return (result.results ?? []).map((row) => {
+    if (String(row.status ?? '') !== 'active') return row;
+    const frequency = String(row.frequency ?? '');
+    const startDate = String(row.start_date ?? '').slice(0, 10);
+    const startTime = String(row.start_time ?? '');
+    if (
+      !['weekly', 'biweekly', 'monthly'].includes(frequency) ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(startDate) ||
+      !/^\d{2}:\d{2}$/.test(startTime)
+    ) {
+      return { ...row, next_deferred_date: null };
+    }
+    const timeZone = row.branch_id === 'branch_tampa' ? 'America/New_York' : 'America/Chicago';
+    const window = recurringOccurrenceWindow({ startDate, frequency, startTime }, timeZone, now);
+    return { ...row, next_deferred_date: window.deferredDates[0] ?? null };
+  });
 }
 
 function nextDate(startDate: string, frequency: string): string {

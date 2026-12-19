@@ -52,6 +52,37 @@ function coordinate(value: unknown, min: number, max: number): number | null {
   return parsed;
 }
 
+/** Validates a complete, usable map coordinate pair. Precision labels are not evidence. */
+export function usableCoordinates(
+  latitude: unknown,
+  longitude: unknown,
+): { latitude: number; longitude: number } | null {
+  const lat = coordinate(latitude, -90, 90);
+  const lng = coordinate(longitude, -180, 180);
+  if (lat === null || lng === null) return null;
+  if (Math.abs(lat) <= 0.01 && Math.abs(lng) <= 0.01) return null;
+  return { latitude: lat, longitude: lng };
+}
+
+/**
+ * Precision describes the best known location. It must never claim street or
+ * exact precision when no usable coordinates were saved.
+ */
+export function effectivePropertyPrecision(
+  requested: unknown,
+  hasCoordinates: boolean,
+  postalCode: string,
+): NormalizedProperty['precision'] {
+  const allowed = ['exact', 'street', 'approximate', 'zip'] as const;
+  const value = text(requested, 20);
+  if (hasCoordinates) {
+    return (allowed as readonly string[]).includes(value)
+      ? (value as NormalizedProperty['precision'])
+      : 'exact';
+  }
+  return postalCode ? 'zip' : 'approximate';
+}
+
 function optionalInteger(
   value: unknown,
   label: string,
@@ -91,18 +122,23 @@ export function normalizePropertyInput(
   }
   const rawLatitude = coordinate(input.latitude, -90, 90);
   const rawLongitude = coordinate(input.longitude, -180, 180);
+  const latitudeProvided =
+    input.latitude !== undefined && input.latitude !== null && String(input.latitude).trim() !== '';
+  const longitudeProvided =
+    input.longitude !== undefined && input.longitude !== null && String(input.longitude).trim() !== '';
+  if (latitudeProvided !== longitudeProvided) {
+    throw new AdminAuthError(400, 'property_coordinates_invalid');
+  }
   if (
     (input.latitude !== undefined && input.latitude !== '' && rawLatitude === null) ||
     (input.longitude !== undefined && input.longitude !== '' && rawLongitude === null)
   ) {
     throw new AdminAuthError(400, 'property_coordinates_invalid');
   }
-  const hasCoordinates =
-    rawLatitude !== null && rawLongitude !== null && !(rawLatitude === 0 && rawLongitude === 0);
+  const coordinates = usableCoordinates(rawLatitude, rawLongitude);
+  const hasCoordinates = coordinates !== null;
   const requestedPrecision = text(input.precision, 20);
-  const precision = ['exact', 'street', 'approximate', 'zip'].includes(requestedPrecision)
-    ? (requestedPrecision as 'exact' | 'street' | 'approximate' | 'zip')
-    : 'exact';
+  const precision = effectivePropertyPrecision(requestedPrecision, hasCoordinates, postalCode);
 
   return {
     label: text(input.label ?? input.propertyLabel, 80) || 'Service property',
@@ -111,8 +147,8 @@ export function normalizePropertyInput(
     city: text(input.city, 80),
     state,
     postalCode,
-    latitude: hasCoordinates ? rawLatitude : null,
-    longitude: hasCoordinates ? rawLongitude : null,
+    latitude: coordinates?.latitude ?? null,
+    longitude: coordinates?.longitude ?? null,
     precision,
     accessNotes: text(input.accessNotes ?? input.access_notes, 1000),
     parkingNotes: text(input.parkingNotes ?? input.parking_notes, 1000),

@@ -27,9 +27,12 @@ This avoids duplicating Google/OAuth secrets into a second runtime.
 
 - Claims one durable run per Central-Time date (`recurring_worker_runs`).
 - Reads active recurring plans.
-- Reconciles missing, changed and failed occurrences.
+- Reconciles missing, changed and failed occurrences using the same rolling
+  timestamp window as public availability; later dates are deferred, not failed.
+- Reuses valid property coordinates, geocodes once when missing and persists the
+  resolved coordinates.
 - Never duplicates an existing confirmed appointment or calendar event.
-- Records conflicts and errors for owner review.
+- Records conflicts, failures and deferred dates for owner review.
 - Respects paused, cancelled and completed plans.
 - Does nothing unless `RECURRING_WORKER_ENABLED=true` on both the Worker and the
   Pages endpoint.

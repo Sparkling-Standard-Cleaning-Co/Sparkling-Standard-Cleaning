@@ -1,7 +1,13 @@
 import type { AdminActor } from './operations.ts';
 import { AdminAuthError, audit } from './operations.ts';
 import type { D1Database, D1PreparedStatement } from './d1.ts';
-import { hasPropertyInput, normalizePropertyInput, type NormalizedProperty } from './property-profile.ts';
+import {
+  effectivePropertyPrecision,
+  hasPropertyInput,
+  normalizePropertyInput,
+  usableCoordinates,
+  type NormalizedProperty,
+} from './property-profile.ts';
 import { defaultActiveBranch } from './branches.ts';
 import { resolveServiceBranchStrict } from '../branches/registry.ts';
 import { buildLeadNotification } from '../forms/lead-notification.ts';
@@ -799,11 +805,14 @@ export async function updateProperty(
     normalized.state !== property.state ||
     normalized.postalCode !== property.postal_code;
   if (input.latitude === undefined && input.longitude === undefined && !addressChanged) {
-    normalized.latitude = property.latitude;
-    normalized.longitude = property.longitude;
-    normalized.precision = ['exact', 'street', 'approximate', 'zip'].includes(property.precision)
-      ? (property.precision as 'exact' | 'street' | 'approximate' | 'zip')
-      : 'exact';
+    const preserved = usableCoordinates(property.latitude, property.longitude);
+    normalized.latitude = preserved?.latitude ?? null;
+    normalized.longitude = preserved?.longitude ?? null;
+    normalized.precision = effectivePropertyPrecision(
+      property.precision,
+      preserved !== null,
+      normalized.postalCode,
+    );
   }
   const status =
     input.status === 'archived' ? 'archived' : input.status === 'active' ? 'active' : property.status;

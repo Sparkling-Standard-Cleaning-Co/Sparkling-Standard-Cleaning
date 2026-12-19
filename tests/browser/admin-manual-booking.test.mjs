@@ -476,3 +476,73 @@ test('the completed-service mode records a custom $275 historical job and create
     await context.close();
   }
 });
+
+test('recurring admin distinguishes deferred horizon dates from owner-review failures', async () => {
+  const { context, page } = await openAdmin();
+  try {
+    await page.route('**/api/admin/operations*', async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: true,
+            recurringEnabled: true,
+            recurring: [
+              {
+                id: 'rec_deferred',
+                first_name: 'Deferred',
+                last_name: 'Customer',
+                line1: '500 Synthetic Street',
+                city: 'Pensacola',
+                frequency: 'biweekly',
+                window: 'morning',
+                start_time: '08:30',
+                duration_minutes: 270,
+                ongoing_price_cents: 12000,
+                start_date: '2026-12-23',
+                next_visit_date: '2026-12-23',
+                next_deferred_date: '2027-02-17',
+                sync_status: 'deferred',
+                sync_error: '',
+                status: 'active',
+              },
+              {
+                id: 'rec_review',
+                first_name: 'Review',
+                last_name: 'Customer',
+                line1: '600 Synthetic Street',
+                city: 'Pensacola',
+                frequency: 'biweekly',
+                window: 'morning',
+                start_time: '08:30',
+                duration_minutes: 240,
+                ongoing_price_cents: 12000,
+                start_date: '2026-12-18',
+                next_visit_date: null,
+                sync_status: 'sync_failed',
+                sync_error: '2026-12-18:past_start_unscheduled',
+                status: 'active',
+              },
+            ],
+            workerRuns: [],
+          }),
+        });
+      } else {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
+      }
+    });
+    await page.getByRole('button', { name: 'Recurring Plans' }).click();
+    await page.waitForSelector('[data-admin-recurring] .admin-plan-card');
+    const notice = (await page.textContent('[data-admin-recurring-notice]')) ?? '';
+    assert.match(notice, /1 active plan\(s\) need synchronization/i);
+    const text = (await page.textContent('[data-admin-recurring]')) ?? '';
+    assert.match(text, /Awaiting scheduling window/);
+    assert.match(text, /Deferred outside window/);
+    assert.match(text, /Needs attention/);
+    assert.match(text, /owner review required/i);
+    assert.match(text, /Start .*Dec 18, 2026/i);
+  } finally {
+    await context.close();
+  }
+});

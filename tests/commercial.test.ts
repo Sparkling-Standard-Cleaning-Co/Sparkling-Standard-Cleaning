@@ -384,7 +384,8 @@ test('month-end billing anchors and advances without skipping a period', async (
 test('a commercial contract can preview and generate a recurring service schedule', async () => {
   const database = db();
   database.raw.prepare("UPDATE properties SET latitude = 30.4, longitude = -87.2 WHERE id = 'prop_a'").run();
-  const { contractId } = await acceptedContract(database, '2026-12-01');
+  const futureStart = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+  const { contractId } = await acceptedContract(database, futureStart);
   const availability = (async (_env: unknown, input: { date: string; startTime?: string; durationMinutes: number }) => {
     const start = zonedTimeToUtc(input.date, '08:00', 'America/Chicago').toISOString();
     return {
@@ -412,7 +413,7 @@ test('a commercial contract can preview and generate a recurring service schedul
     contractId,
     propertyId: 'prop_a',
     frequency: 'monthly',
-    startDate: '2026-12-01',
+    startDate: futureStart,
     window: 'morning',
     startTime: '08:00',
     durationMinutes: 120,

@@ -1,5 +1,6 @@
 import { bookingConfig } from '../../config/booking.ts';
 import { availabilityForDate, type BookingEnv } from '../booking/service.ts';
+import { schedulingWindowBounds, type SchedulingWindowBounds } from '../booking/availability.ts';
 import {
   createCalendarEvent,
   deleteCalendarEvent,
@@ -11,6 +12,10 @@ import {
 } from '../booking/google-calendar.ts';
 import { addDays, zonedTimeToUtc } from '../booking/time.ts';
 import { resolveAddress } from '../location/server-geocode.ts';
+import {
+  effectivePropertyPrecision,
+  usableCoordinates,
+} from './property-profile.ts';
 import type { AdminActor } from './operations.ts';
 import { AdminAuthError, audit } from './operations.ts';
 import type { D1Database } from './d1.ts';
@@ -78,11 +83,270 @@ function timeZoneForPlan(plan: { branch_id?: string | null }): string {
   return plan.branch_id === 'branch_tampa' ? 'America/New_York' : bookingConfig.timeZone;
 }
 
-function todayForTimeZone(timeZone: string): string {
+function todayForTimeZone(timeZone: string, now = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric', month: '2-digit', day: '2-digit',
-  }).format(new Date());
+  }).format(now);
+}
+
+export interface RecurringOccurrenceWindow {
+  today: string;
+  bounds: SchedulingWindowBounds;
+  candidates: string[];
+  eligibleDates: string[];
+  deferredDates: string[];
+}
+
+/**
+ * The single occurrence-window predicate used by recurring generation and
+ * commercial scheduling. Date labels are filtered through the same exact
+ * timestamp bounds as public availability, so the far edge of the rolling
+ * horizon is deferred rather than reported as a capacity conflict.
+ */
+export function recurringOccurrenceWindow(
+  schedule: Pick<EffectiveRecurringSchedule, 'startDate' | 'frequency' | 'startTime'>,
+  timeZone: string,
+  now = new Date(),
+): RecurringOccurrenceWindow {
+  const bounds = schedulingWindowBounds(
+    now,
+    bookingConfig.maxAdvanceDays,
+    bookingConfig.minimumNoticeHours,
+  );
+  const today = todayForTimeZone(timeZone, now);
+  const horizonEnd = addDays(today, bookingConfig.maxAdvanceDays + 1);
+  const candidates = occurrenceDatesWithin(
+    schedule.startDate,
+    schedule.frequency,
+    today,
+    horizonEnd,
+  );
+  if (candidates.length === 0 && schedule.startDate > horizonEnd) {
+    candidates.push(schedule.startDate);
+  }
+  const eligibleDates: string[] = [];
+  const deferredDates: string[] = [];
+  for (const date of candidates) {
+    const start = zonedTimeToUtc(date, schedule.startTime, timeZone);
+    if (start.getTime() > bounds.latest.getTime()) deferredDates.push(date);
+    else eligibleDates.push(date);
+  }
+  return { today, bounds, candidates, eligibleDates, deferredDates };
+}
+
+export type RecurringDestinationFailureReason =
+  | 'property_location_missing'
+  | 'property_coordinates_invalid'
+  | 'property_address_incomplete'
+  | 'geocoder_unavailable'
+  | 'geocoder_invalid_response'
+  | 'property_address_changed';
+
+export type RecurringDestinationResult =
+  | { ok: true; destination: { lat: number; lng: number }; source: 'stored' | 'geocoded' }
+  | { ok: false; reason: RecurringDestinationFailureReason };
+
+export interface RecurringLocationProperty {
+  id: string;
+  line1: string;
+  city: string | null;
+  state: string | null;
+  postal_code: string | null;
+  latitude: number | null;
+  longitude: number | null;
+}
+
+function textValue(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * Reuses valid stored coordinates, geocodes only when they are absent, and
+ * persists a successful lookup on the property so later worker runs do not
+ * consume repeated provider requests. Precision labels never substitute for
+ * actual coordinates.
+ */
+export async function resolveRecurringDestination(
+  env: RecurringEnv | BookingEnv,
+  db: D1Database,
+  property: RecurringLocationProperty,
+  geocode: typeof resolveAddress = resolveAddress,
+): Promise<RecurringDestinationResult> {
+  const hasLatitude =
+    property.latitude !== null &&
+    property.latitude !== undefined &&
+    String(property.latitude).trim() !== '';
+  const hasLongitude =
+    property.longitude !== null &&
+    property.longitude !== undefined &&
+    String(property.longitude).trim() !== '';
+  if (hasLatitude || hasLongitude) {
+    const stored =
+      hasLatitude && hasLongitude
+        ? usableCoordinates(property.latitude, property.longitude)
+        : null;
+    if (!stored) return { ok: false, reason: 'property_coordinates_invalid' };
+    return {
+      ok: true,
+      destination: { lat: stored.latitude, lng: stored.longitude },
+      source: 'stored',
+    };
+  }
+  const line1 = textValue(property.line1);
+  const city = textValue(property.city);
+  const state = textValue(property.state);
+  const postal = textValue(property.postal_code);
+  if (!line1 || !state || (!city && !postal)) {
+    return { ok: false, reason: 'property_address_incomplete' };
+  }
+  const address = [line1, city, state, postal].filter(Boolean).join(', ');
+  let resolved: Awaited<ReturnType<typeof resolveAddress>>;
+  try {
+    resolved = await geocode(env as never, address);
+  } catch {
+    return { ok: false, reason: 'geocoder_unavailable' };
+  }
+  if (!resolved) return { ok: false, reason: 'property_location_missing' };
+  const valid = usableCoordinates(
+    (resolved as { lat?: unknown }).lat,
+    (resolved as { lng?: unknown }).lng,
+  );
+  if (!valid) return { ok: false, reason: 'geocoder_invalid_response' };
+  const precision = effectivePropertyPrecision(
+    (resolved as { precise?: boolean }).precise === false ? 'street' : 'exact',
+    true,
+    postal,
+  );
+  try {
+    await db
+      .prepare(
+        `UPDATE properties
+         SET latitude = ?, longitude = ?, precision = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        valid.latitude,
+        valid.longitude,
+        precision,
+        new Date().toISOString(),
+        property.id,
+      )
+      .run();
+  } catch {
+    // Scheduling can continue with the resolved coordinates; the next run may retry persistence.
+  }
+  const current = await db
+    .prepare(
+      'SELECT line1, city, state, postal_code, latitude, longitude FROM properties WHERE id = ? LIMIT 1',
+    )
+    .bind(property.id)
+    .first<{
+      line1: string | null;
+      city: string | null;
+      state: string | null;
+      postal_code: string | null;
+      latitude: number | null;
+      longitude: number | null;
+    }>()
+    .catch(() => null);
+  if (current) {
+    const sameAddress =
+      textValue(current.line1) === line1 &&
+      textValue(current.city) === city &&
+      textValue(current.state).toUpperCase() === state.toUpperCase() &&
+      textValue(current.postal_code) === postal;
+    if (!sameAddress) return { ok: false, reason: 'property_address_changed' };
+    const persisted = usableCoordinates(current.latitude, current.longitude);
+    if (persisted) {
+      return {
+        ok: true,
+        destination: { lat: persisted.latitude, lng: persisted.longitude },
+        source: 'geocoded',
+      };
+    }
+  }
+  return {
+    ok: true,
+    destination: { lat: valid.latitude, lng: valid.longitude },
+    source: 'geocoded',
+  };
+}
+
+function localPlanProperty(plan: PlanRow): RecurringLocationProperty {
+  return {
+    id: plan.property_id,
+    line1: plan.line1,
+    city: plan.city,
+    state: plan.state,
+    postal_code: plan.postal_code,
+    latitude: plan.latitude,
+    longitude: plan.longitude,
+  };
+}
+
+async function pastStartUnscheduled(
+  db: D1Database,
+  planId: string,
+  schedule: EffectiveRecurringSchedule,
+  timeZone: string,
+  now: Date,
+  today: string,
+): Promise<boolean> {
+  const anchorStart = zonedTimeToUtc(schedule.startDate, schedule.startTime, timeZone);
+  const anchorIsPast =
+    schedule.startDate < today || anchorStart.getTime() < now.getTime();
+  if (!anchorIsPast) return false;
+  const existing = await db
+    .prepare(
+      'SELECT id FROM recurring_occurrences WHERE plan_id = ? AND occurrence_date = ? LIMIT 1',
+    )
+    .bind(planId, schedule.startDate)
+    .first<{ id: string }>();
+  return !existing?.id;
+}
+
+async function nextScheduledVisitDate(
+  db: D1Database,
+  planId: string,
+  today: string,
+): Promise<string | null> {
+  const row = await db
+    .prepare(
+      `SELECT occurrence_date FROM recurring_occurrences
+       WHERE plan_id = ? AND status = 'scheduled' AND occurrence_date >= ?
+       ORDER BY occurrence_date ASC LIMIT 1`,
+    )
+    .bind(planId, today)
+    .first<{ occurrence_date: string }>();
+  return row?.occurrence_date ?? null;
+}
+
+async function scheduledOccurrenceCount(
+  db: D1Database,
+  planId: string,
+  today: string,
+): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM recurring_occurrences
+       WHERE plan_id = ? AND status = 'scheduled' AND occurrence_date >= ?`,
+    )
+    .bind(planId, today)
+    .first<{ n: number }>();
+  return Number(row?.n ?? 0);
+}
+
+export function availabilityConflictReason(
+  result: Awaited<ReturnType<typeof availabilityForDate>>,
+  start: Date,
+  bounds: SchedulingWindowBounds,
+): string {
+  const availability = result.ok ? result.availability : null;
+  if (availability?.reason) return availability.reason;
+  if (start.getTime() > bounds.latest.getTime()) return 'beyond_window';
+  if (start.getTime() < bounds.earliest.getTime()) return 'past_cutoff';
+  return 'slot_unavailable';
 }
 
 function appointmentNotes(plan: Pick<PlanRow, 'scope_notes' | 'access_instructions' | 'required_qualifications'>): string {
@@ -158,25 +422,11 @@ async function loadPlan(db: D1Database, actor: AdminActor, planId: string): Prom
 
 async function recurringDestination(
   env: RecurringEnv,
+  db: D1Database,
   plan: PlanRow,
   geocode: typeof resolveAddress,
-): Promise<{ lat: number; lng: number } | null> {
-  const lat = plan.latitude === null || plan.latitude === undefined ? Number.NaN : Number(plan.latitude);
-  const lng = plan.longitude === null || plan.longitude === undefined ? Number.NaN : Number(plan.longitude);
-  if (
-    Number.isFinite(lat) &&
-    Number.isFinite(lng) &&
-    Math.abs(lat) > 0.01 &&
-    Math.abs(lng) > 0.01
-  ) {
-    return { lat, lng };
-  }
-  const address = [plan.line1, plan.city, plan.state, plan.postal_code]
-    .filter((part) => typeof part === 'string' && part.trim().length > 1)
-    .join(', ');
-  if (address.length < 5) return null;
-  const resolved = await geocode(env, address).catch(() => null);
-  return resolved ? { lat: resolved.lat, lng: resolved.lng } : null;
+): Promise<RecurringDestinationResult> {
+  return resolveRecurringDestination(env, db, localPlanProperty(plan), geocode);
 }
 
 async function cancelFutureOccurrences(
@@ -218,6 +468,7 @@ export interface RecurringSyncResult {
     | 'partially_scheduled'
     | 'conflict'
     | 'sync_failed'
+    | 'deferred'
     | 'paused'
     | 'cancelled'
     | 'completed';
@@ -225,6 +476,7 @@ export interface RecurringSyncResult {
   updated: number;
   skipped: number;
   conflicts: Array<{ date: string; reason: string }>;
+  deferred: string[];
   errors: string[];
 }
 
@@ -252,6 +504,7 @@ export interface PreparedRecurringSchedule {
   ok: boolean;
   conflicts: Array<{ date: string; reason: string }>;
   dates: Array<{ date: string; start: string; end: string; resourceIds: string[] }>;
+  deferredDates: string[];
   schedule?: EffectiveRecurringSchedule;
 }
 
@@ -314,44 +567,62 @@ export async function prepareRecurringScheduleChange(
   const plan = await loadPlan(db, actor, planId);
   const schedule = effectiveRecurringSchedule(plan, proposed);
   const planTimeZone = timeZoneForPlan(plan);
-  const today = todayForTimeZone(planTimeZone);
-  const horizon = addDays(today, bookingConfig.maxAdvanceDays);
-  const dates = occurrenceDatesWithin(schedule.startDate, schedule.frequency, today, horizon);
+  const now = new Date();
+  const window = recurringOccurrenceWindow(schedule, planTimeZone, now);
   const conflicts: PreparedRecurringSchedule['conflicts'] = [];
   const prepared: PreparedRecurringSchedule['dates'] = [];
-  const destination = await recurringDestination(env, plan, deps.geocode ?? resolveAddress);
-  if (!destination) {
-    return { ok: false, conflicts: [{ date: schedule.startDate, reason: 'property_location_missing' }], dates: [], schedule };
+  const scheduleAnchorStart = zonedTimeToUtc(schedule.startDate, schedule.startTime, planTimeZone);
+  if (
+    (schedule.startDate < window.today || scheduleAnchorStart.getTime() < now.getTime()) &&
+    (await pastStartUnscheduled(db, planId, schedule, planTimeZone, now, window.today))
+  ) {
+    conflicts.push({ date: schedule.startDate, reason: 'past_start_unscheduled' });
   }
-  const availability = deps.availability ?? availabilityForDate;
-  const excludeEventIds = await occurrenceEventIds(db, planId);
-  for (const date of dates) {
-    const duration = date === schedule.startDate ? schedule.firstDurationMinutes : schedule.durationMinutes;
-    const start = zonedTimeToUtc(date, schedule.startTime, planTimeZone);
-    const result = await availability(env, {
-      date,
-      durationMinutes: duration,
-      destination,
-      crewSize: schedule.crewSize,
-      planningCapacity: planningCapacityForPlan(plan),
-      ...(plan.branch_id ? { branchId: plan.branch_id as 'branch_pensacola' | 'branch_tampa' } : {}),
-      excludeEventIds,
-    });
-    if (!result.ok) {
-      conflicts.push({ date, reason: result.reason });
-      continue;
+  if (window.eligibleDates.length > 0) {
+    const destination = await recurringDestination(env, db, plan, deps.geocode ?? resolveAddress);
+    if (!destination.ok) {
+      conflicts.push({ date: schedule.startDate, reason: destination.reason });
+    } else {
+      const availability = deps.availability ?? availabilityForDate;
+      const excludeEventIds = await occurrenceEventIds(db, planId);
+      for (const date of window.eligibleDates) {
+        const duration = date === schedule.startDate ? schedule.firstDurationMinutes : schedule.durationMinutes;
+        const start = zonedTimeToUtc(date, schedule.startTime, planTimeZone);
+        if (start.getTime() < now.getTime()) {
+          conflicts.push({ date, reason: 'past_cutoff' });
+          continue;
+        }
+        const result = await availability(env, {
+          date,
+          durationMinutes: duration,
+          destination: destination.destination,
+          crewSize: schedule.crewSize,
+          planningCapacity: planningCapacityForPlan(plan),
+          ...(plan.branch_id ? { branchId: plan.branch_id as 'branch_pensacola' | 'branch_tampa' } : {}),
+          excludeEventIds,
+          now,
+        });
+        if (!result.ok) {
+          conflicts.push({ date, reason: result.reason });
+          continue;
+        }
+        const exact = result.availability.slots.find((slot) => slot.start === start.toISOString());
+        if (!exact) {
+          conflicts.push({
+            date,
+            reason: availabilityConflictReason(result, start, window.bounds),
+          });
+          continue;
+        }
+        prepared.push({ date, start: exact.start, end: exact.end, resourceIds: exact.resourceIds });
+      }
     }
-    const exact = result.availability.slots.find((slot) => slot.start === start.toISOString());
-    if (!exact) {
-      conflicts.push({ date, reason: 'slot_unavailable' });
-      continue;
-    }
-    prepared.push({ date, start: exact.start, end: exact.end, resourceIds: exact.resourceIds });
   }
   return {
-    ok: conflicts.length === 0 && prepared.length === dates.length,
+    ok: conflicts.length === 0 && prepared.length === window.eligibleDates.length,
     conflicts,
     dates: prepared,
+    deferredDates: window.deferredDates,
     schedule,
   };
 }
@@ -485,6 +756,7 @@ export async function syncRecurringPlan(
     cancelSuperseded?: boolean;
     schedule?: ProposedRecurringSchedule;
     deps?: Partial<RecurringDependencies>;
+    now?: Date;
   } = {},
 ): Promise<RecurringSyncResult> {
   const deps: RecurringDependencies = {
@@ -500,6 +772,7 @@ export async function syncRecurringPlan(
   };
   const plan = await loadPlan(db, actor, planId);
   const planTimeZone = timeZoneForPlan(plan);
+  const now = options.now ?? new Date();
   const result: RecurringSyncResult = {
     ok: false,
     status: 'sync_failed',
@@ -507,8 +780,10 @@ export async function syncRecurringPlan(
     updated: 0,
     skipped: 0,
     conflicts: [],
+    deferred: [],
     errors: [],
   };
+  try {
   if (options.replaceFuture) {
     result.errors.push(
       ...(await cancelFutureOccurrences(env, db, planId, deps.deleteEvent, options.cancelReason ?? '')),
@@ -528,25 +803,60 @@ export async function syncRecurringPlan(
   }
 
   const schedule = effectiveRecurringSchedule(plan, options.schedule);
-  const destination = await recurringDestination(env, plan, deps.geocode);
-  if (!destination) {
-    throw new AdminAuthError(400, 'recurring_property_location_missing');
+  const window = recurringOccurrenceWindow(schedule, planTimeZone, now);
+  const today = window.today;
+  result.deferred = window.deferredDates;
+
+  const anchorIsPast =
+    schedule.startDate < today ||
+    zonedTimeToUtc(schedule.startDate, schedule.startTime, planTimeZone).getTime() < now.getTime();
+  if (
+    anchorIsPast &&
+    (await pastStartUnscheduled(db, planId, schedule, planTimeZone, now, today))
+  ) {
+    result.conflicts.push({ date: schedule.startDate, reason: 'past_start_unscheduled' });
   }
-  const today = todayForTimeZone(planTimeZone);
-  const horizon = addDays(today, bookingConfig.maxAdvanceDays);
+
+  // A missed anchor date must be reviewed by the owner; never silently move
+  // the recurrence sequence to the next available date.
+  let eligibleDates = [...window.eligibleDates];
+  if (result.conflicts.some((conflict) => conflict.reason === 'past_start_unscheduled')) {
+    eligibleDates = [];
+    if (!usableCoordinates(plan.latitude, plan.longitude)) {
+      const hasAnyStoredCoordinate =
+        (plan.latitude !== null && plan.latitude !== undefined && String(plan.latitude).trim() !== '') ||
+        (plan.longitude !== null && plan.longitude !== undefined && String(plan.longitude).trim() !== '');
+      result.errors.push(
+        hasAnyStoredCoordinate ? 'property_coordinates_invalid' : 'property_coordinates_missing',
+      );
+    }
+  }
+
+  let destination: { lat: number; lng: number } | null = null;
   const location = [plan.line1, plan.city, plan.state, plan.postal_code].filter(Boolean).join(', ');
-  const desiredDates = occurrenceDatesWithin(schedule.startDate, schedule.frequency, today, horizon);
-  const desiredSet = new Set(desiredDates);
+  if (eligibleDates.length > 0) {
+    const resolved = await recurringDestination(env, db, plan, deps.geocode);
+    if (!resolved.ok) {
+      result.errors.push(resolved.reason);
+    } else {
+      destination = resolved.destination;
+    }
+  }
+  const desiredSet = new Set(window.candidates);
   const ownEventIds = await occurrenceEventIds(db, planId);
 
-  for (const date of desiredDates) {
+  for (const date of eligibleDates) {
+    if (!destination) continue;
     const duration = date === schedule.startDate ? schedule.firstDurationMinutes : schedule.durationMinutes;
     const start = zonedTimeToUtc(date, schedule.startTime, planTimeZone);
     const occurrenceReference = reference(planId, date);
+    const expectedEnd = new Date(start.getTime() + duration * 60_000).toISOString();
     const existing = await db
       .prepare(
         `SELECT ro.id, ro.status, ro.appointment_id, ro.calendar_event_id,
-                a.status AS appointment_status
+                a.status AS appointment_status, a.start_at AS appointment_start_at,
+                a.end_at AS appointment_end_at, a.duration_minutes AS appointment_duration_minutes,
+                a.crew_size AS appointment_crew_size, a.staffing_pending AS appointment_staffing_pending
          FROM recurring_occurrences ro
          LEFT JOIN appointments a ON a.id = ro.appointment_id
          WHERE ro.plan_id = ? AND ro.occurrence_date = ? LIMIT 1`,
@@ -558,6 +868,11 @@ export async function syncRecurringPlan(
         appointment_id: string | null;
         calendar_event_id: string | null;
         appointment_status: string | null;
+        appointment_start_at: string | null;
+        appointment_end_at: string | null;
+        appointment_duration_minutes: number | null;
+        appointment_crew_size: number | null;
+        appointment_staffing_pending: number | null;
       }>();
 
     // A cancelled/completed occurrence or appointment is an owner decision,
@@ -572,6 +887,31 @@ export async function syncRecurringPlan(
       continue;
     }
 
+    // Existing confirmed occurrences that already match the requested plan
+    // need no capacity allocation, geocoding or calendar call. This preserves
+    // established customer appointments and does not treat routine same-day
+    // notice limits as a false failure.
+    if (
+      existing &&
+      existing.status === 'scheduled' &&
+      Boolean(existing.calendar_event_id) &&
+      existing.appointment_status !== null &&
+      ['confirmed', 'in_progress'].includes(existing.appointment_status) &&
+      existing.appointment_start_at === start.toISOString() &&
+      existing.appointment_end_at === expectedEnd &&
+      Number(existing.appointment_duration_minutes) === duration &&
+      Number(existing.appointment_crew_size) === schedule.crewSize &&
+      Number(existing.appointment_staffing_pending ?? 0) === 0
+    ) {
+      result.skipped += 1;
+      continue;
+    }
+
+    if (start.getTime() < now.getTime()) {
+      result.conflicts.push({ date, reason: 'past_cutoff' });
+      continue;
+    }
+
     const availability = await deps.availability(env, {
       date,
       durationMinutes: duration,
@@ -580,6 +920,7 @@ export async function syncRecurringPlan(
       planningCapacity: planningCapacityForPlan(plan),
       ...(plan.branch_id ? { branchId: plan.branch_id as 'branch_pensacola' | 'branch_tampa' } : {}),
       excludeEventIds: ownEventIds,
+      now,
     });
     if (!availability.ok) {
       result.conflicts.push({ date, reason: availability.reason });
@@ -587,7 +928,10 @@ export async function syncRecurringPlan(
     }
     const exact = availability.availability.slots.find((slot) => slot.start === start.toISOString());
     if (!exact) {
-      result.conflicts.push({ date, reason: 'slot_unavailable' });
+      result.conflicts.push({
+        date,
+        reason: availabilityConflictReason(availability, start, window.bounds),
+      });
       continue;
     }
     const resourceIds = exact.resourceIds;
@@ -802,19 +1146,25 @@ export async function syncRecurringPlan(
     .filter((entry) => entry.length > 0)
     .join('; ')
     .slice(0, 1000);
+  const nextVisitDate = await nextScheduledVisitDate(db, planId, today);
+  const scheduledCount = await scheduledOccurrenceCount(db, planId, today);
+  const finalStatus: RecurringSyncResult['status'] =
+    result.errors.length > 0
+      ? 'sync_failed'
+      : result.conflicts.length > 0
+        ? result.created + result.updated > 0
+          ? 'partially_scheduled'
+          : 'conflict'
+        : scheduledCount === 0 && result.deferred.length > 0
+          ? 'deferred'
+          : 'fully_scheduled';
   await db
     .prepare(
       'UPDATE recurring_plans SET next_visit_date = ?, sync_status = ?, sync_error = ?, updated_at = ? WHERE id = ?',
     )
     .bind(
-      desiredDates[0] ?? null,
-      result.errors.length > 0
-        ? 'sync_failed'
-        : result.conflicts.length > 0
-          ? result.created + result.updated > 0
-            ? 'partially_scheduled'
-            : 'conflict'
-          : 'fully_scheduled',
+      nextVisitDate,
+      finalStatus,
       syncDetail,
       new Date().toISOString(),
       planId,
@@ -825,18 +1175,46 @@ export async function syncRecurringPlan(
     action: 'recurring.occurrences_synced',
     entityType: 'recurring_plan',
     entityId: planId,
-    detail: `created=${result.created} updated=${result.updated} skipped=${result.skipped} conflicts=${result.conflicts.length} errors=${result.errors.length}`,
+    detail: `created=${result.created} updated=${result.updated} skipped=${result.skipped} conflicts=${result.conflicts.length} deferred=${result.deferred.length} errors=${result.errors.length}`,
   });
   result.ok = result.errors.length === 0 && result.conflicts.length === 0;
-  result.status =
-    result.errors.length > 0
-      ? 'sync_failed'
-      : result.conflicts.length > 0
-        ? result.created + result.updated > 0
-          ? 'partially_scheduled'
-          : 'conflict'
-        : 'fully_scheduled';
+  result.status = finalStatus;
   return result;
+  } catch (error) {
+    const code = error instanceof AdminAuthError ? error.code : '';
+    const reason =
+      code === 'recurring_property_location_missing'
+        ? 'property_location_missing'
+        : code === 'recurring_property_coordinates_missing'
+          ? 'property_coordinates_invalid'
+          : 'sync_failed';
+    result.errors.push(reason);
+    result.ok = false;
+    result.status = 'sync_failed';
+    const todayForFailure = todayForTimeZone(planTimeZone, now);
+    const failureDetail = [...result.errors, ...result.conflicts.map((conflict) => `${conflict.date}:${conflict.reason}`)]
+      .filter(Boolean)
+      .join('; ')
+      .slice(0, 1000);
+    try {
+      const nextVisit = await nextScheduledVisitDate(db, planId, todayForFailure);
+      await db
+        .prepare(
+          'UPDATE recurring_plans SET next_visit_date = ?, sync_status = ?, sync_error = ?, updated_at = ? WHERE id = ?',
+        )
+        .bind(
+          nextVisit,
+          'sync_failed',
+          failureDetail,
+          new Date().toISOString(),
+          planId,
+        )
+        .run();
+    } catch {
+      result.errors.push('plan_failure_persistence_failed');
+    }
+    return result;
+  }
 }
 
 async function recordOccurrenceFailure(
@@ -1121,15 +1499,28 @@ export async function updateRecurringOccurrence(
     .bind(planId, date)
     .first<{ id: string }>();
   if (existing) throw new AdminAuthError(409, 'recurring_occurrence_date_conflict');
-  const destination = await recurringDestination(env, plan, deps.geocode);
-  if (!destination) {
-    throw new AdminAuthError(400, 'recurring_property_location_missing');
+  const destinationResult = await recurringDestination(env, db, plan, deps.geocode);
+  if (!destinationResult.ok) {
+    const code =
+      destinationResult.reason === 'property_coordinates_invalid'
+        ? 'recurring_property_coordinates_missing'
+        : destinationResult.reason === 'geocoder_unavailable'
+          ? 'recurring_geocoder_unavailable'
+          : 'recurring_property_location_missing';
+    throw new AdminAuthError(400, code);
   }
+  const destination = destinationResult.destination;
   const duration =
     occurrence.occurrence_date === plan.start_date
       ? Number(plan.first_duration_minutes) || Number(plan.duration_minutes) || 120
       : Number(plan.duration_minutes) || 120;
   const start = zonedTimeToUtc(date, startTime, planTimeZone);
+  const now = new Date();
+  const bounds = schedulingWindowBounds(
+    now,
+    bookingConfig.maxAdvanceDays,
+    bookingConfig.minimumNoticeHours,
+  );
   const assignedResources = occurrence.appointment_id
     ? (
         await db
@@ -1151,10 +1542,13 @@ export async function updateRecurringOccurrence(
     ...(plan.branch_id ? { branchId: plan.branch_id as 'branch_pensacola' | 'branch_tampa' } : {}),
     ...(assignedResources.length > 0 ? { requiredResourceIds: assignedResources } : {}),
     ...(occurrence.calendar_event_id ? { excludeEventIds: [occurrence.calendar_event_id] } : {}),
+    now,
   });
   if (!availability.ok) throw new AdminAuthError(409, availability.reason);
   const exact = availability.availability.slots.find((slot) => slot.start === start.toISOString());
-  if (!exact) throw new AdminAuthError(409, 'slot_unavailable');
+  if (!exact) {
+    throw new AdminAuthError(409, availabilityConflictReason(availability, start, bounds));
+  }
   if (occurrence.calendar_event_id) {
     const updated = await deps.updateEvent(env, occurrence.calendar_event_id, {
       start: exact.start,

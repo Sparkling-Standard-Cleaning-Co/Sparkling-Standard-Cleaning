@@ -71,7 +71,14 @@ function classifyCheckout(row: Record<string, unknown>, now: number): { category
 
 function workerRootCause(detail: string): string {
   if (/auth_failed|authentication/i.test(detail)) return 'Google Calendar authentication failed. The calendar connection must be reauthorized before sync can succeed.';
+  if (/property_location_missing|property_coordinates_missing|property_coordinates_invalid|property_address_incomplete|geocoder_|property_address_changed/i.test(detail)) {
+    return 'An active recurring plan property has missing, invalid or unresolved map coordinates. Correct the property location, then retry sync.';
+  }
+  if (/past_start_unscheduled/i.test(detail)) {
+    return 'An active recurring plan has a past intended start date with no occurrence. The owner must review the start date before future visits are generated.';
+  }
   if (/calendar_unavailable/i.test(detail)) return 'Google Calendar was temporarily unavailable. The plan was preserved and the occurrence remains pending sync.';
+  if (/fully_booked|insufficient_resources|crew_unavailable/i.test(detail)) return 'A genuine capacity or qualified-crew conflict prevented one or more occurrences from being scheduled.';
   if (/slot_unavailable/i.test(detail)) return 'No available start time could fit the requested duration on that date. This is a scheduling conflict, not a data-loss failure.';
   if (/sync_failed/i.test(detail)) return 'The recurring sync failed before all occurrences could be written. The plan and existing appointments were preserved.';
   return 'The worker recorded a failed run. Review the run detail for the exact plan, date and reason.';
@@ -418,54 +425,88 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     });
     const workerRootCauses = new Map<string, number>();
     let workerLatestDetail = '';
-    const failedPlanIds = new Set<string>();
     for (const row of workerRows.results ?? []) {
       const detail = String(row.detail_json ?? '');
       if (!workerLatestDetail) workerLatestDetail = detail;
       const cause = workerRootCause(detail);
       workerRootCauses.set(cause, (workerRootCauses.get(cause) ?? 0) + 1);
-      try {
-        const entries = JSON.parse(detail) as Array<Record<string, unknown>>;
-        for (const entry of entries) {
-          const planId = String(entry.planId ?? '').trim();
-          if (planId) failedPlanIds.add(planId);
-        }
-      } catch {
-        // A malformed historical detail must not hide a current plan issue.
-      }
     }
-    const unresolvedWorkerPlans: Array<{ id: string; branch_id: string | null; sync_status: string; sync_error: string }> = [];
-    if (failedPlanIds.size > 0) {
-      const placeholders = [...failedPlanIds].map(() => '?').join(',');
-      const planRows = await db
-        .prepare(
-          `SELECT id, branch_id, status, sync_status, sync_error FROM recurring_plans
-           WHERE id IN (${placeholders})`,
-        )
-        .bind(...failedPlanIds)
-        .all<{ id: string; branch_id: string | null; status: string; sync_status: string; sync_error: string }>();
-      for (const plan of planRows.results ?? []) {
-        if (plan.status !== 'active') continue;
-        if (actor.branchId && plan.branch_id !== actor.branchId) continue;
-        if (!plan.sync_status || ['fully_scheduled', 'synced'].includes(plan.sync_status)) continue;
-        unresolvedWorkerPlans.push(plan);
-      }
-    }
+    const unresolvedPlanRows = await db
+      .prepare(
+        `SELECT id, branch_id, status, sync_status, sync_error, updated_at
+         FROM recurring_plans
+         WHERE status = 'active'
+           AND COALESCE(NULLIF(sync_status, ''), 'pending') NOT IN ('fully_scheduled', 'synced', 'deferred')
+         ORDER BY updated_at DESC LIMIT 100`,
+      )
+      .all<{
+        id: string;
+        branch_id: string | null;
+        status: string;
+        sync_status: string;
+        sync_error: string;
+        updated_at: string | null;
+      }>();
+    const unresolvedWorkerPlans = (unresolvedPlanRows.results ?? []).filter(
+      (plan) => !actor.branchId || plan.branch_id === actor.branchId,
+    );
     failedWorkerRuns = unresolvedWorkerPlans.length;
-    const recurringRootCause = [...workerRootCauses.entries()]
-      .map(([cause, amount]) => `${amount} run(s): ${cause}`)
-      .join(' ') || 'No failed recurring worker runs are recorded.';
-    const workerFirst = (workerRows.results ?? []).at(-1)?.started_at ?? null;
-    const workerLast = (workerRows.results ?? [])[0]?.started_at ?? null;
+    const currentPlanCauses = [
+      ...new Set(
+        unresolvedWorkerPlans
+          .map((plan) => String(plan.sync_error ?? '').trim())
+          .filter(Boolean)
+          .map((detail) => workerRootCause(detail)),
+      ),
+    ];
+    const recurringRootCause = currentPlanCauses.length
+      ? `${failedWorkerRuns} active plan(s): ${currentPlanCauses.join('; ')}`
+      : [...workerRootCauses.entries()]
+          .map(([cause, amount]) => `${amount} run(s): ${cause}`)
+          .join(' ') || 'No active recurring synchronization issue is recorded.';
+    const unresolvedUpdatedTimes = unresolvedWorkerPlans
+      .map((plan) => String(plan.updated_at ?? '').trim())
+      .filter(Boolean)
+      .sort();
+    const workerFirst =
+      unresolvedUpdatedTimes[0] ??
+      (workerRows.results ?? []).at(-1)?.started_at ??
+      null;
+    const workerLast =
+      unresolvedUpdatedTimes.at(-1) ??
+      (workerRows.results ?? [])[0]?.started_at ??
+      null;
     const workerRecords = unresolvedWorkerPlans.slice(0, 6).map((plan) => ({
       label: `Recurring plan ${plan.id.slice(0, 12)}…`,
-      detail: `${plan.sync_status}${plan.sync_error ? ` · ${plan.sync_error.slice(0, 160)}` : ''}`,
+      detail: `${plan.sync_status}${plan.sync_error ? ` — ${plan.sync_error.slice(0, 160)}` : ''}`,
     }));
     const workerBranch =
       unresolvedWorkerPlans.length > 0 &&
       new Set(unresolvedWorkerPlans.map((plan) => plan.branch_id)).size === 1
         ? unresolvedWorkerPlans[0]?.branch_id ?? undefined
         : undefined;
+    const heartbeatScope = scope(actor, 'branch_id');
+    const [workerPlanCountRow, latestWorkerRun] = await Promise.all([
+      db
+        .prepare(
+          `SELECT COUNT(*) AS n FROM recurring_plans
+           WHERE status = 'active' AND window IS NOT NULL AND start_time IS NOT NULL
+             AND duration_minutes IS NOT NULL${heartbeatScope.where}`,
+        )
+        .bind(...heartbeatScope.bind)
+        .first<{ n: number }>(),
+      db
+        .prepare(
+          'SELECT status, started_at FROM recurring_worker_runs ORDER BY started_at DESC LIMIT 1',
+        )
+        .first<{ status: string; started_at: string }>(),
+    ]);
+    const scannableActivePlans = Number(workerPlanCountRow?.n ?? 0);
+    const latestWorkerStarted = Date.parse(String(latestWorkerRun?.started_at ?? ''));
+    const workerHeartbeatStale =
+      scannableActivePlans > 0 &&
+      (!Number.isFinite(latestWorkerStarted) ||
+        Date.parse(now) - latestWorkerStarted > 36 * 60 * 60 * 1000);
 
     const alerts: AlertRecord[] = [];
     const addAlert = (input: Omit<AlertRecord, 'status'>): void => {
@@ -599,10 +640,10 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       title: 'Recurring plans needing synchronization',
       message: `${failedWorkerRuns} active recurring plan(s) still need synchronization.`,
       explanation:
-        'A daily worker run failed, but a later successful retry or a fully scheduled plan is not treated as an active incident. Failed run history remains available in Recurring Plans.',
+        'Only active plans with unresolved current scheduling state are counted. Deferred occurrences outside the rolling booking window are not failures, and historical failed runs clear when the plan is fully scheduled.',
       rootCause: recurringRootCause || workerLatestDetail.slice(0, 400),
       recommendation:
-        'Open Recurring Plans and retry the affected plan. Reauthorize Google Calendar only if the latest retry also reports an authentication failure. Historical failures stay inspectable.',
+        'Open Recurring Plans, review the specific plan failure and its intended start date, correct any property location or schedule issue, then retry. Reauthorize Google Calendar only if the latest retry reports an authentication failure.',
       count: failedWorkerRuns,
       firstSeen: stringOrNull(workerFirst),
       lastSeen: stringOrNull(workerLast),
@@ -611,6 +652,28 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       records: workerRecords,
       canRecheck: true,
     });
+    if (workerHeartbeatStale) {
+      addAlert({
+        key: 'recurring.worker_heartbeat',
+        kind: 'recurring_worker',
+        severity: 'high',
+        title: 'Recurring worker health check missing',
+        message: `No recurring synchronization attempt is recorded in the last 36 hours for ${scannableActivePlans} active plan(s).`,
+        explanation:
+          'A recent scheduled worker attempt is required even when historical appointments still exist. Deferred dates outside the current window do not require a failed run, but the rolling horizon still must be reviewed.',
+        rootCause: latestWorkerRun?.started_at
+          ? `The latest recorded worker run started ${latestWorkerRun.started_at} (${latestWorkerRun.status}).`
+          : 'No recurring worker run is recorded.',
+        recommendation:
+          'Verify the daily recurring Worker trigger and endpoint authorization in Cloudflare, then allow or trigger the normal scheduled run.',
+        count: scannableActivePlans,
+        firstSeen: latestWorkerRun?.started_at ?? null,
+        lastSeen: latestWorkerRun?.started_at ?? null,
+        view: 'recurring',
+        records: [],
+        canRecheck: true,
+      });
+    }
     addAlert({
       key: 'checkout.sessions',
       kind: 'checkout_failure',
