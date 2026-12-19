@@ -15,8 +15,9 @@ import {
   updateCustomerContact,
   updateProperty,
 } from '../../../src/lib/admin/crm.ts';
+import type { StripeBillingEnv } from '../../../src/lib/admin/stripe-billing.ts';
 
-interface Env extends AdminDbEnv {}
+interface Env extends AdminDbEnv, StripeBillingEnv {}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -35,7 +36,15 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     if (id) {
       const detail = await getCustomer(db, actor, id);
       if (!detail) return json({ ok: false, error: 'customer_not_found' }, 404);
-      return json({ ok: true, ...detail });
+      const automaticPayments =
+        detail.automaticPayments && typeof detail.automaticPayments === 'object'
+          ? {
+              ...(detail.automaticPayments as Record<string, unknown>),
+              savedCardsEnabled: context.env.ADMIN_STRIPE_SAVED_CARDS_ENABLED === 'true',
+              offSessionEnabled: context.env.ADMIN_STRIPE_OFF_SESSION_ENABLED === 'true',
+            }
+          : null;
+      return json({ ok: true, ...detail, automaticPayments });
     }
     const input = {
       q: url.searchParams.get('q') ?? '',

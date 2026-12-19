@@ -61,6 +61,10 @@ interface PlanRow extends Record<string, unknown> {
   postal_code: string | null;
   latitude: number | null;
   longitude: number | null;
+  geocode_attempts?: number | null;
+  geocode_last_attempt_at?: string | null;
+  geocode_next_attempt_at?: string | null;
+  geocode_last_error?: string | null;
   first_name: string | null;
   last_name: string | null;
 }
@@ -141,6 +145,7 @@ export type RecurringDestinationFailureReason =
   | 'property_address_incomplete'
   | 'geocoder_unavailable'
   | 'geocoder_invalid_response'
+  | 'geocoder_backoff'
   | 'property_address_changed';
 
 export type RecurringDestinationResult =
@@ -155,6 +160,46 @@ export interface RecurringLocationProperty {
   postal_code: string | null;
   latitude: number | null;
   longitude: number | null;
+  geocode_attempts?: number | null;
+  geocode_last_attempt_at?: string | null;
+  geocode_next_attempt_at?: string | null;
+  geocode_last_error?: string | null;
+}
+
+/**
+ * Bounded retry delay for unresolved recurring locations. A transient provider
+ * failure backs off from hours to one week so daily worker runs cannot consume
+ * repeated geocoding allowance while the address remains unresolved.
+ */
+export function geocodeRetryDelayMs(attempt: number): number {
+  const normalized = Math.max(1, Math.floor(attempt));
+  if (normalized <= 1) return 6 * 60 * 60 * 1000;
+  if (normalized === 2) return 24 * 60 * 60 * 1000;
+  if (normalized === 3) return 72 * 60 * 60 * 1000;
+  return 7 * 24 * 60 * 60 * 1000;
+}
+
+async function recordGeocodeFailure(
+  db: D1Database,
+  property: RecurringLocationProperty,
+  reason: RecurringDestinationFailureReason,
+  now: Date,
+): Promise<void> {
+  const attempt = Math.max(0, Math.floor(Number(property.geocode_attempts) || 0)) + 1;
+  const nextAttemptAt = new Date(now.getTime() + geocodeRetryDelayMs(attempt)).toISOString();
+  try {
+    await db
+      .prepare(
+        `UPDATE properties
+         SET geocode_attempts = ?, geocode_last_attempt_at = ?, geocode_next_attempt_at = ?,
+             geocode_last_error = ?
+         WHERE id = ?`,
+      )
+      .bind(attempt, now.toISOString(), nextAttemptAt, reason, property.id)
+      .run();
+  } catch {
+    // The failure reason is still returned to the plan synchronization record.
+  }
 }
 
 function textValue(value: unknown): string {
@@ -172,6 +217,7 @@ export async function resolveRecurringDestination(
   db: D1Database,
   property: RecurringLocationProperty,
   geocode: typeof resolveAddress = resolveAddress,
+  now = new Date(),
 ): Promise<RecurringDestinationResult> {
   const hasLatitude =
     property.latitude !== null &&
@@ -200,19 +246,34 @@ export async function resolveRecurringDestination(
   if (!line1 || !state || (!city && !postal)) {
     return { ok: false, reason: 'property_address_incomplete' };
   }
+  const nextAttemptAt = textValue(property.geocode_next_attempt_at);
+  if (
+    nextAttemptAt &&
+    Number.isFinite(Date.parse(nextAttemptAt)) &&
+    Date.parse(nextAttemptAt) > now.getTime()
+  ) {
+    return { ok: false, reason: 'geocoder_backoff' };
+  }
   const address = [line1, city, state, postal].filter(Boolean).join(', ');
   let resolved: Awaited<ReturnType<typeof resolveAddress>>;
   try {
     resolved = await geocode(env as never, address);
   } catch {
+    await recordGeocodeFailure(db, property, 'geocoder_unavailable', now);
     return { ok: false, reason: 'geocoder_unavailable' };
   }
-  if (!resolved) return { ok: false, reason: 'property_location_missing' };
+  if (!resolved) {
+    await recordGeocodeFailure(db, property, 'property_location_missing', now);
+    return { ok: false, reason: 'property_location_missing' };
+  }
   const valid = usableCoordinates(
     (resolved as { lat?: unknown }).lat,
     (resolved as { lng?: unknown }).lng,
   );
-  if (!valid) return { ok: false, reason: 'geocoder_invalid_response' };
+  if (!valid) {
+    await recordGeocodeFailure(db, property, 'geocoder_invalid_response', now);
+    return { ok: false, reason: 'geocoder_invalid_response' };
+  }
   const precision = effectivePropertyPrecision(
     (resolved as { precise?: boolean }).precise === false ? 'street' : 'exact',
     true,
@@ -222,14 +283,17 @@ export async function resolveRecurringDestination(
     await db
       .prepare(
         `UPDATE properties
-         SET latitude = ?, longitude = ?, precision = ?, updated_at = ?
+         SET latitude = ?, longitude = ?, precision = ?,
+             geocode_attempts = 0, geocode_last_attempt_at = ?,
+             geocode_next_attempt_at = NULL, geocode_last_error = '', updated_at = ?
          WHERE id = ?`,
       )
       .bind(
         valid.latitude,
         valid.longitude,
         precision,
-        new Date().toISOString(),
+        now.toISOString(),
+        now.toISOString(),
         property.id,
       )
       .run();
@@ -282,6 +346,10 @@ function localPlanProperty(plan: PlanRow): RecurringLocationProperty {
     postal_code: plan.postal_code,
     latitude: plan.latitude,
     longitude: plan.longitude,
+    geocode_attempts: plan.geocode_attempts ?? null,
+    geocode_last_attempt_at: plan.geocode_last_attempt_at ?? null,
+    geocode_next_attempt_at: plan.geocode_next_attempt_at ?? null,
+    geocode_last_error: plan.geocode_last_error ?? null,
   };
 }
 
@@ -410,7 +478,8 @@ async function loadPlan(db: D1Database, actor: AdminActor, planId: string): Prom
     : actor.branchId ? { sql: ' AND r.branch_id = ?', bind: [actor.branchId] } : { sql: ' AND 1 = 0', bind: [] as unknown[] };
   const row = await db.prepare(
     `SELECT r.*, p.line1, p.city, p.state, p.postal_code, p.latitude, p.longitude,
-            c.first_name, c.last_name
+            p.geocode_attempts, p.geocode_last_attempt_at, p.geocode_next_attempt_at,
+            p.geocode_last_error, c.first_name, c.last_name
      FROM recurring_plans r
      JOIN properties p ON p.id = r.property_id
      JOIN customers c ON c.id = r.customer_id
@@ -425,8 +494,9 @@ async function recurringDestination(
   db: D1Database,
   plan: PlanRow,
   geocode: typeof resolveAddress,
+  now = new Date(),
 ): Promise<RecurringDestinationResult> {
-  return resolveRecurringDestination(env, db, localPlanProperty(plan), geocode);
+  return resolveRecurringDestination(env, db, localPlanProperty(plan), geocode, now);
 }
 
 async function cancelFutureOccurrences(
@@ -579,7 +649,7 @@ export async function prepareRecurringScheduleChange(
     conflicts.push({ date: schedule.startDate, reason: 'past_start_unscheduled' });
   }
   if (window.eligibleDates.length > 0) {
-    const destination = await recurringDestination(env, db, plan, deps.geocode ?? resolveAddress);
+    const destination = await recurringDestination(env, db, plan, deps.geocode ?? resolveAddress, now);
     if (!destination.ok) {
       conflicts.push({ date: schedule.startDate, reason: destination.reason });
     } else {
@@ -835,7 +905,7 @@ export async function syncRecurringPlan(
   let destination: { lat: number; lng: number } | null = null;
   const location = [plan.line1, plan.city, plan.state, plan.postal_code].filter(Boolean).join(', ');
   if (eligibleDates.length > 0) {
-    const resolved = await recurringDestination(env, db, plan, deps.geocode);
+    const resolved = await recurringDestination(env, db, plan, deps.geocode, now);
     if (!resolved.ok) {
       result.errors.push(resolved.reason);
     } else {

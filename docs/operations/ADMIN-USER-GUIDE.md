@@ -209,6 +209,10 @@ first visit. The console records the plan; it does not waive that rule.
   the plan before retrying; the system does not silently move the recurrence anchor.
 - Correct missing/invalid property coordinates under the customer's **Edit property** form, then
   use **Retry sync**. Geocoded coordinates are persisted so later runs do not repeat the lookup.
+- Failed address lookups are rate-limited across worker runs: the first retry waits about six
+  hours, then one day, then three days, and persistent failures are retried no more than weekly.
+  Inside a retry window the plan reports `geocoder_backoff` without consuming another lookup.
+  Saving the property resets the retry state so the corrected address can be attempted promptly.
 - Acknowledging a dashboard alert does not resolve the plan. Resolve it only after the plan is
   fully scheduled or the owner explicitly accepts the remaining exception.
 
@@ -260,6 +264,33 @@ verification.
 3. Create the link and send it to the customer.
 4. The customer signs. A saved card never authorizes a charge by itself; the signed authorization,
    maximum amount, property and invoice must all match.
+
+**Billing & Payments — automatic payments control**
+
+The customer file shows the customer's actual billing state: **Automatic payments** ON/OFF,
+**Authorization** (Verified / Unverified / Revoked / Expired / Used), **Payment method**
+(Available / Missing / Requires action) with brand and last four digits only, applicable service
+and property scope, last payment result and outstanding invoice status.
+
+- **Enable automatic payments** requires finance write permission and a verified active signed
+  payment authorization linked to an active saved payment method for the same customer. A signed
+  card, a payment receipt or a generic document without the required structured authorization values
+  is not sufficient. The server lists the exact missing prerequisite.
+- Enabling records the preference and audit history. It does **not** charge the customer, collect
+  outstanding invoices, or create a Stripe subscription. Existing outstanding invoices stay unpaid
+  until a separate authorized collection action or manual payment.
+- **Disable automatic payments** immediately blocks future off-session collection attempts for that
+  customer before any new provider submission. It does not cancel the recurring cleaning plan,
+  delete invoices, revoke the signed authorization, delete the saved payment method, refund payments
+  or block manual invoice payments.
+- A payment already submitted/processing is shown as such. Disabling automatic payments does not
+  cancel an in-flight payment; wait for the processor's result.
+- Deployment gates still control whether card setup and off-session charging are available. The
+  customer card shows whether each capability is enabled for the current deployment; the owner must
+  authorize those gates separately.
+- A past-due invoice is never charged merely because automatic payments is ON. The saved-card
+  charge action also requires the customer's signed authorization scope (service, property, maximum
+  amount), password/reactivation confirmation and a matching open invoice.
 
 ### 4.8 Gift Certificates
 

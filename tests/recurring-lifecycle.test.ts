@@ -633,3 +633,210 @@ test('a partially scheduled plan records its conflict and a retry fills only the
     '',
   );
 });
+
+test('F01-F06 - biweekly to weekly on the confirmed anchor preserves price, agreement and history without overlapping schedules', async () => {
+  const env = { GOOGLE_CLIENT_ID: 'x', GOOGLE_CLIENT_SECRET: 'x', GOOGLE_REFRESH_TOKEN: 'x', GOOGLE_CALENDAR_ID: 'x' } as never;
+  const f = await fixture(5);
+  const plan = await createRecurring(f.db, f.actor, {
+    customerId: f.customerId,
+    propertyId: f.propertyId,
+    frequency: 'biweekly',
+    startDate: f.startDate,
+    window: 'morning',
+    startTime: '07:00',
+    durationMinutes: 120,
+    crewSize: 1,
+    ongoingPrice: 200,
+  });
+  f.db.raw
+    .prepare(
+      `INSERT INTO agreements (id, customer_id, template_version, status, signed_at, signed_content_text)
+       VALUES (?, ?, '2026-11-23.customer-release.v1', 'signed', ?, ?)`,
+    )
+    .run(`agreement_${crypto.randomUUID()}`, f.customerId, '2026-12-14T20:24:19.956Z', 'Signed recurring agreement biweekly $200 per visit');
+  const historicalDate = addDays(f.startDate, -14);
+  const historicalAppointment = `appt_${crypto.randomUUID()}`;
+  f.db.raw
+    .prepare(
+      `INSERT INTO appointments (id, branch_id, customer_id, property_id, status, start_at, end_at, timezone, duration_minutes, crew_size, source, reference)
+       VALUES (?, 'branch_pensacola', ?, ?, 'completed', ?, ?, 'America/Chicago', 120, 1, 'recurring', ?)`,
+    )
+    .run(
+      historicalAppointment,
+      f.customerId,
+      f.propertyId,
+      zonedTimeToUtc(historicalDate, '07:00', 'America/Chicago').toISOString(),
+      new Date(zonedTimeToUtc(historicalDate, '07:00', 'America/Chicago').getTime() + 120 * 60_000).toISOString(),
+      `RECURRING-${plan.id}-${historicalDate}`,
+    );
+  const historicalInvoice = `invoice_${crypto.randomUUID()}`;
+  const historicalPayment = `payment_${crypto.randomUUID()}`;
+  f.db.raw
+    .prepare(
+      `INSERT INTO invoices (id, branch_id, customer_id, number, status, issue_date, due_date, total_cents, amount_paid_cents, balance_cents, service_label, service_date)
+       VALUES (?, 'branch_pensacola', ?, ?, 'paid', ?, ?, 20000, 20000, 0, 'Biweekly maintenance', ?)`,
+    )
+    .run(historicalInvoice, f.customerId, `INV-HIST-${crypto.randomUUID().slice(0, 6)}`, historicalDate, historicalDate, historicalDate);
+  f.db.raw
+    .prepare(
+      `INSERT INTO payments (id, branch_id, customer_id, invoice_id, provider, status, amount_cents, service_cents, tip_cents, idempotency_key, received_at)
+       VALUES (?, 'branch_pensacola', ?, ?, 'external', 'succeeded', 20000, 20000, 0, ?, ?)`,
+    )
+    .run(historicalPayment, f.customerId, historicalInvoice, `hist-${crypto.randomUUID()}`, `${historicalDate}T15:00:00.000Z`);
+  const agreementBefore = f.db.raw.prepare('SELECT id, status, signed_at, signed_content_text FROM agreements WHERE customer_id = ?').get(f.customerId) as Record<string, unknown>;
+  const invoiceCountBefore = (f.db.raw.prepare('SELECT COUNT(*) AS n FROM invoices').get() as { n: number }).n;
+  const paymentCountBefore = (f.db.raw.prepare('SELECT COUNT(*) AS n FROM payments').get() as { n: number }).n;
+
+  const firstCalendar = makeCalendar(['family-cleaner']);
+  const initial = await syncRecurringPlan(env, f.db, f.actor, plan.id, { deps: firstCalendar.deps });
+  assert.equal(initial.ok, true);
+  const initialOccurrences = f.db.raw
+    .prepare('SELECT occurrence_date, appointment_id FROM recurring_occurrences WHERE plan_id = ? AND status = ? ORDER BY occurrence_date')
+    .all(plan.id, 'scheduled') as Array<{ occurrence_date: string; appointment_id: string }>;
+  assert.ok(initialOccurrences.length >= 2);
+  const firstOldDate = initialOccurrences[0]!.occurrence_date;
+
+  const newAnchor = addDays(f.startDate, 1);
+  const replacementCalendar = makeCalendar(['family-cleaner']);
+  const applied = await applyRecurringScheduleChange(
+    env,
+    f.db,
+    f.actor,
+    plan.id,
+    {
+      frequency: 'weekly',
+      startDate: newAnchor,
+      window: 'morning',
+      startTime: '07:00',
+      durationMinutes: 120,
+      crewSize: 1,
+    },
+    {
+      ...firstCalendar.deps,
+      availability: replacementCalendar.deps.availability,
+    },
+  );
+  assert.equal(applied.ok, true);
+  assert.equal(applied.schedule?.frequency, 'weekly');
+  assert.equal(applied.schedule?.startDate, newAnchor);
+  const planAfter = f.db.raw
+    .prepare('SELECT frequency, start_date, start_time, ongoing_price_cents, base_ongoing_price_cents, status FROM recurring_plans WHERE id = ?')
+    .get(plan.id) as { frequency: string; start_date: string; start_time: string; ongoing_price_cents: number; base_ongoing_price_cents: number; status: string };
+  assert.equal(planAfter.frequency, 'weekly');
+  assert.equal(planAfter.start_date, newAnchor);
+  assert.equal(planAfter.start_time, '07:00');
+  assert.equal(planAfter.ongoing_price_cents, 20000, 'the negotiated recurring price is preserved');
+  assert.equal(planAfter.base_ongoing_price_cents, 20000);
+  assert.equal(planAfter.status, 'active');
+  const agreementAfter = f.db.raw.prepare('SELECT id, status, signed_at, signed_content_text FROM agreements WHERE customer_id = ?').get(f.customerId) as Record<string, unknown>;
+  assert.deepEqual({ ...agreementAfter }, { ...agreementBefore }, 'the executed agreement is never rewritten by a schedule change');
+
+  const scheduledAfter = f.db.raw
+    .prepare("SELECT occurrence_date, appointment_id FROM recurring_occurrences WHERE plan_id = ? AND status = 'scheduled' ORDER BY occurrence_date")
+    .all(plan.id) as Array<{ occurrence_date: string; appointment_id: string }>;
+  assert.ok(scheduledAfter.length >= 4);
+  assert.equal(scheduledAfter[0]!.occurrence_date, newAnchor, 'the weekly sequence starts on the owner-confirmed anchor');
+  for (let index = 1; index < scheduledAfter.length; index += 1) {
+    assert.equal(
+      scheduledAfter[index]!.occurrence_date,
+      addDays(scheduledAfter[index - 1]!.occurrence_date, 7),
+      'weekly occurrences advance exactly seven days',
+    );
+  }
+  assert.equal(new Set(scheduledAfter.map((row) => row.occurrence_date)).size, scheduledAfter.length);
+  assert.equal(
+    (f.db.raw.prepare("SELECT COUNT(*) AS n FROM recurring_occurrences WHERE plan_id = ? AND status = 'scheduled' AND occurrence_date = ?").get(plan.id, firstOldDate) as { n: number }).n,
+    0,
+    'the superseded biweekly date is no longer scheduled',
+  );
+  const oldOccurrence = f.db.raw
+    .prepare('SELECT status, appointment_id FROM recurring_occurrences WHERE plan_id = ? AND occurrence_date = ?')
+    .get(plan.id, firstOldDate) as { status: string; appointment_id: string };
+  assert.equal(oldOccurrence.status, 'cancelled');
+  assert.equal(
+    (f.db.raw.prepare('SELECT status FROM appointments WHERE id = ?').get(oldOccurrence.appointment_id) as { status: string }).status,
+    'cancelled',
+    'the superseded future appointment is cancelled explicitly, not left overlapping the new schedule',
+  );
+  assert.equal(
+    (f.db.raw.prepare('SELECT status FROM appointments WHERE id = ?').get(historicalAppointment) as { status: string }).status,
+    'completed',
+    'historical completed service is preserved',
+  );
+  assert.equal(
+    (f.db.raw.prepare('SELECT status FROM invoices WHERE id = ?').get(historicalInvoice) as { status: string }).status,
+    'paid',
+  );
+  assert.equal(
+    (f.db.raw.prepare('SELECT status FROM payments WHERE id = ?').get(historicalPayment) as { status: string }).status,
+    'succeeded',
+  );
+  assert.equal((f.db.raw.prepare('SELECT COUNT(*) AS n FROM invoices').get() as { n: number }).n, invoiceCountBefore, 'frequency change never creates an invoice');
+  assert.equal((f.db.raw.prepare('SELECT COUNT(*) AS n FROM payments').get() as { n: number }).n, paymentCountBefore, 'frequency change never charges the customer');
+  assert.equal((f.db.raw.prepare('SELECT COUNT(*) AS n FROM customer_payment_preferences').get() as { n: number }).n, 0);
+
+  const repeated = await syncRecurringPlan(env, f.db, f.actor, plan.id, {
+    deps: { ...firstCalendar.deps, availability: replacementCalendar.deps.availability },
+  });
+  assert.equal(repeated.ok, true);
+  assert.equal(
+    (f.db.raw.prepare("SELECT COUNT(*) AS n FROM recurring_occurrences WHERE plan_id = ? AND status = 'cancelled' AND occurrence_date = ?").get(plan.id, firstOldDate) as { n: number }).n,
+    1,
+    'a later sync never resurrects the superseded biweekly occurrence',
+  );
+});
+
+test('F07 - weekly rescheduling still respects actual capacity and leaves the old schedule intact on conflict', async () => {
+  const env = { GOOGLE_CLIENT_ID: 'x', GOOGLE_CLIENT_SECRET: 'x', GOOGLE_REFRESH_TOKEN: 'x', GOOGLE_CALENDAR_ID: 'x' } as never;
+  const f = await fixture(5);
+  const plan = await createRecurring(f.db, f.actor, {
+    customerId: f.customerId,
+    propertyId: f.propertyId,
+    frequency: 'biweekly',
+    startDate: f.startDate,
+    window: 'morning',
+    startTime: '07:00',
+    durationMinutes: 120,
+    crewSize: 1,
+    ongoingPrice: 200,
+  });
+  const firstCalendar = makeCalendar(['family-cleaner']);
+  const initial = await syncRecurringPlan(env, f.db, f.actor, plan.id, { deps: firstCalendar.deps });
+  assert.equal(initial.ok, true);
+  const before = f.db.raw
+    .prepare('SELECT occurrence_date, appointment_id, status FROM recurring_occurrences WHERE plan_id = ? ORDER BY occurrence_date')
+    .all(plan.id) as Array<{ occurrence_date: string; appointment_id: string; status: string }>;
+  const eventsBefore = [...firstCalendar.events.keys()].sort();
+  const newAnchor = addDays(f.startDate, 1);
+  const conflictDate = addDays(newAnchor, 14);
+  const conflictCalendar = makeCalendar(['family-cleaner'], '07:00', new Set([conflictDate]));
+  const outcome = await applyRecurringScheduleChange(
+    env,
+    f.db,
+    f.actor,
+    plan.id,
+    {
+      frequency: 'weekly',
+      startDate: newAnchor,
+      window: 'morning',
+      startTime: '07:00',
+      durationMinutes: 120,
+      crewSize: 1,
+    },
+    { ...firstCalendar.deps, availability: conflictCalendar.deps.availability },
+  );
+  assert.equal(outcome.ok, false);
+  assert.ok(outcome.conflicts.some((conflict) => conflict.date === conflictDate && conflict.reason === 'fully_booked'));
+  const planAfter = f.db.raw
+    .prepare('SELECT frequency, start_date, status FROM recurring_plans WHERE id = ?')
+    .get(plan.id) as { frequency: string; start_date: string; status: string };
+  assert.equal(planAfter.frequency, 'biweekly', 'a capacity conflict never silently changes the recurrence rule');
+  assert.equal(planAfter.start_date, f.startDate);
+  const after = f.db.raw
+    .prepare('SELECT occurrence_date, appointment_id, status FROM recurring_occurrences WHERE plan_id = ? ORDER BY occurrence_date')
+    .all(plan.id) as Array<{ occurrence_date: string; appointment_id: string; status: string }>;
+  assert.deepEqual(after.map((row) => ({ ...row })), before.map((row) => ({ ...row })));
+  assert.deepEqual([...firstCalendar.events.keys()].sort(), eventsBefore);
+  assert.equal((f.db.raw.prepare('SELECT COUNT(*) AS n FROM invoices').get() as { n: number }).n, 0);
+  assert.equal((f.db.raw.prepare('SELECT COUNT(*) AS n FROM payments').get() as { n: number }).n, 0);
+});

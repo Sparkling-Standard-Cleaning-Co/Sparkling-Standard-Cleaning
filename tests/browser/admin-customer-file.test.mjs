@@ -51,6 +51,60 @@ test('the customer file and job file render connected activity, payments and cha
     primary_branch_id: 'branch_pensacola',
     branch_name: 'Pensacola',
   };
+  const paymentPosts = [];
+  let autoPayEnabled = false;
+  const automaticPaymentState = () => ({
+    customerId: customer.id,
+    enabled: autoPayEnabled,
+    authorizationStatus: autoPayEnabled ? 'verified' : 'unverified',
+    paymentMethodStatus: autoPayEnabled ? 'available' : 'missing',
+    paymentMethod: autoPayEnabled
+      ? { brand: 'visa', last4: '4242', expMonth: 12, expYear: 2030, isDefault: true }
+      : null,
+    authorization: autoPayEnabled
+      ? {
+          id: 'payauth_file',
+          serviceCode: 'residential-cleaning',
+          propertyId: 'prop_file',
+          propertyAddress: '9 File Way, Pensacola, FL, 32502',
+          amountCents: 20000,
+          maxAmountCents: 20000,
+          chargeAfterService: true,
+          status: 'active',
+          signedAt: '2026-11-22T20:00:00.000Z',
+          usedAt: null,
+        }
+      : null,
+    scope: autoPayEnabled
+      ? {
+          serviceCode: 'residential-cleaning',
+          propertyId: 'prop_file',
+          propertyAddress: '9 File Way, Pensacola, FL, 32502',
+          maxAmountCents: 20000,
+          chargeAfterService: true,
+        }
+      : null,
+    prerequisites: autoPayEnabled ? [] : ['verified_authorization_required', 'payment_method_required'],
+    ready: autoPayEnabled,
+    collectionBlockedReason: null,
+    lastPayment: {
+      id: 'pay_file',
+      invoiceId: 'inv_file',
+      status: 'succeeded',
+      provider: 'stripe',
+      amountCents: 30000,
+      serviceCents: 27500,
+      tipCents: 2500,
+      receivedAt: '2026-11-22T20:20:00.000Z',
+      createdAt: '2026-11-22T20:20:00.000Z',
+      source: 'stripe_webhook',
+    },
+    outstandingInvoices: { count: 0, balanceCents: 0 },
+    processingPayment: null,
+    activeRecurringPlans: [],
+    savedCardsEnabled: false,
+    offSessionEnabled: false,
+  });
 
   await page.route('**/api/admin/auth*', (route) =>
     route.fulfill({
@@ -90,6 +144,7 @@ test('the customer file and job file render connected activity, payments and cha
           recurringPlans: [],
           invoices: [{ id: 'inv_file', number: 'INV-FILE-001', status: 'paid', total_cents: 27500, balance_cents: 0, due_date: '2026-11-22', appointment_id: 'appt_file', invoice_role: 'primary', created_at: '2026-11-22T20:10:00.000Z' }],
           paymentAuthorizations: [],
+          automaticPayments: automaticPaymentState(),
           signingRequests: [],
           gifts: [],
           quickEstimates: [],
@@ -110,6 +165,23 @@ test('the customer file and job file render connected activity, payments and cha
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ ok: true, customers: [customer], total: 1, limit: 25, offset: 0 }),
+    });
+  });
+  await page.route('**/api/admin/payment-authorizations**', (route) => {
+    if (route.request().method() === 'POST') {
+      const post = route.request().postDataJSON();
+      paymentPosts.push(post);
+      if (post.action === 'set_automatic_payments') autoPayEnabled = post.enabled === true;
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, automaticPayments: automaticPaymentState() }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, authorizations: [], automaticPayments: automaticPaymentState() }),
     });
   });
   await page.route('**/api/admin/bookings?view=job**', (route) =>
@@ -160,6 +232,42 @@ test('the customer file and job file render connected activity, payments and cha
     assert.match(detailText, /Your cleaning receipt/);
     assert.match(detailText, /Payment Succeeded/);
     assert.match(detailText, /Photo added/);
+    const billing = page.locator('[data-automatic-payments]');
+    await detail.getByText('Billing & Payments').waitFor();
+    let billingText = (await billing.textContent()) ?? '';
+    assert.match(billingText, /Automatic payments\s*OFF/);
+    assert.match(billingText, /Authorization\s*Unverified/);
+    assert.match(billingText, /Payment method\s*Missing/);
+    assert.match(billingText, /No active saved payment method on file/);
+    assert.match(billingText, /Saved-card setup disabled; off-session charging disabled/);
+    await billing.getByRole('button', { name: 'Enable automatic payments' }).click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-automatic-payments] .admin-status')?.textContent?.trim() === 'ON',
+    );
+    billingText = (await billing.textContent()) ?? '';
+    assert.match(billingText, /Authorization\s*Verified/);
+    assert.match(billingText, /Visa/);
+    assert.match(billingText, /4242/);
+    assert.match(billingText, /maximum per charge/);
+    assert.match(billingText, /After-service charges only/);
+    assert.match(billingText, /Disable automatic payments/);
+    assert.ok(paymentPosts.some((post) => post.action === 'set_automatic_payments' && post.enabled === true));
+    await billing.getByRole('button', { name: 'Disable automatic payments' }).click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-automatic-payments] .admin-status')?.textContent?.trim() === 'OFF',
+    );
+    assert.ok(paymentPosts.some((post) => post.action === 'set_automatic_payments' && post.enabled === false));
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await billing.scrollIntoViewIfNeeded();
+    assert.equal(await billing.getByRole('button', { name: 'Enable automatic payments' }).isVisible(), true);
+    const mobileBox = await billing.boundingBox();
+    assert.ok(mobileBox && mobileBox.width <= 390, 'automatic payment card fits the mobile viewport');
+    assert.ok(
+      (await billing.evaluate((element) => element.scrollWidth - element.clientWidth)) <= 2,
+      'automatic payment card has no horizontal overflow on mobile',
+    );
+    await page.setViewportSize({ width: 1280, height: 1000 });
 
     await detail.getByRole('button', { name: 'Open Job File' }).first().click();
     const dialog = page.locator('.admin-calendar-dialog-card');

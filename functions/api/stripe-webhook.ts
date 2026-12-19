@@ -47,7 +47,7 @@ import { deliverInvoiceReceipt } from '../../src/lib/invoicing/invoice-receipt.t
 import { queueReviewForAppointment } from '../../src/lib/reviews/service.ts';
 import { completeCheckoutSlotByAttempt, expireCheckoutSlotByAttempt } from '../../src/lib/payments/checkout-registry.ts';
 import { sendSigningEmail } from '../../src/lib/documents/service.ts';
-import { recordSavedCardSetup } from '../../src/lib/admin/stripe-billing.ts';
+import { reconcileOffSessionPaymentIntent, recordSavedCardSetup } from '../../src/lib/admin/stripe-billing.ts';
 import { redeemPromotionRedemption, releasePromotionRedemption } from '../../src/lib/promotions/service.ts';
 import {
   projectStripeDispute,
@@ -98,6 +98,7 @@ interface StripeEvent {
       status?: string;
       reason?: string;
       dispute?: string;
+      last_payment_error?: { code?: string };
       evidence_details?: { due_by?: number };
       refunds?: { data?: Array<{ id?: string; amount?: number; status?: string; reason?: string }> };
     };
@@ -502,6 +503,40 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
 
   const providerFinancial = await reconcileProviderFinancialEvent(env, event);
   if (providerFinancial) return providerFinancial;
+
+  if (
+    event.type === 'payment_intent.succeeded' ||
+    event.type === 'payment_intent.payment_failed' ||
+    event.type === 'payment_intent.canceled'
+  ) {
+    const object = event.data?.object;
+    if (String(object?.metadata?.source ?? '') !== 'off_session') {
+      return json({ ok: true, received: true, ignored: true });
+    }
+    if (!env.DB) return json({ ok: false, error: 'database_not_configured' }, 503);
+    try {
+      const result = await reconcileOffSessionPaymentIntent(env.DB, event.type, {
+        ...(object?.id ? { id: object.id } : {}),
+        ...(object?.status ? { status: object.status } : {}),
+        ...(object?.metadata ? { metadata: object.metadata } : {}),
+        ...(object?.last_payment_error ? { last_payment_error: object.last_payment_error } : {}),
+      });
+      if (result.matched && result.status === 'succeeded' && !result.duplicate) {
+        const metadata = object?.metadata ?? {};
+        const invoiceId = String(metadata.invoice_id ?? '');
+        const paymentId = String(metadata.payment_id ?? '');
+        if (invoiceId) {
+          await deliverInvoiceReceipt(env.DB, env, {
+            invoiceId,
+            ...(paymentId ? { paymentId } : {}),
+          }).catch(() => undefined);
+        }
+      }
+      return json({ ok: true, received: true, offSession: result });
+    } catch {
+      return json({ ok: false, error: 'off_session_reconciliation_failed' }, 500);
+    }
+  }
 
   if (event.type === 'checkout.session.expired') {
     const expired = event.data?.object;

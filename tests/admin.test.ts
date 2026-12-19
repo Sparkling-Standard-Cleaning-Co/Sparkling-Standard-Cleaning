@@ -423,6 +423,7 @@ import { applyGiftPaymentToInvoice } from '../src/lib/admin/gift-reconcile.ts';
 import { applyInvoiceCheckoutPayment } from '../src/lib/admin/stripe-reconcile.ts';
 import { createInvoicePaymentLink, refundStripePayment, createSavedCardSetupSession, recordSavedCardSetup, chargeInvoiceWithAuthorization } from '../src/lib/admin/stripe-billing.ts';
 import { createPaymentAuthorization, getPaymentAuthorization, signPaymentAuthorization } from '../src/lib/admin/payment-authorization.ts';
+import { setAutomaticPaymentsEnabled } from '../src/lib/admin/automatic-payments.ts';
 
 function base32Decode(value: string): Buffer {
   const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -1460,8 +1461,11 @@ test('signed payment authorization gates saved-card setup and off-session chargi
 
     const invoice = await createInvoice(db, actor, {
       customerId: customer.id,
+      serviceCode: 'residential-cleaning',
       lines: [{ kind: 'service', description: 'After-service charge', quantity: 1, unitAmountCents: 9000, totalCents: 9000 }],
     });
+    const enabled = await setAutomaticPaymentsEnabled(db, actor, customer.id, true);
+    assert.equal(enabled.enabled, true);
     const charged = await chargeInvoiceWithAuthorization(db, actor, invoice.id, authorization.id, {
       STRIPE_SECRET_KEY: 'sk_test_synthetic',
       ADMIN_STRIPE_OFF_SESSION_ENABLED: 'true',

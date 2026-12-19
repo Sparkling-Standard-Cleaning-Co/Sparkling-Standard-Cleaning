@@ -66,6 +66,12 @@ confirmed booking.
   are reused; missing coordinates are geocoded once and persisted, with the
   precision label derived from the actual coordinate state. Invalid or stale
   coordinates fail with a specific persisted plan error.
+- Failed lookups are bounded across runs. The property records the attempt count,
+  last error and next retry time; retries back off from 6 hours to 24 hours, 72
+  hours and then one week, and runs inside a retry window fail with
+  `geocoder_backoff` without calling the provider. A successful lookup resets the
+  retry state and persists coordinates. Explicitly saving the property resets the
+  retry state.
 - Existing confirmed occurrences matching the current schedule are skipped
   without availability, geocoding or calendar calls.
 
@@ -121,6 +127,28 @@ the paid first visit remains confirmed and the plan reports
 `partially_scheduled`/`conflict`.
 
 No Stripe subscription or future off-session charge is created by this flow.
+Generating or changing the recurring schedule never creates an invoice, payment
+or automatic-payment preference.
+
+## 6a. Automatic payment preference
+
+The customer file stores a customer-level automatic-payment preference
+(`customer_payment_preferences`, migration 0078) and displays actual readiness
+from the existing signed `payment_authorizations` and active
+`saved_payment_methods`. Enabling requires a verified active authorization linked
+to an active saved method for the same customer and preserves service, property,
+maximum-amount and after-service scope. Enabling records the preference only; it
+never charges the customer, collects old invoices or creates a subscription.
+Disabling blocks future off-session submissions before any provider call without
+cancelling plans, deleting methods or blocking manual invoice payments. A
+processing payment remains represented and is not cancelled by disabling. The
+existing `ADMIN_STRIPE_SAVED_CARDS_ENABLED` and
+`ADMIN_STRIPE_OFF_SESSION_ENABLED` deployment gates still control whether card
+setup and off-session execution are available; the `charge_invoice` action
+rechecks the preference, authorization, scope, amount and provider gate before
+submission. A single-use authorization becomes `used` after a successful charge;
+recurring service charges require a fresh signed authorization until an approved
+recurring-authorization schedule workflow exists.
 
 ## 7. Admin recurring operations
 

@@ -8,6 +8,7 @@ import type { D1Database, D1PreparedStatement, D1Result } from '../src/lib/admin
 import { enrollOwner, createOpsSession, readOpsActor, type AdminActor } from '../src/lib/admin/operations.ts';
 import { createRecurring } from '../src/lib/admin/scheduling.ts';
 import {
+  geocodeRetryDelayMs,
   occurrenceDate,
   recurringOccurrenceWindow,
   syncRecurringPlan,
@@ -657,4 +658,179 @@ test('overlapping sync attempts do not duplicate appointments, occurrences or ca
   assert.equal(calendar.events.size, 1);
   const stored = base.db.raw.prepare('SELECT sync_status FROM recurring_plans WHERE id = ?').get(planId) as { sync_status: string };
   assert.equal(stored.sync_status, 'fully_scheduled');
+});
+
+test('R03/R06/R07 - failed geocoding is bounded across daily runs and recovery never changes price, frequency or billing', async () => {
+  const base = await seededDb();
+  base.db.raw
+    .prepare(
+      `UPDATE properties
+       SET latitude = NULL, longitude = NULL, precision = 'zip',
+           geocode_attempts = 0, geocode_last_attempt_at = NULL,
+           geocode_next_attempt_at = NULL, geocode_last_error = ''
+       WHERE id = ?`,
+    )
+    .run(base.propertyId);
+  const planId = await addPlan(base.db, base.actor, {
+    customerId: base.customerId,
+    propertyId: base.propertyId,
+    startDate: '2027-02-01',
+    frequency: 'biweekly',
+  });
+  base.db.raw
+    .prepare('UPDATE recurring_plans SET ongoing_price_cents = 20000, base_ongoing_price_cents = 20000 WHERE id = ?')
+    .run(planId);
+  const geocode = mockGeocode(new Error('provider_timeout'));
+  const calendar = mockCalendar();
+  const firstNow = new Date('2026-12-19T09:00:00.000Z');
+  const first = await syncRecurringPlan({} as never, base.db, base.actor, planId, {
+    deps: { ...calendar.deps, geocode: geocode.fn },
+    now: firstNow,
+  });
+  assert.equal(first.ok, false);
+  assert.ok(first.errors.includes('geocoder_unavailable'));
+  assert.equal(geocode.calls(), 1);
+  const afterFirst = base.db.raw
+    .prepare('SELECT geocode_attempts, geocode_last_attempt_at, geocode_next_attempt_at, geocode_last_error, latitude, longitude FROM properties WHERE id = ?')
+    .get(base.propertyId) as {
+    geocode_attempts: number;
+    geocode_last_attempt_at: string;
+    geocode_next_attempt_at: string;
+    geocode_last_error: string;
+    latitude: number | null;
+    longitude: number | null;
+  };
+  assert.equal(Number(afterFirst.geocode_attempts), 1);
+  assert.match(afterFirst.geocode_last_error, /geocoder_unavailable/);
+  assert.equal(afterFirst.latitude, null);
+  assert.equal(afterFirst.longitude, null);
+  assert.equal(
+    Date.parse(afterFirst.geocode_next_attempt_at) - firstNow.getTime(),
+    geocodeRetryDelayMs(1),
+  );
+
+  const withinBackoff = await syncRecurringPlan({} as never, base.db, base.actor, planId, {
+    deps: { ...calendar.deps, geocode: geocode.fn },
+    now: new Date(firstNow.getTime() + 60 * 60_000),
+  });
+  assert.equal(withinBackoff.ok, false);
+  assert.ok(withinBackoff.errors.includes('geocoder_backoff'));
+  assert.equal(geocode.calls(), 1, 'a run inside the retry window consumes no geocoding request');
+  assert.equal(calendar.calls().availabilityCalls, 0);
+  assert.equal(calendar.events.size, 0);
+
+  const secondAttemptAt = new Date(Date.parse(afterFirst.geocode_next_attempt_at) + 60_000);
+  const second = await syncRecurringPlan({} as never, base.db, base.actor, planId, {
+    deps: { ...calendar.deps, geocode: geocode.fn },
+    now: secondAttemptAt,
+  });
+  assert.equal(second.ok, false);
+  assert.ok(second.errors.includes('geocoder_unavailable'));
+  assert.equal(geocode.calls(), 2);
+  const afterSecond = base.db.raw
+    .prepare('SELECT geocode_attempts, geocode_next_attempt_at FROM properties WHERE id = ?')
+    .get(base.propertyId) as { geocode_attempts: number; geocode_next_attempt_at: string };
+  assert.equal(Number(afterSecond.geocode_attempts), 2);
+  assert.equal(
+    Date.parse(afterSecond.geocode_next_attempt_at) - secondAttemptAt.getTime(),
+    geocodeRetryDelayMs(2),
+  );
+  assert.deepEqual(
+    [1, 2, 3, 4].map((attempt) => geocodeRetryDelayMs(attempt)),
+    [6 * 60 * 60_000, 24 * 60 * 60_000, 72 * 60 * 60_000, 7 * 24 * 60 * 60_000],
+    'retry intervals are bounded and capped at one week',
+  );
+
+  const recoveredGeocode = mockGeocode({ lat: 30.5123, lng: -87.3456, precise: true });
+  const recoveryAt = new Date(Date.parse(afterSecond.geocode_next_attempt_at) + 60_000);
+  const recovered = await syncRecurringPlan({} as never, base.db, base.actor, planId, {
+    deps: { ...calendar.deps, geocode: recoveredGeocode.fn },
+    now: recoveryAt,
+  });
+  assert.equal(recovered.ok, true);
+  assert.equal(recovered.created, 2);
+  assert.equal(recoveredGeocode.calls(), 1);
+  const storedProperty = base.db.raw
+    .prepare('SELECT latitude, longitude, precision, geocode_attempts, geocode_next_attempt_at, geocode_last_error FROM properties WHERE id = ?')
+    .get(base.propertyId) as {
+    latitude: number;
+    longitude: number;
+    precision: string;
+    geocode_attempts: number;
+    geocode_next_attempt_at: string | null;
+    geocode_last_error: string;
+  };
+  assert.equal(Number(storedProperty.latitude), 30.5123);
+  assert.equal(Number(storedProperty.longitude), -87.3456);
+  assert.equal(storedProperty.precision, 'exact');
+  assert.equal(Number(storedProperty.geocode_attempts), 0);
+  assert.equal(storedProperty.geocode_next_attempt_at, null);
+  assert.equal(storedProperty.geocode_last_error, '');
+
+  const planAfter = base.db.raw
+    .prepare('SELECT frequency, ongoing_price_cents, base_ongoing_price_cents, status FROM recurring_plans WHERE id = ?')
+    .get(planId) as { frequency: string; ongoing_price_cents: number; base_ongoing_price_cents: number; status: string };
+  assert.equal(planAfter.frequency, 'biweekly', 'location recovery never changes the recorded frequency');
+  assert.equal(Number(planAfter.ongoing_price_cents), 20000, 'location recovery never recalculates the price');
+  assert.equal(Number(planAfter.base_ongoing_price_cents), 20000);
+  assert.equal(planAfter.status, 'active');
+  assert.equal((base.db.raw.prepare('SELECT COUNT(*) AS n FROM invoices').get() as { n: number }).n, 0);
+  assert.equal((base.db.raw.prepare('SELECT COUNT(*) AS n FROM payments').get() as { n: number }).n, 0);
+  assert.equal((base.db.raw.prepare('SELECT COUNT(*) AS n FROM customer_payment_preferences').get() as { n: number }).n, 0);
+
+  const nextDay = await syncRecurringPlan({} as never, base.db, base.actor, planId, {
+    deps: { ...calendar.deps, geocode: recoveredGeocode.fn },
+    now: new Date('2026-12-20T09:00:00.000Z'),
+  });
+  assert.equal(nextDay.ok, true);
+  assert.equal(recoveredGeocode.calls(), 1, 'persisted coordinates prevent any further provider call');
+  assert.equal((base.db.raw.prepare('SELECT COUNT(*) AS n FROM recurring_occurrences WHERE plan_id = ?').get(planId) as { n: number }).n, 2);
+});
+
+test('R04/R07 - a past unresolved anchor with missing coordinates stays owner-review blocked and never geocodes or bills', async () => {
+  const base = await seededDb();
+  base.db.raw
+    .prepare("UPDATE properties SET latitude = NULL, longitude = NULL, precision = 'exact' WHERE id = ?")
+    .run(base.propertyId);
+  const planId = await addPlan(base.db, base.actor, {
+    customerId: base.customerId,
+    propertyId: base.propertyId,
+    startDate: '2026-12-18',
+    frequency: 'biweekly',
+  });
+  base.db.raw
+    .prepare('UPDATE recurring_plans SET ongoing_price_cents = 20000, base_ongoing_price_cents = 20000 WHERE id = ?')
+    .run(planId);
+  const geocode = mockGeocode(new Error('should_not_be_called'));
+  const calendar = mockCalendar();
+  const result = await syncRecurringPlan({} as never, base.db, base.actor, planId, {
+    deps: { ...calendar.deps, geocode: geocode.fn },
+    now: new Date('2026-12-19T09:00:06.531Z'),
+  });
+  assert.equal(result.ok, false);
+  assert.ok(result.conflicts.some((conflict) => conflict.date === '2026-12-18' && conflict.reason === 'past_start_unscheduled'));
+  assert.ok(result.errors.includes('property_coordinates_missing'));
+  assert.equal(geocode.calls(), 0, 'owner review is required before location lookup or scheduling');
+  assert.equal(calendar.calls().availabilityCalls, 0);
+  assert.equal(calendar.events.size, 0);
+  assert.equal((base.db.raw.prepare('SELECT COUNT(*) AS n FROM recurring_occurrences WHERE plan_id = ?').get(planId) as { n: number }).n, 0);
+  const stored = base.db.raw
+    .prepare('SELECT start_date, frequency, ongoing_price_cents, sync_status, sync_error, next_visit_date FROM recurring_plans WHERE id = ?')
+    .get(planId) as {
+    start_date: string;
+    frequency: string;
+    ongoing_price_cents: number;
+    sync_status: string;
+    sync_error: string;
+    next_visit_date: string | null;
+  };
+  assert.equal(stored.start_date, '2026-12-18', 'the anchor is preserved for owner review');
+  assert.equal(stored.frequency, 'biweekly');
+  assert.equal(Number(stored.ongoing_price_cents), 20000);
+  assert.equal(stored.sync_status, 'sync_failed');
+  assert.match(stored.sync_error, /2026-12-18:past_start_unscheduled/);
+  assert.match(stored.sync_error, /property_coordinates_missing/);
+  assert.equal(stored.next_visit_date, null);
+  assert.equal((base.db.raw.prepare('SELECT COUNT(*) AS n FROM invoices').get() as { n: number }).n, 0);
+  assert.equal((base.db.raw.prepare('SELECT COUNT(*) AS n FROM payments').get() as { n: number }).n, 0);
 });

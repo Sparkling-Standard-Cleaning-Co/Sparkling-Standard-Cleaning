@@ -87,8 +87,19 @@ cross-company infrastructure is explicitly out of scope.
 - Verified Stripe webhook reconciliation records an invoice payment exactly once, updates invoice
   balances/status and clears the stale payment link.
 - Branch-scoped financial summary, balances and reporting.
-- **Not enabled:** saved-card enrollment, off-session charging or live card transactions. Those require
-  approved customer-consent wording, owner authorization and live-mode testing.
+- **Customer automatic-payment control (migration 0078):** the customer file shows the actual
+  Automatic payments ON/OFF preference, authorization state, saved payment method (brand and last
+  four digits only), applicable service/property scope, last payment result and outstanding invoice
+  status. Enabling requires a verified active signed authorization linked to an active saved payment
+  method for the same customer; it records the preference only and never charges or collects old
+  invoices. Off-session submission rechecks the preference, authorization scope and provider gate
+  before calling Stripe. Disabling blocks new automatic attempts without cancelling plans, deleting
+  invoices or methods, revoking authorization, or blocking manual invoice payments. Processing
+  payments remain visible and are not cancelled.
+- **Still gated:** saved-card enrollment, off-session execution and live card transactions require
+  the existing server gates (`ADMIN_STRIPE_SAVED_CARDS_ENABLED`,
+  `ADMIN_STRIPE_OFF_SESSION_ENABLED`), approved customer-consent wording, owner authorization and
+  live-mode testing. The customer preference alone does not activate those deployment gates.
 
 ### Gifts, reports and settings
 

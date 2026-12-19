@@ -13,6 +13,7 @@ import { resolveServiceBranchStrict } from '../branches/registry.ts';
 import { buildLeadNotification } from '../forms/lead-notification.ts';
 import { claimPrimaryContact } from '../customers/identity.ts';
 import { suspectTestReasons } from './lead-classification.ts';
+import { loadAutomaticPaymentState } from './automatic-payments.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -324,7 +325,7 @@ export async function getCustomer(
   if (!customer) return null;
   const canSeeNotes = actor.role === 'owner' || actor.role === 'manager';
   const canSeeFinance = actor.role === 'owner' || actor.permissions.includes('finance.read');
-  const [contacts, properties, notes, leads, estimates, appointments, recurring, invoices, paymentAuthorizations, signingRequests, gifts, quickEstimates, reviewState, payments, communications, reviewRequests, jobMedia, tipAllocations] = await Promise.all([
+  const [contacts, properties, notes, leads, estimates, appointments, recurring, invoices, paymentAuthorizations, signingRequests, gifts, quickEstimates, reviewState, payments, communications, reviewRequests, jobMedia, tipAllocations, automaticPayments] = await Promise.all([
     db.prepare('SELECT * FROM customer_contacts WHERE customer_id = ? ORDER BY is_primary DESC, created_at').bind(customerId).all(),
     db.prepare('SELECT * FROM properties WHERE customer_id = ? ORDER BY is_primary DESC, created_at').bind(customerId).all(),
     canSeeNotes
@@ -414,6 +415,9 @@ export async function getCustomer(
            WHERE ta.customer_id = ? ORDER BY ta.created_at DESC LIMIT 100`,
         ).bind(customerId).all().catch(() => ({ success: true, results: [] }))
       : Promise.resolve({ success: true, results: [] }),
+    canSeeFinance
+      ? loadAutomaticPaymentState(db, customerId).catch(() => null)
+      : Promise.resolve(null),
   ]);
   const [commercialProposals, commercialContracts] = await Promise.all([
     db
@@ -454,6 +458,7 @@ export async function getCustomer(
     recurringPlans: recurring.results ?? [],
     invoices: invoices.results ?? [],
     paymentAuthorizations: paymentAuthorizations.results ?? [],
+    automaticPayments,
     signingRequests: signingRequests.results ?? [],
     gifts: gifts.results ?? [],
     quickEstimates: quickEstimates.results ?? [],
@@ -722,7 +727,9 @@ function propertyUpdateStatement(
       `UPDATE properties SET label = ?, line1 = ?, line2 = ?, city = ?, state = ?, postal_code = ?,
          latitude = ?, longitude = ?, precision = ?, access_notes = ?, parking_notes = ?, property_type = ?,
          square_feet = ?, bedrooms = ?, full_baths = ?, half_baths = ?, stories = ?, beds = ?, pets = ?,
-         internal_notes = ?, is_primary = ?, status = ?, updated_at = ?
+         internal_notes = ?, is_primary = ?, status = ?,
+         geocode_attempts = 0, geocode_last_attempt_at = NULL, geocode_next_attempt_at = NULL,
+         geocode_last_error = '', updated_at = ?
        WHERE id = ?`,
     )
     .bind(...propertyBindValues(input.property), input.status, now(), input.id);
@@ -1337,7 +1344,7 @@ export async function deleteCustomer(
       .bind(stamp, stamp, customerId)
       .run();
     await db
-      .prepare("UPDATE properties SET label = 'Archived property', line1 = 'Address removed for privacy', line2 = '', city = '', state = 'FL', postal_code = '', latitude = NULL, longitude = NULL, access_notes = '', parking_notes = '', status = 'archived', updated_at = ? WHERE customer_id = ?")
+      .prepare("UPDATE properties SET label = 'Archived property', line1 = 'Address removed for privacy', line2 = '', city = '', state = 'FL', postal_code = '', latitude = NULL, longitude = NULL, access_notes = '', parking_notes = '', status = 'archived', geocode_attempts = 0, geocode_last_attempt_at = NULL, geocode_next_attempt_at = NULL, geocode_last_error = '', updated_at = ? WHERE customer_id = ?")
       .bind(stamp, customerId)
       .run();
   } else {

@@ -267,6 +267,28 @@ function friendly(error: unknown): string {
     valid_authorization_not_found: 'No active signed authorization covers this invoice.',
     authorization_not_for_after_service: 'This authorization is not approved for after-service charging.',
     authorization_property_mismatch: 'The signed authorization is for a different property.',
+    authorization_service_mismatch: 'The signed authorization does not cover this invoice service.',
+    automatic_payments_disabled:
+      'Automatic payments are OFF for this customer. Enable them in the Customer File before charging the saved card. Manual invoice payments remain available.',
+    verified_authorization_required:
+      'A verified active payment authorization is required before automatic payments can be enabled.',
+    authorization_revoked:
+      'The recorded payment authorization was revoked. Obtain a new signed authorization before enabling automatic payments.',
+    authorization_expired:
+      'The recorded payment authorization has expired. Obtain a new signed authorization before enabling automatic payments.',
+    authorization_used:
+      'The recorded payment authorization has already been used. Obtain a new signed authorization before enabling automatic payments.',
+    authorization_payment_method_required:
+      'Link an active saved payment method to the signed authorization before enabling automatic payments.',
+    payment_method_required: 'A saved payment method is required before automatic payments can be enabled.',
+    payment_method_customer_mismatch:
+      'The saved payment method does not match this customer\u2019s verified financial record.',
+    off_session_failed:
+      'The saved-card payment failed. The invoice remains unpaid; review the failure and use another payment method or retry after resolving the issue.',
+    stripe_unreachable:
+      'Stripe could not be reached. The invoice remains unpaid and no duplicate charge was submitted.',
+    payment_attempt_conflict:
+      'Another saved-card attempt for this invoice is being recorded. Refresh the invoice before trying again.',
     stripe_not_configured: 'Stripe is not configured.',
     electronic_signing_not_activated: 'Live electronic signing is not activated for this environment.',
     packet_has_no_documents:
@@ -2545,6 +2567,107 @@ const customerObligations = new Map<
 >();
 let openCustomerId = '';
 
+function automaticPaymentPrerequisiteLabel(code: string): string {
+  const labels: Record<string, string> = {
+    verified_authorization_required: 'a verified active payment authorization',
+    authorization_revoked: 'a new signed authorization (the previous authorization was revoked)',
+    authorization_expired: 'a new signed authorization (the previous authorization expired)',
+    authorization_used: 'a new signed authorization (the previous authorization was already used)',
+    payment_method_required: 'an active saved payment method',
+    authorization_payment_method_required: 'a saved payment method linked to the signed authorization',
+  };
+  return labels[code] ?? titleCase(code.replaceAll('_', ' '));
+}
+
+function automaticPaymentsCard(customerId: string, raw: unknown): string {
+  if (!raw || typeof raw !== 'object') return '';
+  const state = raw as Record<string, unknown>;
+  const enabled = state.enabled === true;
+  const authorizationStatus = String(state.authorizationStatus ?? 'unverified');
+  const methodStatus = String(state.paymentMethodStatus ?? 'missing');
+  const authorizationLabels: Record<string, string> = {
+    verified: 'Verified',
+    unverified: 'Unverified',
+    revoked: 'Revoked',
+    expired: 'Expired',
+    used: 'Used',
+  };
+  const methodLabels: Record<string, string> = {
+    available: 'Available',
+    missing: 'Missing',
+    requires_action: 'Requires action',
+  };
+  const method = (state.paymentMethod as Record<string, unknown> | null) ?? null;
+  const authorization = (state.authorization as Record<string, unknown> | null) ?? null;
+  const scope = (state.scope as Record<string, unknown> | null) ?? null;
+  const lastPayment = (state.lastPayment as Record<string, unknown> | null) ?? null;
+  const processing = (state.processingPayment as Record<string, unknown> | null) ?? null;
+  const outstanding = (state.outstandingInvoices as Record<string, unknown> | null) ?? null;
+  const plans = Array.isArray(state.activeRecurringPlans)
+    ? (state.activeRecurringPlans as Array<Record<string, unknown>>)
+    : [];
+  const prerequisites = Array.isArray(state.prerequisites)
+    ? (state.prerequisites as unknown[]).map((entry) => String(entry)).filter(Boolean)
+    : [];
+  const methodSummary = method
+    ? `${titleCase(String(method.brand ?? 'card'))} \u2022\u2022\u2022\u2022 ${String(method.last4 ?? '')}${method.expMonth && method.expYear ? ` \u00b7 Exp ${String(method.expMonth).padStart(2, '0')}/${String(method.expYear)}` : ''}`
+    : 'No active saved payment method on file';
+  const scopeSummary = scope
+    ? [
+        scope.serviceCode ? titleCase(String(scope.serviceCode).replaceAll(/[-_]+/g, ' ')) : '',
+        scope.propertyAddress ? String(scope.propertyAddress) : '',
+        scope.maxAmountCents ? `${money(Number(scope.maxAmountCents) || 0)} maximum per charge` : '',
+        scope.chargeAfterService === true ? 'After-service charges only' : 'Separate approved invoice only',
+      ]
+        .filter(Boolean)
+        .join(' \u00b7 ')
+    : 'No verified authorization scope recorded.';
+  const lastPaymentSummary = lastPayment
+    ? `${titleCase(String(lastPayment.status ?? ''))} \u00b7 ${money(Number(lastPayment.amountCents) || 0)} \u00b7 ${dateTime(String(lastPayment.receivedAt ?? lastPayment.createdAt ?? ''))}${Number(lastPayment.tipCents ?? 0) > 0 ? ` (includes ${money(Number(lastPayment.tipCents) || 0)} tip)` : ''}`
+    : 'No payment recorded yet.';
+  const outstandingSummary = outstanding && Number(outstanding.count ?? 0) > 0
+    ? `${Number(outstanding.count ?? 0)} invoice(s) \u00b7 ${money(Number(outstanding.balanceCents) || 0)} outstanding`
+    : 'No outstanding invoices.';
+  const blocked = enabled && state.collectionBlockedReason
+    ? `<p class="admin-error" role="alert">Collection is blocked: ${esc(automaticPaymentPrerequisiteLabel(String(state.collectionBlockedReason)))}.</p>`
+    : '';
+  const missing =
+    !enabled && prerequisites.length > 0
+      ? `<p class="admin-error">Before enabling, the customer needs ${esc(prerequisites.map(automaticPaymentPrerequisiteLabel).join('; '))}.</p>`
+      : '';
+  const processingNotice = processing
+    ? `<p class="admin-error" role="status">A saved-card payment of ${esc(money(Number(processing.amountCents) || 0))} was already submitted and is ${esc(titleCase(String(processing.providerStatus ?? 'pending')))}. Disabling automatic payments will not cancel a payment that is already processing.</p>`
+    : '';
+  const plansSummary = plans.length
+    ? `<p class="admin-muted">Recurring service: ${plans
+        .map(
+          (plan) =>
+            `${esc(titleCase(String(plan.frequency ?? '')))} (${esc(titleCase(String(plan.status ?? '')))}, ${esc(money(Number(plan.ongoingPriceCents) || 0))} per visit${plan.nextVisitDate ? `, next ${esc(String(plan.nextVisitDate))}` : ''})`,
+        )
+        .join('; ')}</p>`
+    : '<p class="admin-muted">No active recurring plan is recorded for this customer.</p>';
+  const toggle = can('finance.write')
+    ? `<div class="admin-actions"><button class="btn btn--${enabled ? 'danger' : 'primary'} btn--small" type="button" data-admin-action="automatic-payments-toggle" data-id="${esc(customerId)}" data-enabled="${enabled ? 'false' : 'true'}">${enabled ? 'Disable automatic payments' : 'Enable automatic payments'}</button></div>`
+    : '<p class="admin-muted">Finance write permission is required to change this setting.</p>';
+  return `<h3>Billing &amp; Payments</h3>
+    <div class="admin-card" data-automatic-payments="${esc(customerId)}">
+      <div class="admin-detail-head"><h3 style="margin:0;">Automatic payments</h3><span class="admin-status">${enabled ? 'ON' : 'OFF'}</span></div>
+      <dl class="admin-definition">
+        <dt>Automatic payments</dt><dd>${enabled ? 'ON' : 'OFF'}</dd>
+        <dt>Authorization</dt><dd>${esc(authorizationLabels[authorizationStatus] ?? titleCase(authorizationStatus))}${authorization ? ` \u00b7 ${esc(titleCase(String(authorization.status ?? '')))}` : ''}</dd>
+        <dt>Payment method</dt><dd>${esc(methodLabels[methodStatus] ?? titleCase(methodStatus))} \u00b7 ${esc(methodSummary)}</dd>
+        <dt>Applicable scope</dt><dd>${esc(scopeSummary)}</dd>
+        <dt>Last payment result</dt><dd>${esc(lastPaymentSummary)}</dd>
+        <dt>Outstanding invoices</dt><dd>${esc(outstandingSummary)}</dd>
+        <dt>Deployment collection</dt><dd>Saved-card setup ${state.savedCardsEnabled === true ? 'enabled' : 'disabled'}; off-session charging ${state.offSessionEnabled === true ? 'enabled' : 'disabled'}</dd>
+      </dl>
+      ${plansSummary}
+      ${blocked}${missing}${processingNotice}
+      <p class="admin-muted">Enabling records the preference only. It does not charge the customer, collect outstanding invoices, or create a Stripe subscription. Disabling stops future automatic attempts under this scope without cancelling the cleaning plan, deleting invoices, revoking the signed authorization, deleting the saved payment method, or blocking manual invoice payments.</p>
+      ${toggle}
+    </div>`;
+}
+
 async function openCustomer(customerId: string): Promise<void> {  const data = await api<Record<string, unknown>>(`/api/admin/customers?id=${encodeURIComponent(customerId)}`);
   openCustomerId = customerId;
   const detail = document.querySelector<HTMLElement>('[data-admin-customer-detail]');
@@ -2558,6 +2681,7 @@ async function openCustomer(customerId: string): Promise<void> {  const data = a
   const appointments = (data.appointments as Array<Record<string, unknown>>) ?? [];
   const invoices = (data.invoices as Array<Record<string, unknown>>) ?? [];
   const paymentAuthorizations = (data.paymentAuthorizations as Array<Record<string, unknown>>) ?? [];
+  const automaticPaymentsHtml = automaticPaymentsCard(customerId, data.automaticPayments);
   const recurringPlans = (data.recurringPlans as Array<Record<string, unknown>>) ?? [];
   const quickEstimates = (data.quickEstimates as Array<Record<string, unknown>>) ?? [];
   const gifts = (data.gifts as Array<Record<string, unknown>>) ?? [];
@@ -2666,6 +2790,7 @@ async function openCustomer(customerId: string): Promise<void> {  const data = a
     ${appointments.length ? appointments.map((appointment) => `<div class="admin-record"><p><strong>${esc(appointment.reference)}</strong> · ${esc(titleCase(String(appointment.status ?? '')))} · ${esc(dateTime(appointment.start_at))}</p><p class="admin-muted">${esc(jobMedia.filter((media) => String(media.appointment_id) === String(appointment.id)).length)} photo(s) linked</p><div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="job-open" data-id="${esc(appointment.id)}">Open Job File</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="job-invoice-open" data-id="${esc(appointment.id)}">${invoices.some((invoice) => String(invoice.appointment_id) === String(appointment.id)) ? 'Open Invoice' : 'Create Invoice'}</button></div></div>`).join('') : '<p class="admin-muted">No jobs are recorded.</p>'}
     <h3>Payments</h3>
     ${payments.length ? payments.map((payment) => `<div class="admin-record"><p><strong>${esc(money(payment.amount_cents))}</strong> · ${esc(titleCase(String(payment.status ?? '')))} · ${esc(titleCase(String(payment.provider ?? '')))}${Number(payment.tip_cents ?? 0) > 0 ? ` · ${esc(money(payment.tip_cents))} gratuity` : ''}</p><p class="admin-muted">${esc(dateTime(payment.received_at || payment.created_at))}${payment.invoice_id ? ` · invoice ${esc(payment.invoice_id)}` : ''}</p>${payment.invoice_id ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(payment.invoice_id)}">Open Invoice</button></div>` : ''}</div>`).join('') : '<p class="admin-muted">No payments are recorded.</p>'}
+    ${automaticPaymentsHtml}
     <h3>Communications</h3>
     ${communications.length ? communications.map((message) => `<div class="admin-record"><p><strong>${esc(titleCase(String(message.channel ?? '')))} ${esc(titleCase(String(message.direction ?? '')))}</strong> · ${esc(titleCase(String(message.status ?? '')))}</p><p class="admin-muted">${esc(message.subject || message.template || '')} · ${esc(dateTime(message.created_at))}</p></div>`).join('') : '<p class="admin-muted">No customer communications are recorded.</p>'}
     ${benefitsHtml}
@@ -2874,6 +2999,7 @@ function recurringReasonLabel(reason: string): string {
     property_address_changed: 'property address changed while it was being located',
     geocoder_unavailable: 'address lookup provider was unavailable',
     geocoder_invalid_response: 'address lookup returned invalid coordinates',
+    geocoder_backoff: 'address lookup is waiting for its scheduled retry',
     past_start_unscheduled: 'start date is in the past without an occurrence - owner review required',
     past_cutoff: 'date is inside the booking cutoff',
     day_closed: 'day is closed',
@@ -10008,10 +10134,19 @@ document.addEventListener('submit', (event) => {
         password: value('password'),
       }),
     }).then((result) => {
-      if (result.clientSecret) {
-        setAppError('The card requires customer authentication before the charge can complete.');
+      if (result.clientSecret || result.status === 'requires_action') {
+        setAppError(
+          'The card requires customer authentication before the charge can complete. The invoice remains unpaid and the attempt is listed as requiring action.',
+        );
         return;
       }
+      if (result.status === 'processing') {
+        setSuccess(
+          'The saved-card payment was submitted and is processing. The invoice remains open until Stripe confirms payment.',
+        );
+        return;
+      }
+      if (result.status === 'succeeded') setSuccess('Saved-card payment completed and the invoice was reconciled.');
       return openInvoice(value('invoiceId'));
     }).catch((error) => setAppError(friendly(error)));
   }
@@ -10658,6 +10793,24 @@ document.addEventListener('click', (event) => {
   if (actionName === 'customer-edit') { document.querySelector<HTMLDetailsElement>('[data-customer-edit]')?.setAttribute('open', ''); }
   if (actionName === 'request-close') { const detail = document.querySelector<HTMLElement>('[data-admin-request-detail]'); if (detail) { detail.hidden = true; detail.innerHTML = ''; } }
   if (actionName === 'customer-open') void loadView('customers').then(() => openCustomer(id)).catch((error) => setAppError(friendly(error)));
+  if (actionName === 'automatic-payments-toggle') {
+    setAppError();
+    const enabled = target.dataset.enabled === 'true';
+    void api<{ automaticPayments?: Record<string, unknown> }>('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'set_automatic_payments', customerId: id, enabled }),
+    })
+      .then(() => {
+        setSuccess(
+          enabled
+            ? 'Automatic payments enabled. No charge was initiated.'
+            : 'Automatic payments disabled. Manual invoice payments remain available.',
+        );
+        return openCustomer(id);
+      })
+      .catch((error) => setAppError(friendly(error)));
+    return;
+  }
   if (actionName === 'benefit-preview') void previewCustomerBenefit(id, target.dataset.code ?? 'FRIENDS15');
   if (actionName === 'benefit-apply') void applyCustomerBenefit(id, target.dataset.code ?? 'FRIENDS15');
   if (actionName === 'benefit-remove') void removeCustomerBenefit(id, target.dataset.benefitId ?? '');

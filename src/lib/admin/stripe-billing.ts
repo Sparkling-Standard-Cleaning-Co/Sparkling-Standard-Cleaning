@@ -1,6 +1,7 @@
 import { AdminAuthError, audit, type AdminActor } from './operations.ts';
 import type { D1Database } from './d1.ts';
-import { beginRefund, completeRefund, failRefund } from './refunds.ts';
+import { beginRefund, completeRefund, failRefund, recomputeInvoiceFinancials } from './refunds.ts';
+import { authorizeOffSessionCharge } from './automatic-payments.ts';
 import { createInvoicePayUrl, verifyInvoicePayToken } from '../tips/token.ts';
 import { normalizeTipCents, tipsEnabled } from '../../config/tips.ts';
 
@@ -707,6 +708,162 @@ export async function recordSavedCardSetup(
   return { saved: true };
 }
 
+function metadataObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'string' || !value.trim()) return {};
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+async function stripePaymentIntentResponse(
+  env: StripeBillingEnv,
+  form: URLSearchParams,
+  idempotencyKey: string,
+): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {
+  const key = env.STRIPE_SECRET_KEY?.trim();
+  if (!key) throw new AdminAuthError(503, 'stripe_not_configured');
+  const response = await fetch('https://api.stripe.com/v1/payment_intents', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${key}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Idempotency-Key': idempotencyKey,
+    } as HeadersInit,
+    body: form,
+    signal: AbortSignal.timeout(15_000),
+  });
+  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  return { ok: response.ok, status: response.status, data };
+}
+
+async function updatePendingOffSession(
+  db: D1Database,
+  paymentId: string,
+  providerStatus: string,
+  paymentIntentId: string,
+): Promise<void> {
+  const payment = await db
+    .prepare('SELECT id, metadata_json FROM payments WHERE id = ? LIMIT 1')
+    .bind(paymentId)
+    .first<Record<string, unknown>>();
+  if (!payment) return;
+  const metadata = metadataObject(payment.metadata_json);
+  metadata.provider_status = providerStatus;
+  if (paymentIntentId) metadata.payment_intent_id = paymentIntentId;
+  await db
+    .prepare(
+      `UPDATE payments
+       SET stripe_payment_intent_id = COALESCE(NULLIF(stripe_payment_intent_id, ''), ?),
+           metadata_json = ?
+       WHERE id = ? AND status = 'pending'`,
+    )
+    .bind(paymentIntentId, JSON.stringify(metadata), paymentId)
+    .run();
+}
+
+async function markOffSessionPaymentFailed(
+  db: D1Database,
+  paymentId: string,
+  errorCode: string,
+  actorUserId: string | null,
+  paymentIntentId = '',
+): Promise<void> {
+  const payment = await db
+    .prepare('SELECT * FROM payments WHERE id = ? LIMIT 1')
+    .bind(paymentId)
+    .first<Record<string, unknown>>();
+  if (!payment) return;
+  const currentStatus = String(payment.status ?? '');
+  if (currentStatus === 'succeeded' || currentStatus === 'failed') return;
+  const metadata = metadataObject(payment.metadata_json);
+  metadata.provider_status = 'failed';
+  metadata.error_code = errorCode.slice(0, 120);
+  metadata.failed_at = new Date().toISOString();
+  await db
+    .prepare(
+      `UPDATE payments
+       SET status = 'failed',
+           stripe_payment_intent_id = COALESCE(NULLIF(stripe_payment_intent_id, ''), ?),
+           metadata_json = ?
+       WHERE id = ? AND status = 'pending'`,
+    )
+    .bind(paymentIntentId, JSON.stringify(metadata), paymentId)
+    .run();
+  const invoiceId = String(payment.invoice_id ?? metadata.invoice_id ?? '');
+  if (invoiceId) {
+    await audit(db, {
+      actorUserId,
+      action: 'invoice.off_session_failed',
+      entityType: 'invoice',
+      entityId: invoiceId,
+      detail: `${paymentId}:${metadata.error_code}`,
+    });
+  }
+}
+
+async function completeOffSessionPayment(
+  db: D1Database,
+  payment: Record<string, unknown>,
+  paymentIntentId: string,
+  actorUserId: string | null,
+  source: 'admin' | 'webhook',
+): Promise<{ paymentId: string; duplicate: boolean }> {
+  const paymentId = String(payment.id ?? '');
+  const currentStatus = String(payment.status ?? '');
+  if (currentStatus === 'succeeded' || !['pending', 'failed'].includes(currentStatus)) {
+    return { paymentId, duplicate: true };
+  }
+  const metadata = metadataObject(payment.metadata_json);
+  metadata.provider_status = 'succeeded';
+  metadata.reconciled_by = source;
+  metadata.reconciled_at = new Date().toISOString();
+  const receivedAt = String(payment.received_at ?? '') || new Date().toISOString();
+  const amount = Math.max(0, Number(payment.amount_cents) || 0);
+  await db
+    .prepare(
+      `UPDATE payments
+       SET status = 'succeeded',
+           service_cents = CASE WHEN service_cents > 0 THEN service_cents ELSE ? END,
+           stripe_payment_intent_id = COALESCE(NULLIF(stripe_payment_intent_id, ''), ?),
+           received_at = COALESCE(received_at, ?),
+           metadata_json = ?
+       WHERE id = ? AND status IN ('pending', 'failed')`,
+    )
+    .bind(amount, paymentIntentId, receivedAt, JSON.stringify(metadata), paymentId)
+    .run();
+  const invoiceId = String(payment.invoice_id ?? metadata.invoice_id ?? '');
+  if (invoiceId) {
+    await recomputeInvoiceFinancials(db, invoiceId);
+  }
+  const authorizationId = String(metadata.authorization_id ?? '');
+  if (authorizationId) {
+    const now = new Date().toISOString();
+    await db
+      .prepare(
+        `UPDATE payment_authorizations
+         SET status = 'used', used_at = COALESCE(used_at, ?), updated_at = ?
+         WHERE id = ? AND status = 'active'`,
+      )
+      .bind(now, now, authorizationId)
+      .run();
+  }
+  if (invoiceId) {
+    await audit(db, {
+      actorUserId,
+      action: 'invoice.off_session_paid',
+      entityType: 'invoice',
+      entityId: invoiceId,
+      detail: authorizationId || paymentId,
+    });
+  }
+  return { paymentId, duplicate: false };
+}
+
 export async function chargeInvoiceWithAuthorization(
   db: D1Database,
   actor: AdminActor,
@@ -714,80 +871,245 @@ export async function chargeInvoiceWithAuthorization(
   authorizationId: string,
   env: StripeBillingEnv,
 ): Promise<{ paymentId: string; status: string; clientSecret?: string }> {
-  if (env.ADMIN_STRIPE_OFF_SESSION_ENABLED !== 'true') throw new AdminAuthError(503, 'off_session_disabled');
-  const invoice = await db.prepare('SELECT * FROM invoices WHERE id = ? LIMIT 1').bind(invoiceId).first<Record<string, unknown>>();
-  if (!invoice) throw new AdminAuthError(404, 'invoice_not_found');
-  const auth = await db
-    .prepare(
-      `SELECT pa.*, spm.stripe_customer_id, spm.stripe_payment_method_id
-       FROM payment_authorizations pa
-       LEFT JOIN saved_payment_methods spm ON spm.id = pa.saved_payment_method_id
-       WHERE pa.id = ? AND pa.customer_id = ? AND pa.status = 'active' LIMIT 1`,
-    )
-    .bind(authorizationId, invoice.customer_id)
-    .first<Record<string, unknown>>();
-  if (!auth || !auth.stripe_payment_method_id) throw new AdminAuthError(409, 'valid_authorization_not_found');
-  const balance = Number(invoice.balance_cents) || 0;
-  if (balance <= 0) throw new AdminAuthError(409, 'invoice_paid');
-  if (balance > Number(auth.max_amount_cents)) throw new AdminAuthError(409, 'authorization_amount_exceeded');
-  if (Number(auth.charge_after_service) !== 1) throw new AdminAuthError(409, 'authorization_not_for_after_service');
-  if (invoice.property_id && auth.property_id && invoice.property_id !== auth.property_id) {
-    throw new AdminAuthError(409, 'authorization_property_mismatch');
+  if (env.ADMIN_STRIPE_OFF_SESSION_ENABLED !== 'true') {
+    throw new AdminAuthError(503, 'off_session_disabled');
   }
-  const idempotencyKey = `stripe-offsession:${invoiceId}:${balance}:${authorizationId}`;
-  const previous = await db.prepare('SELECT id FROM payments WHERE idempotency_key = ? LIMIT 1').bind(idempotencyKey).first<{ id: string }>();
-  if (previous) return { paymentId: previous.id, status: 'succeeded' };
+  const invoice = await db
+    .prepare('SELECT * FROM invoices WHERE id = ? LIMIT 1')
+    .bind(invoiceId)
+    .first<Record<string, unknown>>();
+  if (!invoice) throw new AdminAuthError(404, 'invoice_not_found');
+  if (actor.role !== 'owner') {
+    if (!actor.branchId || String(invoice.branch_id ?? '') !== actor.branchId) {
+      throw new AdminAuthError(403, 'forbidden');
+    }
+  }
+  const attemptRows = await db
+    .prepare(
+      `SELECT id, status, stripe_payment_intent_id, metadata_json
+       FROM payments
+       WHERE invoice_id = ? AND provider = 'stripe' AND idempotency_key LIKE ?
+       ORDER BY created_at DESC`,
+    )
+    .bind(invoiceId, `stripe-offsession:${invoiceId}:%`)
+    .all<Record<string, unknown>>();
+  const existingRows = attemptRows.results ?? [];
+  const existingSucceeded = existingRows.find((row) => String(row.status) === 'succeeded');
+  if (existingSucceeded) {
+    return { paymentId: String(existingSucceeded.id), status: 'succeeded' };
+  }
+  const allowed = await authorizeOffSessionCharge(db, actor, invoice, authorizationId);
+  const balance = Math.max(0, Number(invoice.balance_cents) || 0);
+  const existingPending = existingRows.find((row) => String(row.status) === 'pending');
+  if (existingPending) {
+    const metadata = metadataObject(existingPending.metadata_json);
+    const providerStatus = String(metadata.provider_status ?? 'pending');
+    return {
+      paymentId: String(existingPending.id),
+      status:
+        providerStatus === 'requires_action'
+          ? 'requires_action'
+          : providerStatus === 'processing'
+            ? 'processing'
+            : 'pending',
+    };
+  }
+  const attempt = existingRows.filter((row) => String(row.status) === 'failed').length + 1;
+  const idempotencyKey = `stripe-offsession:${invoiceId}:${balance}:${authorizationId}:${attempt}`;
+  const paymentId = `payment_${crypto.randomUUID()}`;
+  const initialMetadata = {
+    source: 'off_session',
+    provider_status: 'pending',
+    invoice_id: invoiceId,
+    authorization_id: authorizationId,
+    payment_id: paymentId,
+    attempt,
+    service_amount_cents: balance,
+    tip_cents: 0,
+  };
+  try {
+    await db
+      .prepare(
+        `INSERT INTO payments
+         (id, branch_id, customer_id, invoice_id, appointment_id, provider, status, amount_cents,
+          service_cents, tip_cents, currency, stripe_customer_id, idempotency_key,
+          created_by_admin_user_id, metadata_json)
+         VALUES (?, ?, ?, ?, ?, 'stripe', 'pending', ?, ?, 0, 'USD', ?, ?, ?, ?)`,
+      )
+      .bind(
+        paymentId,
+        invoice.branch_id ?? null,
+        invoice.customer_id,
+        invoiceId,
+        invoice.appointment_id ?? null,
+        balance,
+        balance,
+        allowed.stripeCustomerId,
+        idempotencyKey,
+        actor.id,
+        JSON.stringify(initialMetadata),
+      )
+      .run();
+  } catch {
+    const raced = await db
+      .prepare(
+        `SELECT id, status, metadata_json FROM payments
+         WHERE invoice_id = ? AND provider = 'stripe' AND idempotency_key LIKE ?
+         ORDER BY created_at DESC`,
+      )
+      .bind(invoiceId, `stripe-offsession:${invoiceId}:%`)
+      .all<Record<string, unknown>>();
+    const rows = raced.results ?? [];
+    const winner = rows.find((row) => String(row.status) === 'succeeded') ?? rows.find((row) => String(row.status) === 'pending');
+    if (winner) {
+      if (String(winner.status) === 'succeeded') {
+        return { paymentId: String(winner.id), status: 'succeeded' };
+      }
+      const metadata = metadataObject(winner.metadata_json);
+      return { paymentId: String(winner.id), status: String(metadata.provider_status ?? 'pending') };
+    }
+    throw new AdminAuthError(409, 'payment_attempt_conflict');
+  }
+
   const form = new URLSearchParams();
   form.set('amount', String(balance));
   form.set('currency', 'usd');
-  form.set('customer', String(auth.stripe_customer_id ?? ''));
-  form.set('payment_method', String(auth.stripe_payment_method_id));
+  form.set('customer', allowed.stripeCustomerId);
+  form.set('payment_method', allowed.stripePaymentMethodId);
   form.set('off_session', 'true');
   form.set('confirm', 'true');
   form.set('metadata[invoice_id]', invoiceId);
   form.set('metadata[authorization_id]', authorizationId);
-  let intent: Record<string, unknown>;
+  form.set('metadata[payment_id]', paymentId);
+  form.set('metadata[source]', 'off_session');
+  form.set('metadata[attempt]', String(attempt));
+  let result: { ok: boolean; status: number; data: Record<string, unknown> };
   try {
-    intent = await stripeRequest(env, 'payment_intents', form, idempotencyKey);
+    result = await stripePaymentIntentResponse(env, form, idempotencyKey);
   } catch (error) {
-    throw error;
+    if (error instanceof AdminAuthError && error.code === 'stripe_not_configured') {
+      await markOffSessionPaymentFailed(db, paymentId, 'stripe_not_configured', actor.id);
+      throw error;
+    }
+    await markOffSessionPaymentFailed(db, paymentId, 'provider_unreachable', actor.id);
+    throw new AdminAuthError(502, 'stripe_unreachable');
   }
-  const status = String(intent.status ?? '');
-  if (status !== 'succeeded') {
-    return { paymentId: '', status, ...(intent.client_secret ? { clientSecret: String(intent.client_secret) } : {}) };
+  if (!result.ok) {
+    const error = (result.data.error ?? {}) as Record<string, unknown>;
+    const code = String(error.code ?? error.message ?? 'stripe_failed').slice(0, 120);
+    const errorIntent =
+      error.payment_intent && typeof error.payment_intent === 'object'
+        ? (error.payment_intent as Record<string, unknown>)
+        : null;
+    const intentId = String(errorIntent?.id ?? '');
+    if (code === 'authentication_required') {
+      await updatePendingOffSession(db, paymentId, 'requires_action', intentId);
+      await audit(db, {
+        actorUserId: actor.id,
+        action: 'invoice.off_session_authentication_required',
+        entityType: 'invoice',
+        entityId: invoiceId,
+        detail: `${paymentId}:${authorizationId}`,
+      });
+      const clientSecret = String(errorIntent?.client_secret ?? '');
+      return {
+        paymentId,
+        status: 'requires_action',
+        ...(clientSecret ? { clientSecret } : {}),
+      };
+    }
+    await markOffSessionPaymentFailed(db, paymentId, code, actor.id, intentId);
+    if (result.status === 402 || result.status === 400) {
+      throw new AdminAuthError(402, code === 'stripe_failed' ? 'off_session_failed' : code);
+    }
+    throw new AdminAuthError(502, code === 'stripe_failed' ? 'off_session_failed' : code);
   }
-  const paymentId = `payment_${crypto.randomUUID()}`;
-  await db
-    .prepare(
-      `INSERT INTO payments
-       (id, branch_id, customer_id, invoice_id, provider, status, amount_cents, currency,
-        stripe_customer_id, stripe_payment_intent_id, idempotency_key, received_at,
-        created_by_admin_user_id, metadata_json)
-       VALUES (?, ?, ?, ?, 'stripe', 'succeeded', ?, 'USD', ?, ?, ?, ?, ?, ?)`,
-    )
-    .bind(
+  const status = String(result.data.status ?? '');
+  const paymentIntentId = String(result.data.id ?? '');
+  const clientSecret = String(result.data.client_secret ?? '');
+  if (status === 'succeeded') {
+    const pending = await db
+      .prepare('SELECT * FROM payments WHERE id = ? LIMIT 1')
+      .bind(paymentId)
+      .first<Record<string, unknown>>();
+    if (pending) await completeOffSessionPayment(db, pending, paymentIntentId, actor.id, 'admin');
+    return { paymentId, status: 'succeeded' };
+  }
+  if (status === 'requires_action') {
+    await updatePendingOffSession(db, paymentId, 'requires_action', paymentIntentId);
+    await audit(db, {
+      actorUserId: actor.id,
+      action: 'invoice.off_session_authentication_required',
+      entityType: 'invoice',
+      entityId: invoiceId,
+      detail: `${paymentId}:${authorizationId}`,
+    });
+    return {
       paymentId,
-      invoice.branch_id ?? null,
-      invoice.customer_id,
-      invoiceId,
-      balance,
-      String(auth.stripe_customer_id ?? ''),
-      String(intent.id ?? ''),
-      idempotencyKey,
-      new Date().toISOString(),
-      actor.id,
-      JSON.stringify({ authorization_id: authorizationId, source: 'off_session' }),
-    )
-    .run();
-  const paid = Number(invoice.amount_paid_cents) + balance;
-  await db
-    .prepare("UPDATE invoices SET amount_paid_cents = ?, balance_cents = 0, status = 'paid', payment_url = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-    .bind(paid, invoiceId)
-    .run();
-  await db
-    .prepare("UPDATE payment_authorizations SET status = 'used', used_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-    .bind(authorizationId)
-    .run();
-  await audit(db, { actorUserId: actor.id, action: 'invoice.off_session_paid', entityType: 'invoice', entityId: invoiceId, detail: authorizationId });
-  return { paymentId, status };
+      status: 'requires_action',
+      ...(clientSecret ? { clientSecret } : {}),
+    };
+  }
+  if (status === 'processing') {
+    await updatePendingOffSession(db, paymentId, 'processing', paymentIntentId);
+    await audit(db, {
+      actorUserId: actor.id,
+      action: 'invoice.off_session_processing',
+      entityType: 'invoice',
+      entityId: invoiceId,
+      detail: `${paymentId}:${authorizationId}`,
+    });
+    return { paymentId, status: 'processing' };
+  }
+  await markOffSessionPaymentFailed(db, paymentId, status || 'failed', actor.id, paymentIntentId);
+  throw new AdminAuthError(402, 'off_session_failed');
+}
+
+export async function reconcileOffSessionPaymentIntent(
+  db: D1Database,
+  eventType: string,
+  object: {
+    id?: string;
+    status?: string;
+    metadata?: Record<string, string>;
+    last_payment_error?: { code?: string };
+  },
+): Promise<{ matched: boolean; status: string; duplicate?: boolean }> {
+  const metadata = object.metadata ?? {};
+  if (String(metadata.source ?? '') !== 'off_session') {
+    return { matched: false, status: 'ignored' };
+  }
+  const paymentId = String(metadata.payment_id ?? '');
+  const paymentIntentId = String(object.id ?? '');
+  let payment = paymentId
+    ? await db
+        .prepare('SELECT * FROM payments WHERE id = ? LIMIT 1')
+        .bind(paymentId)
+        .first<Record<string, unknown>>()
+    : null;
+  if (!payment && paymentIntentId) {
+    payment = await db
+      .prepare(
+        "SELECT * FROM payments WHERE stripe_payment_intent_id = ? AND provider = 'stripe' LIMIT 1",
+      )
+      .bind(paymentIntentId)
+      .first<Record<string, unknown>>();
+  }
+  if (!payment) return { matched: false, status: 'unmatched' };
+  if (eventType === 'payment_intent.succeeded') {
+    if (String(payment.status) === 'succeeded') {
+      return { matched: true, status: 'succeeded', duplicate: true };
+    }
+    const result = await completeOffSessionPayment(db, payment, paymentIntentId, null, 'webhook');
+    return { matched: true, status: 'succeeded', duplicate: result.duplicate };
+  }
+  if (eventType === 'payment_intent.payment_failed' || eventType === 'payment_intent.canceled') {
+    const current = String(payment.status ?? '');
+    if (current === 'succeeded') return { matched: true, status: 'succeeded', duplicate: true };
+    if (current === 'failed') return { matched: true, status: 'failed', duplicate: true };
+    const errorCode = String(object.last_payment_error?.code ?? object.status ?? 'failed');
+    await markOffSessionPaymentFailed(db, String(payment.id), errorCode, null, paymentIntentId);
+    return { matched: true, status: 'failed' };
+  }
+  return { matched: true, status: 'ignored' };
 }
