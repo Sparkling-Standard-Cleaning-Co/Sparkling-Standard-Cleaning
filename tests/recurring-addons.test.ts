@@ -14,10 +14,13 @@ import {
 import { createRecurring, listRecurring } from '../src/lib/admin/scheduling.ts';
 import {
   addRecurringPlanAddon,
+  captureRecurringPlanAppointmentSnapshots,
   listRecurringPlanAddons,
+  parseRecurringVisitSnapshot,
   recurringPlanInvoiceLines,
   removeRecurringPlanAddon,
   replaceRecurringPlanAddon,
+  setRecurringPlanAddonTaxTreatment,
 } from '../src/lib/admin/recurring-addons.ts';
 import {
   syncRecurringPlan,
@@ -279,6 +282,49 @@ test('recurring scheduling includes add-on duration without baking it into the b
   assert.equal(Number(storedPlan.duration_minutes), 180);
   assert.equal(Number(storedPlan.first_duration_minutes), 180);
 
+  const beforeAdd = base.db.raw
+    .prepare('SELECT id, duration_minutes, start_at, end_at, notes, recurring_snapshot_json FROM appointments WHERE recurring_plan_id = ? ORDER BY start_at')
+    .all(base.planId) as Array<Record<string, unknown>>;
+  assert.ok(beforeAdd.length > 1);
+  assert.ok(beforeAdd.every((row) => Number(row.duration_minutes) === 220));
+  assert.ok(beforeAdd.every((row) => parseRecurringVisitSnapshot(String(row.recurring_snapshot_json))?.totalPriceCents === 28500));
+  const eventCountBefore = events.size;
+  await addRecurringPlanAddon(base.db, base.actor, {
+    planId: base.planId,
+    name: 'Engine Bay Wipe Down',
+    quantity: 1,
+    unitPriceCents: 2500,
+    durationMinutes: 10,
+    taxTreatment: 'unresolved',
+  });
+  let providerCalls = 0;
+  const forbidden = async () => {
+    providerCalls += 1;
+    throw new Error('routine sync must not touch capacity or calendar for confirmed appointments');
+  };
+  const preservedSync = await syncRecurringPlan({} as never, base.db, base.actor, base.planId, {
+    now: new Date(),
+    deps: {
+      availability: forbidden as never,
+      findEvent: forbidden as never,
+      inspectEvent: forbidden as never,
+      createEvent: forbidden as never,
+      updateEvent: forbidden as never,
+      deleteEvent: forbidden as never,
+    },
+  });
+  assert.equal(preservedSync.ok, true);
+  assert.equal(preservedSync.created, 0);
+  assert.equal(preservedSync.updated, 0);
+  assert.equal(providerCalls, 0, 'adding a service to an existing plan must not overbook or touch calendar capacity');
+  assert.equal(events.size, eventCountBefore);
+  const afterAdd = base.db.raw
+    .prepare('SELECT id, duration_minutes, start_at, end_at, notes, recurring_snapshot_json FROM appointments WHERE recurring_plan_id = ? ORDER BY start_at')
+    .all(base.planId) as Array<Record<string, unknown>>;
+  assert.deepEqual(afterAdd, beforeAdd, 'confirmed appointments keep their time, duration, notes and billing snapshot');
+  const activeAfterAdd = await listRecurringPlanAddons(base.db, base.planId);
+  assert.equal(activeAfterAdd.length, 2, 'future scheduling configuration includes the new service');
+
   await assert.rejects(
     () =>
       addRecurringPlanAddon(base.db, base.actor, {
@@ -292,23 +338,23 @@ test('recurring scheduling includes add-on duration without baking it into the b
   );
 });
 
-test('recurring completed-visit invoice itemizes the base cleaning and each add-on without guessing tax', async () => {
+test('recurring completed-visit invoice uses the immutable appointment snapshot despite later add-on or price changes', async () => {
   const base = await fixture();
-  await addRecurringPlanAddon(base.db, base.actor, {
+  const first = await addRecurringPlanAddon(base.db, base.actor, {
     planId: base.planId,
     name: 'Vehicle Interior Refresh',
     quantity: 1,
     unitPriceCents: 5000,
     durationMinutes: 20,
-    taxTreatment: 'unresolved',
+    taxTreatment: 'exempt',
   });
-  await addRecurringPlanAddon(base.db, base.actor, {
+  const second = await addRecurringPlanAddon(base.db, base.actor, {
     planId: base.planId,
     name: 'Vehicle Interior Refresh',
     quantity: 1,
     unitPriceCents: 5000,
     durationMinutes: 20,
-    taxTreatment: 'unresolved',
+    taxTreatment: 'exempt',
   });
   const serviceDate = todayCentral();
   const appointmentId = `appt_${crypto.randomUUID()}`;
@@ -330,6 +376,31 @@ test('recurring completed-visit invoice itemizes the base cleaning and each add-
       new Date(start.getTime() + 220 * 60_000).toISOString(),
       `TEST-INVOICE-${crypto.randomUUID()}`,
     );
+  assert.equal(await captureRecurringPlanAppointmentSnapshots(base.db, base.planId), 1);
+  const frozen = base.db.raw
+    .prepare('SELECT recurring_snapshot_json FROM appointments WHERE id = ?')
+    .get(appointmentId) as { recurring_snapshot_json: string };
+  const snapshot = parseRecurringVisitSnapshot(frozen.recurring_snapshot_json);
+  assert.ok(snapshot);
+  assert.equal(snapshot.basePriceCents, 18500);
+  assert.equal(snapshot.totalPriceCents, 28500);
+  assert.equal(snapshot.addonTotalCents, 10000);
+  assert.equal(snapshot.addonDurationMinutes, 40);
+  assert.equal(snapshot.totalDurationMinutes, 220);
+  assert.equal(snapshot.addons.length, 2);
+  assert.ok(snapshot.addons.every((addon) => addon.taxTreatment === 'exempt' && addon.unitPriceCents === 5000));
+  assert.equal(snapshot.taxResolutionRequired, false);
+
+  // Prospectively change and remove add-ons and change the base price after the visit snapshot exists.
+  await replaceRecurringPlanAddon(base.db, base.actor, {
+    addonId: first.addon.id,
+    unitPriceCents: 7000,
+    durationMinutes: 30,
+    taxTreatment: 'taxable',
+  });
+  await removeRecurringPlanAddon(base.db, base.actor, { addonId: second.addon.id });
+  base.db.raw.prepare('UPDATE recurring_plans SET ongoing_price_cents = 99900 WHERE id = ?').run(base.planId);
+
   const response = await bookingsPost({
     request: new Request('https://example.test/api/admin/bookings', {
       method: 'POST',
@@ -347,12 +418,28 @@ test('recurring completed-visit invoice itemizes the base cleaning and each add-
   assert.equal(body.ok, true);
   assert.equal(body.invoice.totalCents, 28500);
   const invoice = base.db.raw
-    .prepare('SELECT subtotal_cents, tax_cents, total_cents, service_date FROM invoices WHERE id = ?')
-    .get(body.invoice.id) as { subtotal_cents: number; tax_cents: number; total_cents: number; service_date: string };
+    .prepare('SELECT subtotal_cents, tax_cents, total_cents, service_date, recurring_snapshot_json, tax_snapshot_json FROM invoices WHERE id = ?')
+    .get(body.invoice.id) as {
+      subtotal_cents: number;
+      tax_cents: number;
+      total_cents: number;
+      service_date: string;
+      recurring_snapshot_json: string;
+      tax_snapshot_json: string;
+    };
   assert.equal(Number(invoice.subtotal_cents), 28500);
   assert.equal(Number(invoice.tax_cents), 0);
   assert.equal(Number(invoice.total_cents), 28500);
   assert.equal(invoice.service_date, serviceDate);
+  assert.equal(invoice.recurring_snapshot_json, frozen.recurring_snapshot_json);
+  const taxSnapshot = JSON.parse(invoice.tax_snapshot_json) as { taxCalculated: boolean; taxResolutionRequired: boolean; addons: Array<{ taxTreatment: string }> };
+  assert.equal(taxSnapshot.taxCalculated, false);
+  assert.equal(taxSnapshot.taxResolutionRequired, false);
+  assert.ok(taxSnapshot.addons.every((addon) => addon.taxTreatment === 'exempt'));
+  const afterInvoice = base.db.raw
+    .prepare('SELECT recurring_snapshot_json FROM appointments WHERE id = ?')
+    .get(appointmentId) as { recurring_snapshot_json: string };
+  assert.equal(afterInvoice.recurring_snapshot_json, frozen.recurring_snapshot_json);
   const lines = base.db.raw
     .prepare('SELECT kind, description, quantity, unit_amount_cents, total_cents FROM invoice_lines WHERE invoice_id = ? ORDER BY sort_order')
     .all(body.invoice.id) as Array<{ kind: string; description: string; quantity: number; unit_amount_cents: number; total_cents: number }>;
@@ -366,4 +453,104 @@ test('recurring completed-visit invoice itemizes the base cleaning and each add-
     ],
   );
   assert.equal(lines.some((line) => line.kind === 'tax'), false);
+});
+
+test('unresolved add-on tax treatment blocks invoice finalization until resolved, without changing price or scope', async () => {
+  const base = await fixture();
+  const added = await addRecurringPlanAddon(base.db, base.actor, {
+    planId: base.planId,
+    name: 'Vehicle Interior Refresh',
+    quantity: 1,
+    unitPriceCents: 5000,
+    durationMinutes: 20,
+    taxTreatment: 'unresolved',
+  });
+  const serviceDate = todayCentral();
+  const appointmentId = `appt_${crypto.randomUUID()}`;
+  const start = new Date(`${serviceDate}T15:00:00.000Z`);
+  base.db.raw
+    .prepare(
+      `INSERT INTO appointments
+       (id, branch_id, customer_id, property_id, recurring_plan_id, status, start_at, end_at,
+        timezone, duration_minutes, crew_size, source, reference, notes)
+       VALUES (?, 'branch_pensacola', ?, ?, ?, 'completed', ?, ?, 'America/Chicago', 200, 1,
+               'recurring', ?, '')`,
+    )
+    .run(
+      appointmentId,
+      base.customerId,
+      base.propertyId,
+      base.planId,
+      start.toISOString(),
+      new Date(start.getTime() + 200 * 60_000).toISOString(),
+      `TEST-TAX-${crypto.randomUUID()}`,
+    );
+  await captureRecurringPlanAppointmentSnapshots(base.db, base.planId);
+  const beforeRaw = (base.db.raw
+    .prepare('SELECT recurring_snapshot_json FROM appointments WHERE id = ?')
+    .get(appointmentId) as { recurring_snapshot_json: string }).recurring_snapshot_json;
+  const before = parseRecurringVisitSnapshot(beforeRaw);
+  assert.equal(before?.taxResolutionRequired, true);
+  assert.equal(before?.totalPriceCents, 23500);
+  assert.equal(before?.totalDurationMinutes, 200);
+
+  const blocked = await bookingsPost({
+    request: new Request('https://example.test/api/admin/bookings', {
+      method: 'POST',
+      headers: {
+        Cookie: `ss_ops=${base.session.token}`,
+        'X-CSRF-Token': base.session.csrf,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'invoice_job', appointmentId, paymentLink: false }),
+    }),
+    env: { DB: base.db } as never,
+  });
+  assert.equal(blocked.status, 409);
+  const blockedBody = (await blocked.json()) as { error: string };
+  assert.equal(blockedBody.error, 'recurring_addon_tax_unresolved');
+  assert.equal(
+    (base.db.raw.prepare('SELECT COUNT(*) AS n FROM invoices WHERE appointment_id = ?').get(appointmentId) as { n: number }).n,
+    0,
+  );
+
+  const resolved = await setRecurringPlanAddonTaxTreatment(base.db, base.actor, {
+    addonId: added.addon.id,
+    taxTreatment: 'taxable',
+  });
+  assert.equal(resolved.resolvedVisits, 1);
+  const after = parseRecurringVisitSnapshot((base.db.raw
+    .prepare('SELECT recurring_snapshot_json FROM appointments WHERE id = ?')
+    .get(appointmentId) as { recurring_snapshot_json: string }).recurring_snapshot_json);
+  assert.equal(after?.taxResolutionRequired, false);
+  assert.equal(after?.totalPriceCents, before?.totalPriceCents);
+  assert.equal(after?.totalDurationMinutes, before?.totalDurationMinutes);
+  assert.equal(after?.addons[0]?.name, before?.addons[0]?.name);
+  assert.equal(after?.addons[0]?.unitPriceCents, before?.addons[0]?.unitPriceCents);
+  assert.equal(after?.addons[0]?.taxTreatment, 'taxable');
+
+  const allowed = await bookingsPost({
+    request: new Request('https://example.test/api/admin/bookings', {
+      method: 'POST',
+      headers: {
+        Cookie: `ss_ops=${base.session.token}`,
+        'X-CSRF-Token': base.session.csrf,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ action: 'invoice_job', appointmentId, paymentLink: false }),
+    }),
+    env: { DB: base.db } as never,
+  });
+  assert.equal(allowed.status, 200);
+  const allowedBody = (await allowed.json()) as { invoice: { id: string; totalCents: number } };
+  assert.equal(allowedBody.invoice.totalCents, 23500);
+  const invoice = base.db.raw
+    .prepare('SELECT tax_cents, recurring_snapshot_json FROM invoices WHERE id = ?')
+    .get(allowedBody.invoice.id) as { tax_cents: number; recurring_snapshot_json: string };
+  assert.equal(Number(invoice.tax_cents), 0);
+  assert.equal(parseRecurringVisitSnapshot(invoice.recurring_snapshot_json)?.addons[0]?.taxTreatment, 'taxable');
+  const lines = base.db.raw
+    .prepare('SELECT kind FROM invoice_lines WHERE invoice_id = ? ORDER BY sort_order')
+    .all(allowedBody.invoice.id) as Array<{ kind: string }>;
+  assert.deepEqual(lines.map((line) => line.kind), ['service', 'extra']);
 });

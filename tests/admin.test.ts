@@ -1462,7 +1462,7 @@ test('signed payment authorization gates saved-card setup and off-session chargi
     const invoice = await createInvoice(db, actor, {
       customerId: customer.id,
       serviceCode: 'residential-cleaning',
-      serviceDate: new Date().toISOString().slice(0, 10),
+      serviceDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()),
       lines: [{ kind: 'service', description: 'After-service charge', quantity: 1, unitAmountCents: 9000, totalCents: 9000 }],
     });
     const charged = await chargeInvoiceWithAuthorization(db, actor, invoice.id, authorization.id, {

@@ -65,6 +65,19 @@ class TestD1 implements D1Database {
   }
 }
 
+function todayCentral(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T12:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
 function migratedDb(): TestD1 {
   const db = new TestD1();
   db.raw.exec('PRAGMA foreign_keys = ON');
@@ -129,7 +142,7 @@ async function fixture(): Promise<Fixture> {
     )
     .run(branchId);
   const planId = `rec_${crypto.randomUUID()}`;
-  const planStart = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+  const planStart = addDays(todayCentral(), -30);
   db.raw
     .prepare(
       `INSERT INTO recurring_plans
@@ -188,7 +201,7 @@ async function grantSavedAuthorization(
     ...(authorizationKind === 'recurring'
       ? {
           recurringPlanId: base.planId,
-          firstChargeDate: new Date().toISOString().slice(0, 10),
+          firstChargeDate: todayCentral(),
         }
       : {}),
     ...(options.collectionTiming ? { collectionTiming: options.collectionTiming } : {}),
@@ -237,7 +250,7 @@ async function makeInvoice(
   } = {},
 ): Promise<{ id: string; number: string }> {
   const propertyId = options.propertyId ?? base.propertyId;
-  const serviceDate = options.serviceDate ?? new Date().toISOString().slice(0, 10);
+  const serviceDate = options.serviceDate ?? todayCentral();
   const appointmentId = `appt_${crypto.randomUUID()}`;
   const start = new Date(`${serviceDate}T15:00:00.000Z`);
   const end = new Date(start.getTime() + 120 * 60_000);
@@ -303,6 +316,7 @@ async function withFetch<T>(
 const STRIPE_ENV = {
   STRIPE_SECRET_KEY: 'sk_test_synthetic',
   ADMIN_STRIPE_OFF_SESSION_ENABLED: 'true',
+  ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED: 'true',
 };
 
 async function countRows(db: TestD1, table: string, where = '1 = 1', ...bind: unknown[]): Promise<number> {
@@ -1082,7 +1096,7 @@ test('P20 - authorization service and property scope prevents unrelated charges'
   const unscoped = await createInvoice(base.db, base.actor, {
     customerId: base.customerId,
     propertyId: base.propertyId,
-    serviceDate: new Date().toISOString().slice(0, 10),
+    serviceDate: todayCentral(),
     lines: [
       { kind: 'service', description: 'Unscoped service', quantity: 1, unitAmountCents: 15000, totalCents: 15000 },
     ],

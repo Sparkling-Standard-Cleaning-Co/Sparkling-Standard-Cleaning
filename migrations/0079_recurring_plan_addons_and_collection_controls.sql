@@ -44,3 +44,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_payments_occurrence_active
   ON payments(service_occurrence_key)
   WHERE service_occurrence_key <> ''
     AND status IN ('pending', 'succeeded', 'refunded', 'partially_refunded');
+
+-- Immutable appointment/invoice snapshots for recurring visit scope and pricing.
+-- Empty '{}' means the snapshot has not yet been captured; legacy rows remain valid.
+ALTER TABLE appointments ADD COLUMN recurring_snapshot_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE invoices ADD COLUMN recurring_snapshot_json TEXT NOT NULL DEFAULT '{}';

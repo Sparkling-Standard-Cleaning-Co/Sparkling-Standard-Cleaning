@@ -10,6 +10,7 @@ import {
   effectiveAuthorizationStatus,
 } from './automatic-payments.ts';
 import { effectiveSavedMethodStatus, loadScopedCustomer } from './payment-methods.ts';
+import { parseRecurringVisitSnapshot } from './recurring-addons.ts';
 
 export type CardChargeMode = 'invoice' | 'new_charge';
 export type CardChargeInitiator = 'manual' | 'automatic';
@@ -382,6 +383,9 @@ async function buildChargePlan(
       .bind(input.invoiceId, customerId)
       .first<Record<string, unknown>>();
     if (!invoice) throw new AdminAuthError(404, 'invoice_not_found');
+    if (parseRecurringVisitSnapshot(text(invoice.recurring_snapshot_json))?.taxResolutionRequired) {
+      reasons.push('recurring_addon_tax_unresolved');
+    }
     if (actor && actor.role !== 'owner') {
       const invoiceBranch = text(invoice.branch_id) || branchId;
       if (!actor.branchId || invoiceBranch !== actor.branchId) {
@@ -453,7 +457,8 @@ async function buildChargePlan(
   if (appointmentId) {
     appointment = await db
       .prepare(
-        `SELECT id, customer_id, property_id, status, start_at, recurring_plan_id, reference
+        `SELECT id, customer_id, property_id, status, start_at, recurring_plan_id, reference,
+                recurring_snapshot_json
          FROM appointments WHERE id = ? AND customer_id = ? LIMIT 1`,
       )
       .bind(appointmentId, customerId)
@@ -461,6 +466,9 @@ async function buildChargePlan(
     if (!appointment) {
       reasons.push('appointment_invalid');
     } else {
+      if (parseRecurringVisitSnapshot(text(appointment.recurring_snapshot_json))?.taxResolutionRequired) {
+        reasons.push('recurring_addon_tax_unresolved');
+      }
       if (
         propertyId &&
         text(appointment.property_id) &&
@@ -1413,6 +1421,12 @@ async function executeCardCharge(
 ): Promise<CardChargeResult> {
   if (env.ADMIN_STRIPE_OFF_SESSION_ENABLED !== 'true') {
     throw new AdminAuthError(503, 'off_session_disabled');
+  }
+  if (
+    initiator === 'automatic' &&
+    env.ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED !== 'true'
+  ) {
+    throw new AdminAuthError(503, 'automatic_collection_disabled');
   }
   if (initiator === 'manual') assertManualFinanceActor(actor);
   if (initiator === 'automatic' && input.mode !== 'invoice') {

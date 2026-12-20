@@ -178,12 +178,12 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
             ...(body.durationMinutes ? { durationMinutes: Number(body.durationMinutes) } : {}),
             ...(body.firstDurationMinutes ? { firstDurationMinutes: Number(body.firstDurationMinutes) } : {}),
             ...(body.crewSize ? { crewSize: Number(body.crewSize) } : {}),
+            ...(body.ongoingPrice !== undefined && body.ongoingPrice !== ''
+              ? { ongoingPriceCents: Math.max(0, Math.round(Number(body.ongoingPrice) * 100) || 0) }
+              : {}),
           },
         );
         if (!applied.ok) return json({ ...applied, ok: false }, 409);
-        if (body.ongoingPrice !== undefined && body.ongoingPrice !== '') {
-          await updateRecurring(db, actor, planId, body);
-        }
         if (requestedStatus && ['active', 'paused', 'cancelled', 'completed'].includes(requestedStatus)) {
           const status = await setRecurringStatus(
             context.env as RecurringEnv,

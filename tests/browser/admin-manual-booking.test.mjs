@@ -550,7 +550,17 @@ test('recurring admin distinguishes deferred horizon dates from owner-review fai
 test('recurring add-ons display base plus total, add through the admin form and remove prospectively', async () => {
   const { context, page } = await openAdmin();
   const operationsPosts = [];
+  const taxPosts = [];
   try {
+    await page.route('**/api/admin/payment-authorizations*', async (route) => {
+      const body = route.request().postDataJSON();
+      taxPosts.push(body);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, appointmentId: body.appointmentId, addonId: body.addonId, taxTreatment: body.taxTreatment }),
+      });
+    });
     await page.route('**/api/admin/operations*', async (route) => {
       if (route.request().method() === 'GET') {
         await route.fulfill({
@@ -601,6 +611,20 @@ test('recurring add-ons display base plus total, add through the admin form and 
                     active: 1,
                   },
                 ],
+                unresolved_taxes: [
+                  {
+                    appointmentId: 'appt_ui_tax',
+                    reference: 'TEST-UI-TAX',
+                    startAt: '2026-12-25T15:00:00.000Z',
+                    addons: [
+                      {
+                        id: 'recaddon_1',
+                        name: 'Vehicle Interior Refresh',
+                        taxTreatment: 'unresolved',
+                      },
+                    ],
+                  },
+                ],
               },
             ],
             workerRuns: [],
@@ -623,6 +647,20 @@ test('recurring add-ons display base plus total, add through the admin form and 
     assert.match(cardText, /\$185\.00 cleaning \+ \$100\.00 add-ons/);
     assert.match(cardText, /3 hr 40 min/);
     assert.match(cardText, /Vehicle Interior Refresh/);
+    assert.match(cardText, /need add-on tax treatment resolved before invoicing or collection/i);
+    assert.match(cardText, /TEST-UI-TAX/);
+
+    const taxRow = page.locator('[data-recurring-tax-row][data-appointment-id="appt_ui_tax"]');
+    await taxRow.locator('[data-recurring-visit-tax]').selectOption('exempt');
+    await taxRow.locator('[data-admin-action="recurring-resolve-tax"]').click();
+    await page.waitForFunction(() =>
+      Boolean(document.querySelector('[data-admin-success]')?.textContent?.includes('Visit add-on tax treatment resolved')),
+    );
+    assert.equal(taxPosts.length, 1);
+    assert.equal(taxPosts[0].action, 'resolve_recurring_visit_tax');
+    assert.equal(taxPosts[0].appointmentId, 'appt_ui_tax');
+    assert.equal(taxPosts[0].addonId, 'recaddon_1');
+    assert.equal(taxPosts[0].taxTreatment, 'exempt');
 
     const form = page.locator('[data-recurring-addon-form="rec_addon_ui"]');
     await page

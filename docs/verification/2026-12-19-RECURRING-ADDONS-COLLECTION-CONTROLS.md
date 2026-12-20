@@ -1,5 +1,7 @@
 # Recurring add-ons, completed-visit itemization and collection occurrence controls
 
+> Historical milestone record for commit `bdb132f`. Later final-acceptance changes add immutable appointment/invoice snapshots, tax-resolution actions and a gated-by-default automatic collection hook; see `docs/verification/2026-12-19-FINAL-BILLING-ACCEPTANCE.md`.
+
 Date: 2026-12-19
 Branch: `production-safe`
 Baseline local commit: `2398a08e0b1a3eb88fa45422e930e50a5b66867b`

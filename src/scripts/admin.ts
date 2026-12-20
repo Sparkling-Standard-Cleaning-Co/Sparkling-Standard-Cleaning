@@ -274,6 +274,14 @@ function friendly(error: unknown): string {
     authorization_already_used: 'A one-time authorization that has already been used cannot be revoked; a new authorization is required for another charge.',
     authorization_expiry_invalid: 'Enter a valid authorization expiration date.',
     authorization_expiry_in_past: 'The authorization expiration must be in the future.',
+    recurring_addon_tax_unresolved: 'Add-on tax treatment is unresolved for a recurring visit. Resolve it to Taxable or Exempt in Admin -> Recurring Plans before creating the invoice or collecting payment. No prices or scope are changed by resolving tax treatment.',
+    recurring_addon_tax_treatment_invalid: 'Choose Taxable or Exempt to resolve the add-on tax treatment.',
+    recurring_addon_tax_already_resolved: 'This add-on or visit tax treatment is already resolved. Create a replacement add-on for future visits if a different treatment is needed.',
+    recurring_addon_snapshot_not_found: 'That add-on was not found on the visit snapshot.',
+    recurring_snapshot_missing: 'The recurring visit snapshot is missing; do not guess the tax treatment.',
+    recurring_snapshot_required: 'Choose the recurring visit and add-on to resolve tax treatment.',
+    recurring_appointment_not_found: 'The recurring visit appointment was not found.',
+    recurring_addon_tax_update_failed: 'The add-on tax treatment could not be saved.',
     recurring_addon_name_required: 'Enter a name for the recurring add-on.',
     recurring_addon_quantity_invalid: 'Enter a recurring add-on quantity between 1 and 20.',
     recurring_addon_price_invalid: 'Enter a valid non-negative price for the recurring add-on.',
@@ -3934,6 +3942,7 @@ function renderRecurringPlans(
     const crew = [...new Set(String(plan.assigned_names ?? '').split(',').map((name) => name.trim()).filter(Boolean))];
     const duration = Number(plan.duration_minutes ?? 0);
     const addons = Array.isArray(plan.addons) ? (plan.addons as Array<Record<string, unknown>>) : [];
+    const unresolvedTaxes = Array.isArray(plan.unresolved_taxes) ? (plan.unresolved_taxes as Array<Record<string, unknown>>) : [];
     const addonDuration = Number(plan.addon_duration_minutes ?? 0);
     const addonTotal = Number(plan.addon_total_cents ?? 0);
     const totalDuration = duration + addonDuration;
@@ -3967,7 +3976,11 @@ function renderRecurringPlans(
         <div><span class="admin-plan-grid__label">Calendar synchronization</span><strong><span class="admin-status ${syncClass}">${esc(syncLabel)}</span></strong><span class="admin-muted">${esc(plan.updated_at ? dateTime(plan.updated_at) : '')}</span></div>
       </div>
       <p class="admin-muted">Price per visit: <strong>${esc(money(totalPriceCents))}</strong>${addonTotal > 0 ? ` (${esc(money(plan.ongoing_price_cents))} cleaning + ${esc(money(addonTotal))} add-ons)` : ''}</p>
-      ${addons.length > 0 ? `<div class="admin-plan-addons"><p class="admin-muted"><strong>Recurring add-ons</strong></p>${addons.map((addon) => `<div class="admin-record"><p><strong>${esc(String(addon.name ?? 'Add-on'))}</strong> ${Number(addon.quantity ?? 1) > 1 ? `x${esc(String(addon.quantity))}` : ''} · ${esc(money(Number(addon.unit_price_cents) || 0))} each · ${esc(durationLabel(Number(addon.duration_minutes) || 0))} · Tax: ${esc(titleCase(String(addon.tax_treatment ?? 'unresolved').replaceAll('_', ' ')))}</p>${writable ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="recurring-addon-remove" data-id="${esc(String(addon.id ?? ''))}" data-plan-id="${esc(id)}">Remove add-on</button></div>` : ''}</div>`).join('')}</div>` : ''}
+      ${addons.length > 0 ? `<div class="admin-plan-addons"><p class="admin-muted"><strong>Recurring add-ons</strong></p>${addons.map((addon) => `<div class="admin-record"><p><strong>${esc(String(addon.name ?? 'Add-on'))}</strong> ${Number(addon.quantity ?? 1) > 1 ? `x${esc(String(addon.quantity))}` : ''} · ${esc(money(Number(addon.unit_price_cents) || 0))} each · ${esc(durationLabel(Number(addon.duration_minutes) || 0))} · Tax: ${esc(titleCase(String(addon.tax_treatment ?? 'unresolved').replaceAll('_', ' ')))}</p>${writable ? `<div class="admin-actions">${String(addon.tax_treatment ?? 'unresolved') === 'unresolved' ? `<select data-recurring-addon-tax-select="${esc(String(addon.id ?? ''))}"><option value="">Choose tax treatment</option><option value="taxable">Taxable</option><option value="exempt">Exempt</option></select><button class="btn btn--secondary btn--small" type="button" data-admin-action="recurring-addon-tax" data-id="${esc(String(addon.id ?? ''))}">Set tax treatment</button>` : ''}<button class="btn btn--ghost btn--small" type="button" data-admin-action="recurring-addon-remove" data-id="${esc(String(addon.id ?? ''))}" data-plan-id="${esc(id)}">Remove add-on</button></div>` : ''}</div>`).join('')}</div>` : ''}
+      ${unresolvedTaxes.length > 0 ? `<div class="admin-warning" data-recurring-unresolved-tax="${esc(id)}"><strong>${unresolvedTaxes.length} visit(s) need add-on tax treatment resolved before invoicing or collection.</strong>${unresolvedTaxes.map((visit) => {
+        const visitAddons = Array.isArray(visit.addons) ? (visit.addons as Array<Record<string, unknown>>) : [];
+        return visitAddons.map((addon) => `<div class="admin-record" data-recurring-tax-row data-appointment-id="${esc(String(visit.appointmentId ?? ''))}" data-addon-id="${esc(String(addon.id ?? ''))}"><p><strong>${esc(String(visit.reference ?? visit.appointmentId ?? 'Recurring visit'))}</strong> &#183; ${esc(String(visit.startAt ?? '').slice(0, 10))} &#183; ${esc(String(addon.name ?? 'Add-on'))} &#183; Tax: Unresolved</p>${writable ? `<div class="admin-actions"><select data-recurring-visit-tax><option value="">Choose tax treatment</option><option value="taxable">Taxable</option><option value="exempt">Exempt</option></select><button class="btn btn--secondary btn--small" type="button" data-admin-action="recurring-resolve-tax" data-appointment-id="${esc(String(visit.appointmentId ?? ''))}" data-addon-id="${esc(String(addon.id ?? ''))}">Resolve visit tax treatment</button></div>` : ''}</div>`).join('');
+      }).join('')}</div>` : ''}
       ${writable ? `<details class="admin-plan-card__controls"><summary>Edit schedule &amp; recurring pricing</summary>
         <div class="admin-form admin-form--grid">
           <label>Frequency <select data-recurring-frequency="${esc(id)}">${['weekly', 'biweekly', 'monthly'].map((frequency) => `<option value="${frequency}"${plan.frequency === frequency ? ' selected' : ''}>${esc(titleCase(frequency))}</option>`).join('')}</select></label>
@@ -11953,6 +11966,58 @@ document.addEventListener('click', (event) => {
         } else {
           setSuccess('Recurring item added. Future visits include its duration and invoice line.');
         }
+      })
+      .catch((error) => setAppError(friendly(error)));
+  }
+  if (actionName === 'recurring-addon-tax') {
+    const select = document.querySelector<HTMLSelectElement>(
+      `[data-recurring-addon-tax-select="${CSS.escape(id)}"]`,
+    );
+    const taxTreatment = select?.value ?? '';
+    if (taxTreatment !== 'taxable' && taxTreatment !== 'exempt') {
+      setAppError('Choose Taxable or Exempt before resolving the add-on tax treatment.');
+      return;
+    }
+    setAppError();
+    setSuccess();
+    void api('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'resolve_recurring_addon_tax',
+        addonId: id,
+        taxTreatment,
+      }),
+    })
+      .then(async () => {
+        await loadRecurring();
+        setSuccess('Recurring add-on tax treatment resolved for affected visits. No prices or scope were changed.');
+      })
+      .catch((error) => setAppError(friendly(error)));
+  }
+  if (actionName === 'recurring-resolve-tax') {
+    const appointmentId = target.dataset.appointmentId ?? '';
+    const addonId = target.dataset.addonId ?? '';
+    const row = target.closest<HTMLElement>('[data-recurring-tax-row]');
+    const taxTreatment = row?.querySelector<HTMLSelectElement>('[data-recurring-visit-tax]')?.value ?? '';
+    if (!appointmentId || !addonId) return;
+    if (taxTreatment !== 'taxable' && taxTreatment !== 'exempt') {
+      setAppError('Choose Taxable or Exempt before resolving the visit tax treatment.');
+      return;
+    }
+    setAppError();
+    setSuccess();
+    void api('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'resolve_recurring_visit_tax',
+        appointmentId,
+        addonId,
+        taxTreatment,
+      }),
+    })
+      .then(async () => {
+        await loadRecurring();
+        setSuccess('Visit add-on tax treatment resolved. No prices or scope were changed.');
       })
       .catch((error) => setAppError(friendly(error)));
   }

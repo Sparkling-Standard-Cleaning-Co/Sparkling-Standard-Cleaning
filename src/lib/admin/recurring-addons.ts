@@ -176,6 +176,7 @@ export async function addRecurringPlanAddon(
   const plan = await scopedPlan(db, actor, planId);
   const existing = await listRecurringPlanAddons(db, planId);
   const normalized = validateInput(input, plan, addonTotalDurationMinutes(existing));
+  await captureRecurringPlanAppointmentSnapshots(db, planId);
   const id = `recaddon_${crypto.randomUUID()}`;
   const now = new Date().toISOString();
   await db
@@ -254,6 +255,7 @@ export async function replaceRecurringPlanAddon(
     plan,
     addonTotalDurationMinutes(others),
   );
+  await captureRecurringPlanAppointmentSnapshots(db, plan.id);
   const id = `recaddon_${crypto.randomUUID()}`;
   const now = new Date().toISOString();
   const statements = [
@@ -333,6 +335,7 @@ export async function removeRecurringPlanAddon(
       totalPriceCents: Math.max(0, Number(plan.ongoing_price_cents) || 0) + addonTotalCents(existing),
     };
   }
+  await captureRecurringPlanAppointmentSnapshots(db, plan.id);
   const now = new Date().toISOString();
   await db
     .prepare('UPDATE recurring_plan_addons SET active = 0, removed_at = ?, updated_at = ? WHERE id = ?')
@@ -385,4 +388,543 @@ export function recurringPlanInvoiceLines(input: {
     });
   }
   return { baseCents, totalCents: baseCents + addonTotalCents(input.addons), lines };
+}
+
+
+export interface RecurringVisitSnapshotAddon {
+  id: string;
+  serviceCode: string;
+  name: string;
+  quantity: number;
+  unitPriceCents: number;
+  totalCents: number;
+  durationMinutes: number;
+  totalDurationMinutes: number;
+  taxTreatment: AddonTaxTreatment;
+}
+
+export interface RecurringVisitSnapshot {
+  version: 1;
+  capturedAt: string;
+  planId: string;
+  serviceCode: string;
+  frequency: string;
+  basePriceCents: number;
+  baseDurationMinutes: number;
+  addons: RecurringVisitSnapshotAddon[];
+  addonTotalCents: number;
+  totalPriceCents: number;
+  addonDurationMinutes: number;
+  totalDurationMinutes: number;
+  taxResolutionRequired: boolean;
+}
+
+export interface UnresolvedRecurringTaxVisit {
+  appointmentId: string;
+  reference: string;
+  startAt: string;
+  addons: Array<{ id: string; name: string; taxTreatment: 'unresolved' }>;
+}
+
+interface SnapshotPlanSource extends Record<string, unknown> {
+  id?: unknown;
+  service_code?: unknown;
+  frequency?: unknown;
+  ongoing_price_cents?: unknown;
+  duration_minutes?: unknown;
+}
+
+function moneyCents(value: unknown): number {
+  return Math.max(0, Math.round(Number(value) || 0));
+}
+
+export function buildRecurringVisitSnapshot(
+  plan: SnapshotPlanSource,
+  addons: ReadonlyArray<RecurringPlanAddonRow>,
+  options: { capturedAt?: string; totalDurationMinutes?: number } = {},
+): RecurringVisitSnapshot {
+  const active = addons.filter((addon) => Number(addon.active ?? 1) === 1);
+  const snapshotAddons: RecurringVisitSnapshotAddon[] = active.map((addon) => {
+    const quantity = Math.max(1, Math.round(Number(addon.quantity) || 1));
+    const unitPriceCents = moneyCents(addon.unit_price_cents);
+    const durationMinutes = Math.max(0, Math.round(Number(addon.duration_minutes) || 0));
+    return {
+      id: text(addon.id, 100),
+      serviceCode: text(addon.service_code, 80),
+      name: text(addon.name, 160) || 'Recurring add-on',
+      quantity,
+      unitPriceCents,
+      totalCents: quantity * unitPriceCents,
+      durationMinutes,
+      totalDurationMinutes: quantity * durationMinutes,
+      taxTreatment: normalizeTaxTreatment(addon.tax_treatment),
+    };
+  });
+  const addonTotal = snapshotAddons.reduce((sum, addon) => sum + addon.totalCents, 0);
+  const addonDuration = snapshotAddons.reduce((sum, addon) => sum + addon.totalDurationMinutes, 0);
+  const basePrice = moneyCents(plan.ongoing_price_cents);
+  const planBaseDuration = Math.max(0, Math.round(Number(plan.duration_minutes) || 0));
+  const totalDurationOverride =
+    options.totalDurationMinutes === undefined || !Number.isFinite(Number(options.totalDurationMinutes))
+      ? null
+      : Math.max(0, Math.round(Number(options.totalDurationMinutes)));
+  const totalDuration = totalDurationOverride ?? planBaseDuration + addonDuration;
+  const baseDuration = totalDurationOverride === null
+    ? planBaseDuration
+    : Math.max(0, totalDuration - addonDuration);
+  return {
+    version: 1,
+    capturedAt: text(options.capturedAt, 40) || new Date().toISOString(),
+    planId: text(plan.id, 100),
+    serviceCode: text(plan.service_code, 80) || 'residential-cleaning',
+    frequency: text(plan.frequency, 20),
+    basePriceCents: basePrice,
+    baseDurationMinutes: baseDuration,
+    addons: snapshotAddons,
+    addonTotalCents: addonTotal,
+    totalPriceCents: basePrice + addonTotal,
+    addonDurationMinutes: addonDuration,
+    totalDurationMinutes: totalDuration,
+    taxResolutionRequired: snapshotAddons.some((addon) => addon.taxTreatment === 'unresolved'),
+  };
+}
+
+export function parseRecurringVisitSnapshot(raw: unknown): RecurringVisitSnapshot | null {
+  if (typeof raw !== 'string' || !raw.trim()) return null;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const value = parsed as Record<string, unknown>;
+    if (Number(value.version) !== 1) return null;
+    const rawAddons = Array.isArray(value.addons) ? value.addons : [];
+    const addons: RecurringVisitSnapshotAddon[] = rawAddons
+      .slice(0, 50)
+      .map((entry) => {
+        const addon = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+        const quantity = Math.max(1, Math.round(Number(addon.quantity) || 1));
+        const unitPriceCents = moneyCents(addon.unitPriceCents);
+        const durationMinutes = Math.max(0, Math.round(Number(addon.durationMinutes) || 0));
+        return {
+          id: text(addon.id, 100),
+          serviceCode: text(addon.serviceCode, 80),
+          name: text(addon.name, 160) || 'Recurring add-on',
+          quantity,
+          unitPriceCents,
+          totalCents: quantity * unitPriceCents,
+          durationMinutes,
+          totalDurationMinutes: quantity * durationMinutes,
+          taxTreatment: normalizeTaxTreatment(addon.taxTreatment),
+        };
+      })
+      .filter((addon) => addon.id || addon.name);
+    const addonTotal = addons.reduce((sum, addon) => sum + addon.totalCents, 0);
+    const addonDuration = addons.reduce((sum, addon) => sum + addon.totalDurationMinutes, 0);
+    const basePrice = moneyCents(value.basePriceCents);
+    const totalPrice = Number.isFinite(Number(value.totalPriceCents))
+      ? moneyCents(value.totalPriceCents)
+      : basePrice + addonTotal;
+    const baseDuration = Math.max(0, Math.round(Number(value.baseDurationMinutes) || 0));
+    const totalDuration = Number.isFinite(Number(value.totalDurationMinutes))
+      ? Math.max(0, Math.round(Number(value.totalDurationMinutes)))
+      : baseDuration + addonDuration;
+    return {
+      version: 1,
+      capturedAt: text(value.capturedAt, 40),
+      planId: text(value.planId, 100),
+      serviceCode: text(value.serviceCode, 80) || 'residential-cleaning',
+      frequency: text(value.frequency, 20),
+      basePriceCents: basePrice,
+      baseDurationMinutes: baseDuration,
+      addons,
+      addonTotalCents: addonTotal,
+      totalPriceCents: totalPrice,
+      addonDurationMinutes: addonDuration,
+      totalDurationMinutes: totalDuration,
+      taxResolutionRequired: addons.some((addon) => addon.taxTreatment === 'unresolved'),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function serializeRecurringVisitSnapshot(snapshot: RecurringVisitSnapshot): string {
+  return JSON.stringify(snapshot);
+}
+
+export function recurringTaxSnapshotJson(snapshot: RecurringVisitSnapshot): string {
+  return JSON.stringify({
+    version: 1,
+    source: 'recurring_visit_snapshot',
+    taxCalculated: false,
+    taxResolutionRequired: snapshot.taxResolutionRequired,
+    addons: snapshot.addons.map((addon) => ({
+      id: addon.id,
+      name: addon.name,
+      quantity: addon.quantity,
+      unitPriceCents: addon.unitPriceCents,
+      taxTreatment: addon.taxTreatment,
+    })),
+  });
+}
+
+export function recurringSnapshotInvoiceLines(
+  snapshot: RecurringVisitSnapshot,
+  input: { serviceName: string; serviceDate: string; reference: string },
+): { baseCents: number; totalCents: number; lines: Array<Record<string, unknown>> } {
+  const lines: Array<Record<string, unknown>> = [];
+  if (snapshot.basePriceCents > 0) {
+    lines.push({
+      kind: 'service',
+      description: `${input.serviceName} - ${input.serviceDate} - ${input.reference}`,
+      quantity: 1,
+      unitAmountCents: snapshot.basePriceCents,
+      totalCents: snapshot.basePriceCents,
+    });
+  }
+  for (const addon of snapshot.addons) {
+    lines.push({
+      kind: 'extra',
+      description: `${addon.name}${addon.quantity > 1 ? ` (x${addon.quantity})` : ''}`,
+      quantity: addon.quantity,
+      unitAmountCents: addon.unitPriceCents,
+      totalCents: addon.totalCents,
+    });
+  }
+  return {
+    baseCents: snapshot.basePriceCents,
+    totalCents: snapshot.totalPriceCents,
+    lines,
+  };
+}
+
+async function snapshotPlanRow(db: D1Database, planId: string): Promise<ScopedPlanRow | null> {
+  return db
+    .prepare(
+      `SELECT id, customer_id, property_id, branch_id, service_code, frequency, status,
+              ongoing_price_cents, duration_minutes, first_duration_minutes
+       FROM recurring_plans WHERE id = ? LIMIT 1`,
+    )
+    .bind(planId)
+    .first<ScopedPlanRow>();
+}
+
+export async function captureRecurringPlanAppointmentSnapshots(
+  db: D1Database,
+  planId: string,
+  now = new Date(),
+): Promise<number> {
+  const plan = await snapshotPlanRow(db, planId);
+  if (!plan) return 0;
+  const addons = await listRecurringPlanAddons(db, planId);
+  const rows = await db
+    .prepare(
+      `SELECT id, duration_minutes FROM appointments
+       WHERE recurring_plan_id = ? AND status <> 'cancelled'
+         AND (recurring_snapshot_json IS NULL OR recurring_snapshot_json = '' OR recurring_snapshot_json = '{}')`,
+    )
+    .bind(planId)
+    .all<{ id: string; duration_minutes: number }>();
+  let captured = 0;
+  for (const row of rows.results ?? []) {
+    const appointmentDuration = Number(row.duration_minutes);
+    const snapshot = buildRecurringVisitSnapshot(plan, addons, {
+      capturedAt: now.toISOString(),
+      ...(Number.isFinite(appointmentDuration) && appointmentDuration > 0
+        ? { totalDurationMinutes: appointmentDuration }
+        : {}),
+    });
+    await db
+      .prepare(
+        `UPDATE appointments SET recurring_snapshot_json = ?
+         WHERE id = ? AND (recurring_snapshot_json IS NULL OR recurring_snapshot_json = '' OR recurring_snapshot_json = '{}')`,
+      )
+      .bind(serializeRecurringVisitSnapshot(snapshot), row.id)
+      .run();
+    captured += 1;
+  }
+  return captured;
+}
+
+export async function loadOrCaptureRecurringAppointmentSnapshot(
+  db: D1Database,
+  appointmentId: string,
+  now = new Date(),
+): Promise<RecurringVisitSnapshot | null> {
+  const appointment = await db
+    .prepare(
+      `SELECT id, recurring_plan_id, duration_minutes, recurring_snapshot_json
+       FROM appointments WHERE id = ? LIMIT 1`,
+    )
+    .bind(appointmentId)
+    .first<{
+      id: string;
+      recurring_plan_id: string | null;
+      duration_minutes: number;
+      recurring_snapshot_json: string | null;
+    }>();
+  if (!appointment?.recurring_plan_id) return null;
+  const existing = parseRecurringVisitSnapshot(appointment.recurring_snapshot_json);
+  if (existing) return existing;
+  const plan = await snapshotPlanRow(db, appointment.recurring_plan_id);
+  if (!plan) return null;
+  const addons = await listRecurringPlanAddons(db, appointment.recurring_plan_id);
+  const appointmentDuration = Number(appointment.duration_minutes);
+  const snapshot = buildRecurringVisitSnapshot(plan, addons, {
+    capturedAt: now.toISOString(),
+    ...(Number.isFinite(appointmentDuration) && appointmentDuration > 0
+      ? { totalDurationMinutes: appointmentDuration }
+      : {}),
+  });
+  await db
+    .prepare('UPDATE appointments SET recurring_snapshot_json = ? WHERE id = ?')
+    .bind(serializeRecurringVisitSnapshot(snapshot), appointmentId)
+    .run();
+  return snapshot;
+}
+
+export async function listUnresolvedRecurringTaxesForPlans(
+  db: D1Database,
+  planIds: ReadonlyArray<string>,
+): Promise<Map<string, UnresolvedRecurringTaxVisit[]>> {
+  const grouped = new Map<string, UnresolvedRecurringTaxVisit[]>();
+  const ids = [...new Set(planIds.filter(Boolean))].slice(0, 200);
+  if (ids.length === 0) return grouped;
+  const placeholders = ids.map(() => '?').join(', ');
+  const result = await db
+    .prepare(
+      `SELECT id, recurring_plan_id, reference, start_at, recurring_snapshot_json
+       FROM appointments
+       WHERE recurring_plan_id IN (${placeholders}) AND status <> 'cancelled'
+         AND recurring_snapshot_json IS NOT NULL AND recurring_snapshot_json NOT IN ('', '{}')
+       ORDER BY start_at ASC, id ASC`,
+    )
+    .bind(...ids)
+    .all<{
+      id: string;
+      recurring_plan_id: string;
+      reference: string;
+      start_at: string;
+      recurring_snapshot_json: string;
+    }>();
+  for (const row of result.results ?? []) {
+    const snapshot = parseRecurringVisitSnapshot(row.recurring_snapshot_json);
+    if (!snapshot?.taxResolutionRequired) continue;
+    const unresolvedAddons = snapshot.addons
+      .filter((addon) => addon.taxTreatment === 'unresolved')
+      .map((addon) => ({ id: addon.id, name: addon.name, taxTreatment: 'unresolved' as const }));
+    if (unresolvedAddons.length === 0) continue;
+    const list = grouped.get(row.recurring_plan_id) ?? [];
+    list.push({
+      appointmentId: row.id,
+      reference: row.reference,
+      startAt: row.start_at,
+      addons: unresolvedAddons,
+    });
+    grouped.set(row.recurring_plan_id, list);
+  }
+  return grouped;
+}
+
+function snapshotWithResolvedAddon(
+  snapshot: RecurringVisitSnapshot,
+  addonId: string,
+  taxTreatment: 'taxable' | 'exempt',
+): { snapshot: RecurringVisitSnapshot; changed: boolean; wasResolved: boolean } {
+  let changed = false;
+  let wasResolved = false;
+  const addons = snapshot.addons.map((addon) => {
+    if (addon.id !== addonId) return addon;
+    if (addon.taxTreatment !== 'unresolved') {
+      wasResolved = true;
+      return addon;
+    }
+    changed = true;
+    return { ...addon, taxTreatment };
+  });
+  if (!changed) return { snapshot, changed: false, wasResolved };
+  return {
+    snapshot: {
+      ...snapshot,
+      addons,
+      taxResolutionRequired: addons.some((addon) => addon.taxTreatment === 'unresolved'),
+    },
+    changed: true,
+    wasResolved: false,
+  };
+}
+
+async function updateInvoiceSnapshotsForAppointment(
+  db: D1Database,
+  appointmentId: string,
+  addonId: string,
+  taxTreatment: 'taxable' | 'exempt',
+): Promise<number> {
+  const invoices = await db
+    .prepare(
+      `SELECT id, recurring_snapshot_json FROM invoices
+       WHERE appointment_id = ? AND recurring_snapshot_json IS NOT NULL
+         AND recurring_snapshot_json NOT IN ('', '{}')`,
+    )
+    .bind(appointmentId)
+    .all<{ id: string; recurring_snapshot_json: string }>();
+  let updated = 0;
+  for (const invoice of invoices.results ?? []) {
+    const snapshot = parseRecurringVisitSnapshot(invoice.recurring_snapshot_json);
+    if (!snapshot) continue;
+    const result = snapshotWithResolvedAddon(snapshot, addonId, taxTreatment);
+    if (!result.changed) continue;
+    await db
+      .prepare(
+        `UPDATE invoices SET recurring_snapshot_json = ?, tax_snapshot_json = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .bind(
+        serializeRecurringVisitSnapshot(result.snapshot),
+        recurringTaxSnapshotJson(result.snapshot),
+        new Date().toISOString(),
+        invoice.id,
+      )
+      .run();
+    updated += 1;
+  }
+  return updated;
+}
+
+export async function setRecurringPlanAddonTaxTreatment(
+  db: D1Database,
+  actor: AdminActor,
+  input: Record<string, unknown>,
+): Promise<{ addon: RecurringPlanAddonRow; planId: string; resolvedVisits: number }> {
+  const addonId = text(input.addonId, 100);
+  const taxTreatment = input.taxTreatment;
+  if (!addonId) throw new AdminAuthError(400, 'recurring_addon_required');
+  if (taxTreatment !== 'taxable' && taxTreatment !== 'exempt') {
+    throw new AdminAuthError(400, 'recurring_addon_tax_treatment_invalid');
+  }
+  const current = await db
+    .prepare(
+      `SELECT a.*, r.branch_id FROM recurring_plan_addons a
+       JOIN recurring_plans r ON r.id = a.plan_id
+       WHERE a.id = ? AND a.active = 1 LIMIT 1`,
+    )
+    .bind(addonId)
+    .first<RecurringPlanAddonRow & { branch_id: string | null }>();
+  if (!current) throw new AdminAuthError(404, 'recurring_addon_not_found');
+  if (actor.role !== 'owner' && (!actor.branchId || current.branch_id !== actor.branchId)) {
+    throw new AdminAuthError(403, 'forbidden');
+  }
+  if (current.tax_treatment !== 'unresolved') {
+    throw new AdminAuthError(409, 'recurring_addon_tax_already_resolved');
+  }
+  const now = new Date().toISOString();
+  await db
+    .prepare('UPDATE recurring_plan_addons SET tax_treatment = ?, updated_at = ? WHERE id = ?')
+    .bind(taxTreatment, now, addonId)
+    .run();
+  const snapshotRows = await db
+    .prepare(
+      `SELECT id, recurring_snapshot_json FROM appointments
+       WHERE recurring_plan_id = ? AND status <> 'cancelled'
+         AND recurring_snapshot_json IS NOT NULL AND recurring_snapshot_json NOT IN ('', '{}')`,
+    )
+    .bind(current.plan_id)
+    .all<{ id: string; recurring_snapshot_json: string }>();
+  let resolvedVisits = 0;
+  for (const row of snapshotRows.results ?? []) {
+    const snapshot = parseRecurringVisitSnapshot(row.recurring_snapshot_json);
+    if (!snapshot) continue;
+    const result = snapshotWithResolvedAddon(snapshot, addonId, taxTreatment);
+    if (!result.changed) continue;
+    await db
+      .prepare('UPDATE appointments SET recurring_snapshot_json = ? WHERE id = ?')
+      .bind(serializeRecurringVisitSnapshot(result.snapshot), row.id)
+      .run();
+    await updateInvoiceSnapshotsForAppointment(db, row.id, addonId, taxTreatment);
+    resolvedVisits += 1;
+  }
+  const addon = await db
+    .prepare('SELECT * FROM recurring_plan_addons WHERE id = ? LIMIT 1')
+    .bind(addonId)
+    .first<RecurringPlanAddonRow>();
+  if (!addon) throw new AdminAuthError(500, 'recurring_addon_tax_update_failed');
+  await audit(db, {
+    actorUserId: actor.id,
+    action: 'recurring.addon_tax_resolved',
+    entityType: 'recurring_plan',
+    entityId: current.plan_id,
+    detail: `${addonId}:${taxTreatment}:snapshots=${resolvedVisits}`,
+  });
+  return { addon, planId: current.plan_id, resolvedVisits };
+}
+
+export async function resolveRecurringVisitTax(
+  db: D1Database,
+  actor: AdminActor,
+  input: Record<string, unknown>,
+): Promise<{ appointmentId: string; planId: string; addonId: string; taxTreatment: 'taxable' | 'exempt'; resolvedAllVisits: boolean }> {
+  const appointmentId = text(input.appointmentId, 100);
+  const addonId = text(input.addonId, 100);
+  const taxTreatment = input.taxTreatment;
+  if (!appointmentId || !addonId) throw new AdminAuthError(400, 'recurring_snapshot_required');
+  if (taxTreatment !== 'taxable' && taxTreatment !== 'exempt') {
+    throw new AdminAuthError(400, 'recurring_addon_tax_treatment_invalid');
+  }
+  const appointment = await db
+    .prepare(
+      `SELECT a.id, a.recurring_plan_id, a.recurring_snapshot_json, r.branch_id
+       FROM appointments a JOIN recurring_plans r ON r.id = a.recurring_plan_id
+       WHERE a.id = ? LIMIT 1`,
+    )
+    .bind(appointmentId)
+    .first<{
+      id: string;
+      recurring_plan_id: string;
+      recurring_snapshot_json: string;
+      branch_id: string | null;
+    }>();
+  if (!appointment) throw new AdminAuthError(404, 'recurring_appointment_not_found');
+  if (actor.role !== 'owner' && (!actor.branchId || appointment.branch_id !== actor.branchId)) {
+    throw new AdminAuthError(403, 'forbidden');
+  }
+  const activeAddon = await db
+    .prepare(
+      `SELECT id, tax_treatment FROM recurring_plan_addons
+       WHERE id = ? AND plan_id = ? AND active = 1 LIMIT 1`,
+    )
+    .bind(addonId, appointment.recurring_plan_id)
+    .first<{ id: string; tax_treatment: string }>();
+  if (activeAddon && activeAddon.tax_treatment === 'unresolved') {
+    const resolved = await setRecurringPlanAddonTaxTreatment(db, actor, { addonId, taxTreatment });
+    return {
+      appointmentId,
+      planId: resolved.planId,
+      addonId,
+      taxTreatment,
+      resolvedAllVisits: true,
+    };
+  }
+  const snapshot = parseRecurringVisitSnapshot(appointment.recurring_snapshot_json);
+  if (!snapshot) throw new AdminAuthError(404, 'recurring_snapshot_missing');
+  const result = snapshotWithResolvedAddon(snapshot, addonId, taxTreatment);
+  if (result.wasResolved) throw new AdminAuthError(409, 'recurring_addon_tax_already_resolved');
+  if (!result.changed) throw new AdminAuthError(404, 'recurring_addon_snapshot_not_found');
+  await db
+    .prepare('UPDATE appointments SET recurring_snapshot_json = ? WHERE id = ?')
+    .bind(serializeRecurringVisitSnapshot(result.snapshot), appointmentId)
+    .run();
+  await updateInvoiceSnapshotsForAppointment(db, appointmentId, addonId, taxTreatment);
+  await audit(db, {
+    actorUserId: actor.id,
+    action: 'recurring.visit_tax_resolved',
+    entityType: 'appointment',
+    entityId: appointmentId,
+    detail: `${appointment.recurring_plan_id}:${addonId}:${taxTreatment}`,
+  });
+  return {
+    appointmentId,
+    planId: appointment.recurring_plan_id,
+    addonId,
+    taxTreatment,
+    resolvedAllVisits: false,
+  };
 }

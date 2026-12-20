@@ -23,6 +23,8 @@ import {
   type ManualBookingEnv,
 } from '../../../src/lib/admin/manual-booking.ts';
 import { createInvoice } from '../../../src/lib/admin/billing.ts';
+import { attemptAutomaticInvoiceCollection } from '../../../src/lib/admin/automatic-collection.ts';
+import type { InvoiceReceiptEnv } from '../../../src/lib/invoicing/invoice-receipt.ts';
 import { createInvoicePaymentLink, type StripeBillingEnv } from '../../../src/lib/admin/stripe-billing.ts';
 import { assertRequestConfirmable, confirmRequest } from '../../../src/lib/admin/scheduling.ts';
 import {
@@ -32,12 +34,13 @@ import {
 import { getCalendarEvent } from '../../../src/lib/booking/google-calendar.ts';
 import { listChangeOrders } from '../../../src/lib/change-orders/service.ts';
 import {
-  addonTotalCents,
-  listRecurringPlanAddons,
-  recurringPlanInvoiceLines,
+  loadOrCaptureRecurringAppointmentSnapshot,
+  recurringSnapshotInvoiceLines,
+  recurringTaxSnapshotJson,
+  serializeRecurringVisitSnapshot,
 } from '../../../src/lib/admin/recurring-addons.ts';
 
-interface Env extends AdminDbEnv, ManualBookingEnv, StripeBillingEnv {}
+interface Env extends AdminDbEnv, ManualBookingEnv, StripeBillingEnv, InvoiceReceiptEnv {}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -392,23 +395,18 @@ async function invoiceForAppointment(
   if (!row) throw new AdminAuthError(404, 'appointment_not_found');
   if (String(row.status) !== 'completed') throw new AdminAuthError(409, 'appointment_not_completed');
   const recurringPlanId = text(row.recurring_plan_id);
-  const plan = recurringPlanId
-    ? await db
-        .prepare('SELECT * FROM recurring_plans WHERE id = ? AND customer_id = ? LIMIT 1')
-        .bind(recurringPlanId, row.customer_id)
-        .first<Record<string, unknown>>()
+  const recurringSnapshot = recurringPlanId
+    ? await loadOrCaptureRecurringAppointmentSnapshot(db, appointmentId)
     : null;
-  const addons = plan ? await listRecurringPlanAddons(db, recurringPlanId) : [];
-  const recurringBaseCents = plan ? Math.max(0, Number(plan.ongoing_price_cents) || 0) : 0;
-  const recurringTotalCents = recurringBaseCents + addonTotalCents(addons);
   const estimateTotal = Number(row.total_cents);
-  const total = recurringTotalCents > 0 ? recurringTotalCents : estimateTotal;
+  const total = recurringSnapshot ? recurringSnapshot.totalPriceCents : estimateTotal;
   if (!Number.isFinite(total) || total <= 0) throw new AdminAuthError(409, 'appointment_not_priced');
   const existing = await db
     .prepare('SELECT id, number, total_cents FROM invoices WHERE appointment_id = ? LIMIT 1')
     .bind(appointmentId)
     .first<{ id: string; number: string; total_cents: number }>();
   let invoice: { id: string; number: string; totalCents: number };
+  let createdNewInvoice = false;
   if (existing) {
     invoice = {
       id: existing.id,
@@ -416,6 +414,9 @@ async function invoiceForAppointment(
       totalCents: Math.max(0, Number(existing.total_cents) || total),
     };
   } else {
+    if (recurringSnapshot?.taxResolutionRequired) {
+      throw new AdminAuthError(409, 'recurring_addon_tax_unresolved');
+    }
     const timeZone = String(row.timezone ?? 'America/Chicago');
     const serviceDate = new Intl.DateTimeFormat('en-CA', {
       timeZone,
@@ -429,16 +430,14 @@ async function invoiceForAppointment(
     } catch {
       estimateFields = {};
     }
-    const serviceCode = plan
-      ? text(plan.service_code) || 'residential-cleaning'
+    const serviceCode = recurringSnapshot
+      ? recurringSnapshot.serviceCode || 'residential-cleaning'
       : text(row.service_code);
-    const serviceName = plan
+    const serviceName = recurringSnapshot
       ? 'Residential cleaning'
       : String(estimateFields.service_label ?? row.service_name ?? 'Cleaning service');
-    const lines: Array<Record<string, unknown>> = plan
-      ? recurringPlanInvoiceLines({
-          plan,
-          addons,
+    const lines: Array<Record<string, unknown>> = recurringSnapshot
+      ? recurringSnapshotInvoiceLines(recurringSnapshot, {
           serviceName,
           serviceDate,
           reference: String(row.reference ?? appointmentId),
@@ -462,10 +461,17 @@ async function invoiceForAppointment(
       serviceDate,
       issueDate: new Date().toISOString().slice(0, 10),
       lines,
-      notes: plan
-        ? 'Invoice generated from a completed recurring visit using the plan base price and active add-ons, itemized separately. Add-on tax treatment is not calculated automatically; confirm any applicable tax separately.'
+      ...(recurringSnapshot
+        ? {
+            recurringSnapshotJson: serializeRecurringVisitSnapshot(recurringSnapshot),
+            taxSnapshotJson: recurringTaxSnapshotJson(recurringSnapshot),
+          }
+        : {}),
+      notes: recurringSnapshot
+        ? 'Invoice generated from a completed recurring visit snapshot (plan base price and add-ons captured at scheduling/visit scope). Add-on tax treatment is explicit; no tax is calculated automatically.'
         : 'Invoice generated from a recorded completed service at the agreed price. Tax and any final adjustment are confirmed on the final invoice.',
     });
+    createdNewInvoice = true;
   }
   let paymentLink: Record<string, unknown> | null = null;
   let paymentLinkError = '';
@@ -483,7 +489,18 @@ async function invoiceForAppointment(
     entityId: invoice.id,
     detail: `${appointmentId}:${paymentLinkRequested ? 'link' : 'no_link'}:${paymentLinkError}`,
   });
-  return { invoice, ...(paymentLink ? { paymentLink } : {}), ...(paymentLinkError ? { paymentLinkError } : {}) };
+  const automaticCollection =
+    createdNewInvoice &&
+    recurringSnapshot &&
+    env.ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED === 'true'
+      ? await attemptAutomaticInvoiceCollection(db, invoice.id, env)
+      : null;
+  return {
+    invoice,
+    ...(paymentLink ? { paymentLink } : {}),
+    ...(paymentLinkError ? { paymentLinkError } : {}),
+    ...(automaticCollection ? { automaticCollection } : {}),
+  };
 }
 
 export async function onRequestPost(context: { request: Request; env: Env }): Promise<Response> {

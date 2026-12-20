@@ -37,6 +37,8 @@ import { createRecurring } from '../src/lib/admin/scheduling.ts';
 import { syncRecurringPlan, type RecurringDependencies } from '../src/lib/admin/recurring-schedule.ts';
 import { zonedTimeToUtc } from '../src/lib/booking/time.ts';
 import { onRequestPost as paymentAuthorizationsPost } from '../functions/api/admin/payment-authorizations.ts';
+import { onRequestPost as bookingsPost } from '../functions/api/admin/bookings.ts';
+import { captureRecurringPlanAppointmentSnapshots } from '../src/lib/admin/recurring-addons.ts';
 import { onRequestPost as stripeWebhookPost } from '../functions/api/stripe-webhook.ts';
 
 class SqlStatement implements D1PreparedStatement {
@@ -71,6 +73,19 @@ class TestD1 implements D1Database {
   prepare(query: string): D1PreparedStatement {
     return new SqlStatement(this.raw, query);
   }
+}
+
+function todayCentral(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+}
+
+function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T12:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
 }
 
 function migratedDb(): TestD1 {
@@ -140,7 +155,7 @@ async function fixture(): Promise<Fixture> {
     )
     .run(property.id);
   const planId = `rec_${crypto.randomUUID()}`;
-  const planStart = new Date(Date.now() - 30 * 86_400_000).toISOString().slice(0, 10);
+  const planStart = addDays(todayCentral(), -30);
   db.raw
     .prepare(
       `INSERT INTO recurring_plans
@@ -242,7 +257,7 @@ async function createAuthorization(
     ...(kind === 'recurring'
       ? {
           recurringPlanId: base.planId,
-          firstChargeDate: new Date().toISOString().slice(0, 10),
+          firstChargeDate: todayCentral(),
         }
       : {}),
     collectionTiming: timing,
@@ -275,7 +290,7 @@ async function createInvoiceFor(
   } = {},
 ): Promise<{ id: string; number: string }> {
   const propertyId = options.propertyId ?? base.propertyId;
-  const serviceDate = options.serviceDate ?? new Date().toISOString().slice(0, 10);
+  const serviceDate = options.serviceDate ?? todayCentral();
   let appointmentId = options.appointmentId;
   if (!appointmentId) {
     appointmentId = `appt_${crypto.randomUUID()}`;
@@ -344,6 +359,7 @@ async function withFetch<T>(
 const STRIPE_ENV = {
   STRIPE_SECRET_KEY: 'sk_test_synthetic',
   ADMIN_STRIPE_OFF_SESSION_ENABLED: 'true',
+  ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED: 'true',
   ADMIN_STRIPE_SAVED_CARDS_ENABLED: 'true',
 };
 
@@ -822,7 +838,7 @@ test('M02/M03 - custom amount creates an itemized invoice and does not mark an a
         serviceCode: 'residential-cleaning',
         propertyId: base.propertyId,
         appointmentId,
-        serviceDate: new Date().toISOString().slice(0, 10),
+        serviceDate: todayCentral(),
       });
       assert.equal(preview.permitted, true);
       assert.equal(preview.amounts.subtotalCents, 12345);
@@ -844,7 +860,7 @@ test('M02/M03 - custom amount creates an itemized invoice and does not mark an a
           serviceCode: 'residential-cleaning',
           propertyId: base.propertyId,
           appointmentId,
-          serviceDate: new Date().toISOString().slice(0, 10),
+          serviceDate: todayCentral(),
           expectedTotalCents: 12801,
           idempotencyKey: `m02-${crypto.randomUUID()}`,
         },
@@ -1065,7 +1081,7 @@ test('M07 - duplicate new-charge submission reuses the request and creates one i
     description: 'Duplicate-safe custom charge',
     serviceCode: 'residential-cleaning',
     propertyId: base.propertyId,
-    serviceDate: new Date().toISOString().slice(0, 10),
+    serviceDate: todayCentral(),
     expectedTotalCents: 10000,
     idempotencyKey,
   };
@@ -1400,8 +1416,8 @@ test('R01 - recurring authorization is reusable while a one-time authorization i
   );
   const recurring = await fixture();
   const reusable = await createAuthorization(recurring, { kind: 'recurring', frequency: 'weekly' });
-  const todayDate = new Date().toISOString().slice(0, 10);
-  const earlierDate = new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10);
+  const todayDate = todayCentral();
+  const earlierDate = addDays(todayCentral(), -14);
   const grantedEarlier = new Date(Date.now() - 20 * 86_400_000).toISOString();
   recurring.db.raw
     .prepare('UPDATE payment_authorizations SET first_charge_date = ?, signed_at = ? WHERE id = ?')
@@ -1567,8 +1583,8 @@ test('R03/R04/R06 - enabled automatic collection is idempotent, reuses a recurri
   assert.equal(enabled.enabled, true);
   assert.equal(countRows(base.db, 'invoices', 'customer_id = ?', base.customerId), 0);
   assert.equal(countRows(base.db, 'payments', 'customer_id = ?', base.customerId), 0);
-  const todayDate = new Date().toISOString().slice(0, 10);
-  const earlierDate = new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10);
+  const todayDate = todayCentral();
+  const earlierDate = addDays(todayCentral(), -14);
   const grantedEarlier = new Date(Date.now() - 20 * 86_400_000).toISOString();
   base.db.raw
     .prepare('UPDATE payment_authorizations SET first_charge_date = ?, signed_at = ? WHERE id = ?')
@@ -1650,7 +1666,7 @@ test('M07 - concurrent new-charge submissions with the same confirmation key cre
     description: 'Concurrent duplicate-safe charge',
     serviceCode: 'residential-cleaning',
     propertyId: base.propertyId,
-    serviceDate: new Date().toISOString().slice(0, 10),
+    serviceDate: todayCentral(),
     expectedTotalCents: 10000,
     idempotencyKey,
   };
@@ -1674,7 +1690,7 @@ test('M07 - concurrent new-charge submissions with the same confirmation key cre
 
 test('R07 - recurring authorization requires plan, matching frequency, first charge date and scope', async () => {
   const base = await fixture();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayCentral();
   await assert.rejects(
     () =>
       createPaymentAuthorization(base.db, base.actor, {
@@ -1733,7 +1749,7 @@ test('R08 - the same completed recurring visit cannot be charged through a secon
   const appointment = base.db.raw
     .prepare('SELECT appointment_id FROM invoices WHERE id = ?')
     .get(first.id) as { appointment_id: string };
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayCentral();
   const supplemental = await createInvoice(base.db, base.actor, {
     customerId: base.customerId,
     propertyId: base.propertyId,
@@ -1786,7 +1802,7 @@ test('R08 - the same completed recurring visit cannot be charged through a secon
 test('R09 - early service dates and charges inside the authorized frequency are blocked', async () => {
   const early = await fixture();
   const earlyAuth = await createAuthorization(early, { kind: 'recurring', frequency: 'weekly' });
-  const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  const yesterday = addDays(todayCentral(), -1);
   const earlyInvoice = await createInvoiceFor(early, { serviceDate: yesterday });
   const earlyPreview = await previewCardCharge(early.db, early.actor, {
     customerId: early.customerId,
@@ -1800,8 +1816,8 @@ test('R09 - early service dates and charges inside the authorized frequency are 
 
   const base = await fixture();
   const { authorizationId, methodId } = await createAuthorization(base, { kind: 'recurring', frequency: 'weekly' });
-  const firstDate = new Date(Date.now() - 10 * 86_400_000).toISOString().slice(0, 10);
-  const tooSoonDate = new Date(Date.now() - 8 * 86_400_000).toISOString().slice(0, 10);
+  const firstDate = addDays(todayCentral(), -10);
+  const tooSoonDate = addDays(todayCentral(), -8);
   const earlierGrant = new Date(Date.now() - 15 * 86_400_000).toISOString();
   base.db.raw
     .prepare('UPDATE payment_authorizations SET first_charge_date = ?, signed_at = ? WHERE id = ?')
@@ -1836,6 +1852,200 @@ test('R09 - early service dates and charges inside the authorized frequency are 
       assert.equal(preview.permitted, false);
       assert.ok(preview.reasons.includes('authorization_frequency_violation'));
       assert.equal(calls.length, 1);
+    },
+  );
+});
+
+test('R10 - unresolved recurring add-on tax blocks manual and automatic collection before provider submission', async () => {
+  const base = await fixture();
+  const { authorizationId, methodId } = await createAuthorization(base, { kind: 'recurring' });
+  const enabled = await setAutomaticPaymentsEnabled(base.db, base.actor, base.customerId, true);
+  assert.equal(enabled.enabled, true);
+  const invoice = await createInvoiceFor(base);
+  const invoiceRow = base.db.raw
+    .prepare('SELECT appointment_id FROM invoices WHERE id = ?')
+    .get(invoice.id) as { appointment_id: string };
+  const snapshot = {
+    version: 1,
+    capturedAt: new Date().toISOString(),
+    planId: base.planId,
+    serviceCode: 'residential-cleaning',
+    frequency: 'weekly',
+    basePriceCents: 15000,
+    baseDurationMinutes: 120,
+    addons: [
+      {
+        id: 'recaddon_unresolved_tax',
+        serviceCode: 'vehicle-interior-refresh',
+        name: 'Vehicle Interior Refresh',
+        quantity: 1,
+        unitPriceCents: 5000,
+        totalCents: 5000,
+        durationMinutes: 20,
+        totalDurationMinutes: 20,
+        taxTreatment: 'unresolved',
+      },
+    ],
+    addonTotalCents: 5000,
+    totalPriceCents: 20000,
+    addonDurationMinutes: 20,
+    totalDurationMinutes: 140,
+    taxResolutionRequired: true,
+  };
+  const snapshotJson = JSON.stringify(snapshot);
+  base.db.raw
+    .prepare('UPDATE appointments SET recurring_snapshot_json = ? WHERE id = ?')
+    .run(snapshotJson, invoiceRow.appointment_id);
+  base.db.raw
+    .prepare('UPDATE invoices SET recurring_snapshot_json = ?, tax_snapshot_json = ? WHERE id = ?')
+    .run(snapshotJson, JSON.stringify({ taxCalculated: false, taxResolutionRequired: true }), invoice.id);
+
+  await withFetch(
+    async () => {
+      throw new Error('Unresolved add-on tax must not reach the provider.');
+    },
+    async (calls) => {
+      const preview = await previewCardCharge(base.db, base.actor, {
+        customerId: base.customerId,
+        paymentMethodId: methodId,
+        authorizationId,
+        mode: 'invoice',
+        invoiceId: invoice.id,
+      });
+      assert.equal(preview.permitted, false);
+      assert.ok(preview.reasons.includes('recurring_addon_tax_unresolved'));
+      await assert.rejects(
+        () =>
+          chargeCard(
+            base.db,
+            base.actor,
+            {
+              customerId: base.customerId,
+              paymentMethodId: methodId,
+              authorizationId,
+              mode: 'invoice',
+              invoiceId: invoice.id,
+              idempotencyKey: `r10-manual-${crypto.randomUUID()}`,
+            },
+            STRIPE_ENV,
+          ),
+        (error: { code?: string }) => error.code === 'recurring_addon_tax_unresolved',
+      );
+      await assert.rejects(
+        () => collectAuthorizedInvoiceAutomatically(base.db, invoice.id, authorizationId, STRIPE_ENV),
+        (error: { code?: string }) => error.code === 'recurring_addon_tax_unresolved',
+      );
+      assert.equal(calls.length, 0);
+    },
+  );
+  assert.equal((await getInvoice(base.db, base.actor, invoice.id))?.invoice.status, 'open');
+  assert.equal(
+    (base.db.raw.prepare('SELECT COUNT(*) AS n FROM payments WHERE invoice_id = ?').get(invoice.id) as { n: number }).n,
+    0,
+  );
+});
+
+test('R11 - production automatic collection gate blocks automatic charges by default', async () => {
+  const base = await fixture();
+  const { authorizationId } = await createAuthorization(base, { kind: 'recurring' });
+  await setAutomaticPaymentsEnabled(base.db, base.actor, base.customerId, true);
+  const invoice = await createInvoiceFor(base);
+  await withFetch(
+    async () => {
+      throw new Error('Automatic collection gate is disabled; no provider call is allowed.');
+    },
+    async (calls) => {
+      await assert.rejects(
+        () =>
+          collectAuthorizedInvoiceAutomatically(base.db, invoice.id, authorizationId, {
+            STRIPE_SECRET_KEY: 'sk_test_synthetic',
+            ADMIN_STRIPE_OFF_SESSION_ENABLED: 'true',
+          }),
+        (error: { code?: string }) => error.code === 'automatic_collection_disabled',
+      );
+      assert.equal(calls.length, 0);
+    },
+  );
+  assert.equal((await getInvoice(base.db, base.actor, invoice.id))?.invoice.status, 'open');
+});
+
+test('R12 - finalized recurring invoice triggers idempotent automatic collection only when the explicit gate is enabled', async () => {
+  const base = await fixture();
+  const { authorizationId } = await createAuthorization(base, { kind: 'recurring' });
+  const enabled = await setAutomaticPaymentsEnabled(base.db, base.actor, base.customerId, true);
+  assert.equal(enabled.enabled, true);
+  const today = todayCentral();
+  const appointmentId = `appt_${crypto.randomUUID()}`;
+  const start = new Date(`${today}T15:00:00.000Z`);
+  base.db.raw
+    .prepare(
+      `INSERT INTO appointments
+       (id, branch_id, customer_id, property_id, recurring_plan_id, status, start_at, end_at,
+        timezone, duration_minutes, crew_size, source, reference, notes)
+       VALUES (?, ?, ?, ?, ?, 'completed', ?, ?, 'America/Chicago', 120, 1, 'recurring', ?, '')`,
+    )
+    .run(
+      appointmentId,
+      base.branchId,
+      base.customerId,
+      base.propertyId,
+      base.planId,
+      start.toISOString(),
+      new Date(start.getTime() + 120 * 60_000).toISOString(),
+      `TEST-AUTO-${crypto.randomUUID()}`,
+    );
+  await captureRecurringPlanAppointmentSnapshots(base.db, base.planId);
+  const env = {
+    DB: base.db,
+    STRIPE_SECRET_KEY: 'sk_test_synthetic',
+    ADMIN_STRIPE_OFF_SESSION_ENABLED: 'true',
+    ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED: 'true',
+  };
+  await withFetch(
+    async (url, init) => {
+      assert.match(url, /\/payment_intents$/);
+      const form = new URLSearchParams(String(init?.body ?? ''));
+      assert.equal(form.get('metadata[initiator]'), 'automatic');
+      assert.equal(form.get('metadata[authorization_id]'), authorizationId);
+      return jsonResponse({ id: 'pi_auto_trigger', status: 'succeeded' });
+    },
+    async (calls) => {
+      const response = await bookingsPost({
+        request: new Request('https://example.test/api/admin/bookings', {
+          method: 'POST',
+          headers: {
+            Cookie: `ss_ops=${base.session.token}`,
+            'X-CSRF-Token': base.session.csrf,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ action: 'invoice_job', appointmentId, paymentLink: false }),
+        }),
+        env: env as never,
+      });
+      assert.equal(response.status, 200);
+      const body = (await response.json()) as {
+        ok: boolean;
+        invoice: { id: string; totalCents: number };
+        automaticCollection?: { attempted: boolean; charge?: { status: string }; receiptStatus?: string; reason?: string };
+      };
+      assert.equal(body.ok, true);
+      assert.equal(body.invoice.totalCents, 15000);
+      assert.equal(body.automaticCollection?.attempted, true);
+      assert.equal(body.automaticCollection?.charge?.status, 'succeeded');
+      assert.equal(calls.length, 1);
+      const paid = await getInvoice(base.db, base.actor, body.invoice.id);
+      assert.equal(paid?.invoice.status, 'paid');
+      assert.equal(countRows(base.db, 'payments', 'invoice_id = ?', body.invoice.id), 1);
+      const request = base.db.raw
+        .prepare('SELECT initiator, status, service_occurrence_key FROM card_charge_requests WHERE invoice_id = ?')
+        .get(body.invoice.id) as { initiator: string; status: string; service_occurrence_key: string };
+      assert.equal(request.initiator, 'automatic');
+      assert.equal(request.status, 'succeeded');
+      assert.match(request.service_occurrence_key, /^appointment:/);
+      const audit = base.db.raw
+        .prepare("SELECT detail_json FROM admin_audit WHERE action = 'automatic_collection.attempted' AND entity_id = ?")
+        .get(body.invoice.id) as { detail_json: string };
+      assert.match(audit.detail_json, /succeeded/);
     },
   );
 });

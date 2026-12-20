@@ -20,6 +20,13 @@ import type { AdminActor } from './operations.ts';
 import { AdminAuthError, audit } from './operations.ts';
 import type { D1Database } from './d1.ts';
 import type { AdminDbEnv } from './d1.ts';
+import {
+  buildRecurringVisitSnapshot,
+  captureRecurringPlanAppointmentSnapshots,
+  listRecurringPlanAddons,
+  parseRecurringVisitSnapshot,
+  serializeRecurringVisitSnapshot,
+} from './recurring-addons.ts';
 
 export interface RecurringDependencies {
   availability: typeof availabilityForDate;
@@ -41,6 +48,8 @@ interface PlanRow extends Record<string, unknown> {
   branch_id: string | null;
   frequency: string;
   status: string;
+  service_code?: string | null;
+  ongoing_price_cents?: number | null;
   start_date: string;
   window: string | null;
   start_time: string | null;
@@ -419,9 +428,12 @@ export function availabilityConflictReason(
   return 'slot_unavailable';
 }
 
-function appointmentNotes(plan: Pick<PlanRow, 'scope_notes' | 'access_instructions' | 'required_qualifications' | 'addon_summary'>): string {
+function appointmentNotes(
+  plan: Pick<PlanRow, 'scope_notes' | 'access_instructions' | 'required_qualifications' | 'addon_summary'>,
+  addonSummary = plan.addon_summary ?? '',
+): string {
   const parts = ['Recurring cleaning'];
-  if (plan.addon_summary?.trim()) parts.push(`Add-ons: ${plan.addon_summary.trim()}`);
+  if (addonSummary.trim()) parts.push(`Add-ons: ${addonSummary.trim()}`);
   if (plan.scope_notes?.trim()) parts.push(`Scope: ${plan.scope_notes.trim()}`);
   if (plan.access_instructions?.trim()) parts.push(`Access: ${plan.access_instructions.trim()}`);
   if (plan.required_qualifications?.trim()) {
@@ -471,6 +483,13 @@ export function occurrenceDatesWithin(startDate: string, frequency: string, from
 
 function occurrenceId(planId: string, date: string): string {
   return `occ_${planId}_${date}`;
+}
+
+function snapshotAddonSummary(snapshot: ReturnType<typeof parseRecurringVisitSnapshot>): string {
+  if (!snapshot) return '';
+  return snapshot.addons
+    .map((addon) => `${addon.name}${addon.quantity > 1 ? ` x${addon.quantity}` : ''}`)
+    .join(', ');
 }
 
 function reference(planId: string, date: string): string {
@@ -567,6 +586,7 @@ export interface ProposedRecurringSchedule {
   durationMinutes?: number;
   firstDurationMinutes?: number;
   crewSize?: number;
+  ongoingPriceCents?: number;
 }
 
 export interface EffectiveRecurringSchedule {
@@ -738,6 +758,19 @@ export async function applyRecurringScheduleChange(
   if (!prepared.ok || !prepared.schedule) return prepared;
   const planBefore = await loadPlan(db, actor, planId);
   const snapshot = await occurrenceSnapshot(db, planId);
+  const nextPriceCents =
+    proposed.ongoingPriceCents !== undefined &&
+    Number.isFinite(Number(proposed.ongoingPriceCents)) &&
+    Number(proposed.ongoingPriceCents) >= 0
+      ? Math.round(Number(proposed.ongoingPriceCents))
+      : null;
+  if (nextPriceCents !== null) {
+    await captureRecurringPlanAppointmentSnapshots(db, planId);
+    await db
+      .prepare('UPDATE recurring_plans SET ongoing_price_cents = ?, updated_at = ? WHERE id = ?')
+      .bind(nextPriceCents, new Date().toISOString(), planId)
+      .run();
+  }
   const sync = await syncRecurringPlan(env, db, actor, planId, {
     schedule: {
       frequency: prepared.schedule.frequency,
@@ -771,6 +804,7 @@ export async function applyRecurringScheduleChange(
   await db.prepare(
     `UPDATE recurring_plans SET frequency = ?, start_date = ?, window = ?, start_time = ?,
        duration_minutes = ?, first_duration_minutes = ?, crew_size = ?, next_visit_date = ?,
+       ongoing_price_cents = COALESCE(?, ongoing_price_cents),
        sync_status = ?, sync_error = '', updated_at = ? WHERE id = ?`,
   ).bind(
     schedule.frequency,
@@ -781,6 +815,7 @@ export async function applyRecurringScheduleChange(
     schedule.baseFirstDurationMinutes,
     schedule.crewSize,
     prepared.dates[0]?.date ?? null,
+    nextPriceCents,
     sync.status,
     new Date().toISOString(),
     planId,
@@ -875,6 +910,8 @@ export async function syncRecurringPlan(
   const plan = await loadPlan(db, actor, planId);
   const planTimeZone = timeZoneForPlan(plan);
   const now = options.now ?? new Date();
+  await captureRecurringPlanAppointmentSnapshots(db, planId, now);
+  const planAddons = await listRecurringPlanAddons(db, planId);
   const result: RecurringSyncResult = {
     ok: false,
     status: 'sync_failed',
@@ -958,7 +995,8 @@ export async function syncRecurringPlan(
         `SELECT ro.id, ro.status, ro.appointment_id, ro.calendar_event_id,
                 a.status AS appointment_status, a.start_at AS appointment_start_at,
                 a.end_at AS appointment_end_at, a.duration_minutes AS appointment_duration_minutes,
-                a.crew_size AS appointment_crew_size, a.staffing_pending AS appointment_staffing_pending
+                a.crew_size AS appointment_crew_size, a.staffing_pending AS appointment_staffing_pending,
+                a.recurring_snapshot_json AS appointment_recurring_snapshot_json
          FROM recurring_occurrences ro
          LEFT JOIN appointments a ON a.id = ro.appointment_id
          WHERE ro.plan_id = ? AND ro.occurrence_date = ? LIMIT 1`,
@@ -975,6 +1013,7 @@ export async function syncRecurringPlan(
         appointment_duration_minutes: number | null;
         appointment_crew_size: number | null;
         appointment_staffing_pending: number | null;
+        appointment_recurring_snapshot_json: string | null;
       }>();
 
     // A cancelled/completed occurrence or appointment is an owner decision,
@@ -984,6 +1023,27 @@ export async function syncRecurringPlan(
       (['cancelled', 'completed'].includes(existing.status) ||
         (existing.appointment_status !== null &&
           ['cancelled', 'completed'].includes(existing.appointment_status)))
+    ) {
+      result.skipped += 1;
+      continue;
+    }
+
+    // Routine synchronization (including the daily worker) must not silently
+    // reschedule or overbook an existing confirmed appointment when an add-on
+    // or plan pricing/scope edit changes the desired duration, crew or time.
+    // Explicit schedule changes through applyRecurringScheduleChange pass a
+    // proposed schedule and are validated separately before updating.
+    if (
+      existing &&
+      !options.schedule &&
+      existing.appointment_status !== null &&
+      ['confirmed', 'in_progress'].includes(existing.appointment_status) &&
+      (
+        existing.appointment_start_at !== start.toISOString() ||
+        existing.appointment_end_at !== expectedEnd ||
+        Number(existing.appointment_duration_minutes) !== duration ||
+        Number(existing.appointment_crew_size) !== schedule.crewSize
+      )
     ) {
       result.skipped += 1;
       continue;
@@ -1123,6 +1183,18 @@ export async function syncRecurringPlan(
       .prepare('SELECT id FROM appointments WHERE id = ? LIMIT 1')
       .bind(appointmentId)
       .first<{ id: string }>();
+    const existingSnapshot = parseRecurringVisitSnapshot(
+      existing?.appointment_recurring_snapshot_json ?? null,
+    );
+    const appointmentScopeNotes = existingSnapshot
+      ? appointmentNotes(plan, snapshotAddonSummary(existingSnapshot))
+      : appointmentNotes(plan);
+    const currentSnapshotJson = serializeRecurringVisitSnapshot(
+      buildRecurringVisitSnapshot(plan, planAddons, {
+        capturedAt: now.toISOString(),
+        totalDurationMinutes: duration,
+      }),
+    );
     try {
       if (appointmentExists) {
         await db
@@ -1130,6 +1202,9 @@ export async function syncRecurringPlan(
             `UPDATE appointments
              SET status = 'confirmed', start_at = ?, end_at = ?, timezone = ?, duration_minutes = ?,
                  crew_size = ?, staffing_pending = ?, staffing_reason = ?, notes = ?,
+                 recurring_snapshot_json = CASE
+                   WHEN recurring_snapshot_json IS NULL OR recurring_snapshot_json IN ('', '{}')
+                   THEN ? ELSE recurring_snapshot_json END,
                  cancelled_at = NULL, updated_at = ?
              WHERE id = ?`,
           )
@@ -1141,7 +1216,8 @@ export async function syncRecurringPlan(
             schedule.crewSize,
             planningPending ? 1 : 0,
             staffingReason,
-            appointmentNotes(plan),
+            appointmentScopeNotes,
+            currentSnapshotJson,
             new Date().toISOString(),
             appointmentId,
           )
@@ -1152,8 +1228,8 @@ export async function syncRecurringPlan(
             `INSERT INTO appointments
              (id, branch_id, customer_id, property_id, recurring_plan_id, status, start_at, end_at,
               timezone, duration_minutes, crew_size, staffing_pending, staffing_reason,
-              source, reference, notes)
-             VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, 'recurring', ?, ?)`,
+              source, reference, notes, recurring_snapshot_json)
+             VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, ?, ?, 'recurring', ?, ?, ?)`,
           )
           .bind(
             appointmentId,
@@ -1170,6 +1246,7 @@ export async function syncRecurringPlan(
             staffingReason,
             occurrenceReference,
             appointmentNotes(plan),
+            currentSnapshotJson,
           )
           .run();
       }
@@ -1452,7 +1529,7 @@ async function restoreRecurringSnapshot(
     .prepare(
       `UPDATE recurring_plans SET frequency = ?, start_date = ?, window = ?, start_time = ?,
          duration_minutes = ?, first_duration_minutes = ?, crew_size = ?, next_visit_date = ?,
-         sync_status = ?, sync_error = ?, updated_at = ? WHERE id = ?`,
+         ongoing_price_cents = ?, sync_status = ?, sync_error = ?, updated_at = ? WHERE id = ?`,
     )
     .bind(
       planBefore.frequency,
@@ -1463,6 +1540,7 @@ async function restoreRecurringSnapshot(
       planBefore.first_duration_minutes,
       planBefore.crew_size,
       planBefore.next_visit_date ?? null,
+      Number(planBefore.ongoing_price_cents) || 0,
       planBefore.sync_status ?? 'pending',
       planBefore.sync_error ?? '',
       new Date().toISOString(),

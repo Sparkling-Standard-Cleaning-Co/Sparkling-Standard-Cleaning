@@ -10,7 +10,9 @@ import { recurringOccurrenceWindow } from './recurring-schedule.ts';
 import {
   addonTotalCents,
   addonTotalDurationMinutes,
+  captureRecurringPlanAppointmentSnapshots,
   listRecurringAddonsForPlans,
+  listUnresolvedRecurringTaxesForPlans,
 } from './recurring-addons.ts';
 
 function now(): string {
@@ -391,12 +393,14 @@ export async function listRecurring(
     .all();
   const now = new Date();
   const rows = result.results ?? [];
-  const addonsByPlan = await listRecurringAddonsForPlans(
-    db,
-    rows.map((row) => String(row.id ?? '')),
-  );
+  const planIds = rows.map((row) => String(row.id ?? ''));
+  const [addonsByPlan, unresolvedTaxesByPlan] = await Promise.all([
+    listRecurringAddonsForPlans(db, planIds),
+    listUnresolvedRecurringTaxesForPlans(db, planIds),
+  ]);
   return rows.map((row) => {
     const addons = addonsByPlan.get(String(row.id ?? '')) ?? [];
+    const unresolvedTaxes = unresolvedTaxesByPlan.get(String(row.id ?? '')) ?? [];
     const addonPrice = addonTotalCents(addons);
     const addonDuration = addonTotalDurationMinutes(addons);
     const basePrice = Math.max(0, Number(row.ongoing_price_cents) || 0);
@@ -408,6 +412,7 @@ export async function listRecurring(
       addon_duration_minutes: addonDuration,
       total_price_cents: basePrice + addonPrice,
       total_duration_minutes: baseDuration + addonDuration,
+      unresolved_taxes: unresolvedTaxes,
     };
     if (String(row.status ?? '') !== 'active') return enriched;
     const frequency = String(row.frequency ?? '');
@@ -524,6 +529,7 @@ export async function updateRecurring(
     durationMinutes: input.durationMinutes ?? current.duration_minutes,
     crewSize: input.crewSize ?? current.crew_size,
   });
+  await captureRecurringPlanAppointmentSnapshots(db, planId);
   await db
     .prepare(
       `UPDATE recurring_plans SET frequency = ?, status = ?, ongoing_price_cents = ?, start_date = ?, next_visit_date = ?, window = ?, start_time = ?, duration_minutes = ?, crew_size = ?, first_duration_minutes = ?, updated_at = ? WHERE id = ?`,

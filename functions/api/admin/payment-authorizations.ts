@@ -25,6 +25,10 @@ import {
   setDefaultSavedPaymentMethod,
 } from '../../../src/lib/admin/payment-methods.ts';
 import { loadBillingWorkspace } from '../../../src/lib/admin/billing-workspace.ts';
+import {
+  resolveRecurringVisitTax,
+  setRecurringPlanAddonTaxTreatment,
+} from '../../../src/lib/admin/recurring-addons.ts';
 import { deliverInvoiceReceipt, type InvoiceReceiptEnv } from '../../../src/lib/invoicing/invoice-receipt.ts';
 
 interface Env extends AdminDbEnv, StripeBillingEnv, InvoiceReceiptEnv {}
@@ -186,6 +190,14 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
           offSessionEnabled: context.env.ADMIN_STRIPE_OFF_SESSION_ENABLED === 'true',
         },
       });
+    }
+    if (action === 'resolve_recurring_addon_tax') {
+      const result = await setRecurringPlanAddonTaxTreatment(db, actor, body);
+      return json({ ok: true, ...result });
+    }
+    if (action === 'resolve_recurring_visit_tax') {
+      const result = await resolveRecurringVisitTax(db, actor, body);
+      return json({ ok: true, ...result });
     }
     if (action === 'preview_charge') {
       const preview = await previewCardCharge(db, actor, cardChargeInput(body), context.env);

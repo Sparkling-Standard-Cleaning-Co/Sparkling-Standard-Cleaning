@@ -174,25 +174,35 @@ charge.
   `collectAuthorizedInvoiceAutomatically`: it requires automatic preference ON,
   a verified **recurring** authorization (never a one-time authorization),
   completed service, finalized open invoice, active linked card, scope/limits/
-  validity, deployment gate and idempotent request identity. **No trigger is
-  wired or active.** Enabling automatic payments remains preference-only and
-  never charges, collects old invoices or creates a subscription.
+  validity, deployment gate and idempotent request identity. The gated lifecycle
+  hook is `attemptAutomaticInvoiceCollection` (see 6b): it is connected only to
+  newly created finalized itemized invoices for completed recurring visits and
+  is disabled by default by `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED`.
+  Enabling automatic payments remains preference-only and never charges,
+  collects old invoices or creates a subscription.
 
 **Single-use versus recurring.** A one-time authorization becomes `used` after
 one successful charge. A recurring authorization remains active within its
 frequency, scope, per-charge maximum and expiration until revoked or expired.
 Disabling automatic payments does not revoke the underlying authorization.
 
-**Proposed automatic collection policy (owner decision required before
-activation).** Eligible service is completed; the matching invoice is finalized;
-the recurring authorization is active and covers the service/property/timing and
-maximum; automatic-payment preference is ON; an active saved method is linked;
-and one idempotent attempt is recorded before provider submission. Before
-activating any trigger the owner must approve collection timing, recurring
-authorization-document terms/values, deployment gates, retry/failure policy and
-notification/receipt rules. The existing `ADMIN_STRIPE_SAVED_CARDS_ENABLED` and
-`ADMIN_STRIPE_OFF_SESSION_ENABLED` deployment gates still control card setup and
-off-session execution.
+**Automatic collection lifecycle (gated, disabled by default).** The approved
+policy is: completed eligible appointment -> finalized itemized invoice ->
+verified recurring payment authorization -> automatic payment preference
+enabled -> authorized saved card -> idempotent collection attempt -> payment
+reconciliation and receipt. `attemptAutomaticInvoiceCollection` connects that
+lifecycle only after a newly finalized completed-visit invoice is created in
+`invoiceForAppointment`. It requires the explicit
+`ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED=true` gate in addition to
+`ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`, an open
+finalized invoice, completed linked appointment/occurrence, resolved add-on tax
+snapshot, automatic preference ON, verified recurring authorization linked to
+the plan and an active saved card. Schedule generation and previously existing
+invoices never trigger collection. The attempt is idempotent and receipt
+delivery is idempotent; the Stripe webhook also delivers an idempotent receipt
+for duplicate succeeded events. Production remains disabled until explicit
+owner approval and verified customer-specific readiness; no live payment gate
+was enabled by this work.
 
 ## 6b. Recurring add-ons and authorization occurrence controls
 
@@ -205,23 +215,31 @@ applied to production) adds:
 - `payment_authorizations.recurring_plan_id` and `first_charge_date`;
 - `card_charge_requests.service_occurrence_key`;
 - `payments.service_occurrence_key` and `service_date`;
+- `appointments.recurring_snapshot_json` and `invoices.recurring_snapshot_json` for immutable
+  visit scope, price, add-on descriptions/quantities/durations and tax-treatment snapshots;
 - partial unique indexes preventing duplicate active/settled payment attempts or charge requests
   for the same service occurrence. Legacy rows use empty occurrence keys and remain valid.
 
-**Recurring add-ons.** Admin -> Recurring Plans shows each plan's base cleaning price, active
-add-ons and total price per visit. A plan's base price remains in `recurring_plans.ongoing_price_cents`;
-add-ons are separate line items. Add/remove operations affect future visits only and preserve
-removed/replaced rows for history. Add-on duration is added to both ongoing and first-visit
-scheduling duration without baking it into the stored base plan duration. Appointment notes and
-the Google Calendar event description include the add-on summary. Removing or replacing an add-on
-runs the normal schedule sync so future durations/events are reconciled; unresolved or failed
-scheduling is reported instead of hidden.
+**Recurring add-ons and immutable visit snapshots.** Admin -> Recurring Plans shows each plan's
+base cleaning price, active add-ons and total price per visit. A plan's base price remains in
+`recurring_plans.ongoing_price_cents`; add-ons are separate line items. Add/replace/remove
+operations preserve removed/replaced rows for history and capture any missing legacy appointment
+snapshots before changing scope. New appointments store `recurring_snapshot_json` capturing base
+price/duration and each add-on's name, code, quantity, unit price, duration and tax treatment.
+Existing confirmed appointments are preserved unchanged by routine sync/add-on changes (including
+their time, duration, notes, calendar event and billing snapshot); new/unscheduled occurrences use
+the updated configuration. Explicit future-series schedule changes retain their existing validated
+path. Appointment notes and Google Calendar descriptions include the add-on summary.
 
-**Itemized invoice.** Creating an invoice for a completed recurring appointment uses the plan's
-base price plus active add-ons as separate `invoice_lines` rows (`service` plus `extra` lines).
-Tax is not guessed or auto-calculated; add-on tax treatment remains explicit/owner-confirmed and
-any tax is added only through an authorized financial action. Existing invoices and signed
-documents are never rewritten by add-on changes.
+**Itemized invoice and tax resolution.** Creating an invoice for a completed recurring appointment
+uses the immutable appointment snapshot as separate `invoice_lines` rows (`service` plus `extra`)
+and copies the snapshot into `invoices.recurring_snapshot_json` and `tax_snapshot_json`. Later
+add-on or plan-price changes never alter a previously completed visit's invoice. Unresolved add-on
+tax treatment blocks invoice creation with `recurring_addon_tax_unresolved` and blocks manual or
+automatic collection before provider submission. Admin -> Recurring Plans shows the affected
+visits and lets the owner resolve each add-on to `Taxable` or `Exempt`; resolution updates only
+tax metadata, never price, quantity, description or duration. No tax amount is guessed or
+auto-calculated. Existing invoices and signed documents are never rewritten by add-on changes.
 
 **Recurring authorization enforcement.** A recurring authorization now requires a linked
 recurring plan, matching frequency/service/property, a per-charge maximum, expiration and first
@@ -232,12 +250,14 @@ interval is rejected; service dates before the first eligible charge date, expir
 authorizations, out-of-scope charges and over-maximum charges are rejected before any provider
 submission. Manual one-time charges remain separate and are not blocked by automatic payments OFF.
 
-**Automatic collection remains not activated.** `collectAuthorizedInvoiceAutomatically` is still
-prepared but not wired to any worker, cron, invoice event or admin action. Enabling automatic
-payments remains preference-only: no charge, existing-invoice collection or Stripe subscription.
-Before activation, the owner must approve the collection timing policy, recurring authorization
-terms/values, failure/retry and notice/receipt rules, and deployment gates
-(`ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`).
+**Automatic collection is gated off by default.** `attemptAutomaticInvoiceCollection` is wired
+only to newly created finalized invoices for completed recurring visits in `invoiceForAppointment`
+and runs only when `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED === 'true'` in addition to the
+existing saved-card/off-session gates, verified recurring authorization, automatic preference ON,
+active saved card and resolved snapshot tax. It returns/skips cleanly and records audit when
+prerequisites are missing; it never falls back to manual charges or creates a Stripe subscription.
+Production has no enabled automatic-collection gate and no Stripe subscription. Do not enable it
+until explicit owner approval and verified affected-customer readiness.
 
 **Release gate.** Production remains at 77 migrations. Apply migrations `0078` and `0079` only
 after owner approval, a verified encrypted D1 export/backup and the documented deployment
@@ -251,8 +271,9 @@ D1 time-travel/verified restore or forward repair without deleting payment/audit
 - Edit frequency, window, exact start time, base cleaning duration, crew size and base cleaning
   price per visit.
 - Add recurring items (name, optional code, quantity, unit price, duration and tax treatment);
-  remove items prospectively while preserving add-on history; totals and future durations update
-  through the normal schedule sync.
+  resolve unresolved add-on/visit tax treatment; remove items prospectively while preserving add-on
+  history; totals and future durations update for new occurrences without changing confirmed
+  appointments.
 - Pause, resume, cancel or complete a plan.
 - Assign/remove employees on confirmed jobs; the capacity and onboarding gates
   are revalidated.

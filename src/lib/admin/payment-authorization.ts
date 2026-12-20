@@ -212,7 +212,14 @@ export async function createPaymentAuthorization(
     if (!Number.isFinite(parsedFirstCharge)) {
       throw new AdminAuthError(400, 'recurring_authorization_first_charge_invalid');
     }
-    const today = new Date().toISOString().slice(0, 10);
+    const branchId = textValue(customer.primary_branch_id);
+    const timeZone = branchId === 'branch_tampa' ? 'America/New_York' : 'America/Chicago';
+    const today = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
     if (requestedFirstChargeDate < today) {
       throw new AdminAuthError(400, 'recurring_authorization_first_charge_in_past');
     }

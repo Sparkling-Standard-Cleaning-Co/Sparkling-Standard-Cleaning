@@ -111,7 +111,8 @@ cross-company infrastructure is explicitly out of scope.
 - **Not activated:** no automatic collection trigger/worker/cron exists; recurring authorization
   terms and collection timing require owner approval before activation. Saved-card setup,
   off-session execution and live card transactions remain gated by
-  `ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`, approved customer-consent
+  `ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`,
+`ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED`, approved customer-consent
   wording, owner authorization and live-mode testing.
 
 ### Gifts, reports and settings

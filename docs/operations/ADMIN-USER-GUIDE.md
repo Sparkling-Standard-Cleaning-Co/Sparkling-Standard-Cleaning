@@ -197,8 +197,12 @@ Do not store payment card numbers, passwords, government IDs or medical informat
 6. In **Add recurring item**, add each recurring add-on (for example a vehicle interior refresh)
    with item name, optional service code, quantity, unit price, duration per item and tax
    treatment. The plan shows base + add-ons = total per visit. Add-on duration is added to future
-   visits automatically. **Remove add-on** affects future visits only and preserves its history.
-7. Change status to active, paused, cancelled or completed as needed, then **Save**.
+   visits automatically. **Remove add-on** affects future visits only and preserves its history;
+   existing confirmed appointments keep their previous time, duration and billing snapshot.
+7. For an unresolved add-on, choose **Taxable** or **Exempt** and click **Set tax treatment**, or
+   use **Resolve visit tax treatment** in the unresolved-visit warning. This changes tax metadata
+   only, never prices or scope, and is required before invoicing or collecting an affected visit.
+8. Change status to active, paused, cancelled or completed as needed, then **Save**.
 
 Remember the published rule: a new recurring residential arrangement requires a Deep Cleaning as the
 first visit. The console records the plan; it does not waive that rule.
@@ -335,6 +339,15 @@ Open the customer and use **Billing & Payments**. The workspace shows:
    completed visit, including a supplemental invoice, cannot be charged twice and a second visit
    inside the authorized frequency interval is rejected.
 
+**Unresolved recurring add-on tax treatment**
+
+Before creating a completed-visit invoice or collecting payment, resolve any unresolved add-on
+tax treatment in **Admin -> Recurring Plans**. The plan card lists affected visits and offers
+**Taxable** / **Exempt** choices. The server blocks invoice finalization
+(`recurring_addon_tax_unresolved`) and collection until resolved. Resolving changes only tax
+metadata; prices, quantities, descriptions, durations and the original appointment snapshot stay
+unchanged.
+
 **Automatic payments control (separate from manual charges)**
 
 The Customer File shows actual readiness: **Automatic payments** ON/OFF, **Authorization**
@@ -359,13 +372,17 @@ payment result and outstanding invoice status.
   requires valid authorization, active card, scope, deployment gate, password and step-up.
 - A payment already submitted or processing is shown as such. Disabling automatic payments does not
   cancel an in-flight payment; wait for the processor result or reconcile an uncertain outcome.
-- Deployment gates (`ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`) still
-  control whether card setup and off-session charging are available. The workspace shows the
-  current gate state; enabling the preference alone does not activate a deployment gate.
-- **No automatic collection trigger is active.** The system contains the isolated readiness and
-  collection function for a future owner-approved trigger, but no worker, cron or invoice event
-  initiates automatic collection. A separate owner decision is required for collection timing and
-  recurring authorization terms before any automatic trigger is activated.
+- Deployment gates (`ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`,
+  `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED`) still control card setup, off-session charging and
+  automatic collection. The workspace shows the current saved-card/off-session gate state;
+  enabling the preference alone does not activate a deployment gate.
+- **Automatic collection is gated off by default.** A newly finalized itemized invoice for a
+  completed recurring visit can trigger one idempotent automatic collection attempt only when the
+  explicit `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED` gate is enabled in addition to the
+  saved-card/off-session gates, verified recurring authorization, preference ON, active saved card,
+  completed plan occurrence and resolved tax snapshot. It never triggers from schedule generation,
+  old invoices or a one-time authorization, and it never creates a Stripe subscription. Production
+  remains disabled until explicit owner approval and verified customer-specific readiness.
 
 ### 4.8 Gift Certificates
 

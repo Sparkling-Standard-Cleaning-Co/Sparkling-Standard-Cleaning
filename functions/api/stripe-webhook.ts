@@ -522,7 +522,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         ...(object?.metadata ? { metadata: object.metadata } : {}),
         ...(object?.last_payment_error ? { last_payment_error: object.last_payment_error } : {}),
       });
-      if (result.matched && result.status === 'succeeded' && !result.duplicate) {
+      if (result.matched && result.status === 'succeeded') {
         const metadata = object?.metadata ?? {};
         const invoiceId = String(metadata.invoice_id ?? '');
         const paymentId = String(metadata.payment_id ?? '');

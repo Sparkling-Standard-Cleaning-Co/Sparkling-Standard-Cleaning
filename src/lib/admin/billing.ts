@@ -252,14 +252,17 @@ export async function createInvoice(
   const totalCents = Math.max(0, subtotal - discount + tax);
   const invoiceId = id('invoice');
   const number = invoiceNumber();
+  const recurringSnapshotJson = text(input.recurringSnapshotJson, 20000) || '{}';
+  const taxSnapshotJson = text(input.taxSnapshotJson, 20000) || '{}';
   const statements = [
     db
       .prepare(
         `INSERT INTO invoices
          (id, branch_id, customer_id, property_id, appointment_id, number, status, issue_date, due_date,
           service_code, service_label, service_date, subtotal_cents, discount_cents, tax_cents, total_cents, amount_paid_cents, balance_cents,
-          booking_request_id, invoice_role, related_invoice_id, created_by_admin_user_id)
-         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
+          booking_request_id, invoice_role, related_invoice_id, created_by_admin_user_id,
+          recurring_snapshot_json, tax_snapshot_json)
+         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         invoiceId,
@@ -282,6 +285,8 @@ export async function createInvoice(
         invoiceRole,
         relatedInvoiceId,
         actor.id,
+        recurringSnapshotJson,
+        taxSnapshotJson,
       ),
   ];
   for (const [index, line] of normalized.entries()) {
