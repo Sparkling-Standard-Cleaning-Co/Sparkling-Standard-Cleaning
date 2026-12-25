@@ -13,12 +13,27 @@ const BASE = `http://localhost:${PORT}`;
 let server;
 let browser;
 
+function centralDate(offsetDays = 0) {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Chicago',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  return new Date(Date.parse(today + 'T12:00:00Z') + offsetDays * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+}
+
+const upcomingDay = centralDate(0);
+const completedDay = centralDate(-2);
+
 const jobs = [
   {
     id: 'appt_upcoming',
     status: 'confirmed',
-    start_at: '2026-12-02T15:00:00.000Z',
-    end_at: '2026-12-02T19:30:00.000Z',
+    start_at: `${upcomingDay}T15:00:00.000Z`,
+    end_at: `${upcomingDay}T19:30:00.000Z`,
     branch_id: 'branch_pensacola',
     duration_minutes: 270,
     crew_size: 1,
@@ -40,8 +55,8 @@ const jobs = [
   {
     id: 'appt_completed',
     status: 'completed',
-    start_at: '2026-11-25T15:00:00.000Z',
-    end_at: '2026-11-25T18:00:00.000Z',
+    start_at: `${completedDay}T15:00:00.000Z`,
+    end_at: `${completedDay}T18:00:00.000Z`,
     branch_id: 'branch_pensacola',
     duration_minutes: 180,
     crew_size: 1,
@@ -71,7 +86,7 @@ const recurringPlan = {
   duration_minutes: 270,
   crew_size: 1,
   ongoing_price_cents: 22000,
-  next_visit_date: '2026-12-09',
+  next_visit_date: centralDate(2),
   sync_status: 'fully_scheduled',
   sync_error: '',
   assigned_names: 'Hayli',
