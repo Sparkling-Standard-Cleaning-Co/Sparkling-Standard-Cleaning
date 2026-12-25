@@ -23,10 +23,13 @@ information. That information is confidential and is handled with least access.
 | Text message with the customer | Yes (their choice of channel) |
 | Analytics/events, marketing docs, public repos, shared photo albums | **Never** |
 
-The website never receives or stores access codes: no form field collects them, and the lead
-function would reject them as out-of-policy if one were entered in free text. If a customer
-puts a code in a message, move it to the secure record and remove it from the message where
-possible.
+Public estimate and lead forms do not request access codes; the facility form asks only for a
+non-sensitive access preference. Existing historical signed documents are preserved and restricted.
+Admin property access notes are visible and editable only to the owner; other admin roles cannot
+read or overwrite them through the customer/property API. A dedicated encrypted access-credential
+vault with audited reveal, expiration and retention remains required before any credential
+collection can be re-enabled in customer-facing workflows. If a customer puts a code in a free-text
+message, move it to a secure record and remove it from the message where possible.
 
 ## Day-of-work checklist
 
