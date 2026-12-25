@@ -2742,3 +2742,65 @@ test('photo inventory and cleanup preserve legal-hold photos and delete eligible
   assert.equal(heldDelete.status, 409);
   assert.equal(((await heldDelete.json()) as { error?: string }).error, 'legal_hold_active');
 });
+
+test('property access notes are owner-only and preserved across non-owner updates', async () => {
+  const db = migratedDb();
+  const { actor: owner } = await ownerActor(db);
+  const created = await createCustomer(db, owner, {
+    firstName: 'Synthetic',
+    lastName: 'Access',
+    email: 'access@example.test',
+    phone: '8505550199',
+    addressLine1: '100 S Baylen St',
+    city: 'Pensacola',
+    state: 'FL',
+    postalCode: '32502',
+    propertyLabel: 'Home',
+    propertyType: 'house',
+    accessNotes: 'Lockbox 4421; use the side gate.',
+    parkingNotes: 'Driveway only.',
+  });
+  const ownerDetail = await getCustomer(db, owner, created.id);
+  const ownerProperty = (ownerDetail?.properties as Array<Record<string, unknown>>)[0];
+  assert.equal(ownerProperty?.access_notes, 'Lockbox 4421; use the side gate.');
+  const managerInvite = await inviteAdmin(db, owner, {
+    email: 'property-manager@example.test',
+    role: 'manager',
+    branchId: 'branch_pensacola',
+  });
+  const managerAccount = await acceptInvite(db, {
+    token: managerInvite.token,
+    password: 'SyntheticManager!2026',
+    name: 'Synthetic Manager',
+  });
+  const manager = {
+    id: managerAccount.id,
+    email: managerAccount.email,
+    name: 'Synthetic Manager',
+    role: 'manager',
+    branchId: 'branch_pensacola',
+    csrf: '',
+    permissions: ['customer.read', 'customer.write'],
+    mfaEnabled: false,
+  };
+  const managerDetail = await getCustomer(db, manager, created.id);
+  const managerProperty = (managerDetail?.properties as Array<Record<string, unknown>>)[0];
+  assert.equal(managerProperty?.access_notes, '', 'manager cannot read access notes');
+  assert.equal(managerProperty?.parking_notes, '', 'manager cannot read parking instructions');
+  await updateProperty(db, manager, String(ownerProperty?.id ?? ''), {
+    label: 'Home updated',
+    line1: '100 S Baylen St',
+    city: 'Pensacola',
+    state: 'FL',
+    postalCode: '32502',
+    propertyType: 'house',
+    accessNotes: 'Injected code 9999',
+    parkingNotes: 'Injected parking instruction',
+    status: 'active',
+  });
+  const afterManagerUpdate = await getCustomer(db, owner, created.id);
+  const preserved = (afterManagerUpdate?.properties as Array<Record<string, unknown>>)[0];
+  assert.equal(preserved?.label, 'Home updated');
+  assert.equal(preserved?.access_notes, 'Lockbox 4421; use the side gate.');
+  assert.equal(preserved?.parking_notes, 'Driveway only.');
+});

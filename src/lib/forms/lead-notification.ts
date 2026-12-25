@@ -19,6 +19,7 @@
 //  - The customer's notes are passed through verbatim.
 
 import { dirtLevelLabel, parseDirtLevel } from '../estimate/dirt-levels.ts';
+import { isSensitivePublicAccessKey } from './public-lead-policy.ts';
 
 const SERVICE_LABELS: Record<string, string> = {
   standard: 'Residential cleaning',
@@ -716,7 +717,14 @@ export function buildLeadNotification(fields: Record<string, string>): Record<st
   add('Facility — Workstations', text(fields, 'workstations'), 'workstations');
   add('Facility — Traffic', text(fields, 'traffic'), 'traffic');
   add('Facility — Preferred days', text(fields, 'preferred_days'), 'preferred_days');
-  add('Facility — Access notes', text(fields, 'access_notes'), 'access_notes');
+  const accessPreference = text(fields, 'access_preference');
+  const accessPreferenceLabels: Record<string, string> = {
+    someone_present: 'Someone will be present',
+    call_on_arrival: 'Call on arrival',
+    lockbox_or_key: 'Lockbox or key arrangement',
+    other: 'Other — discuss securely',
+  };
+  add('Facility — Access preference', accessPreferenceLabels[accessPreference] ?? accessPreference, 'access_preference');
   add('Facility — Weekly events', text(fields, 'weekly_events'), 'weekly_events');
   add('Church — Contact role', text(fields, 'contact_role'), 'contact_role');
   add('Church — Sanctuary seats', text(fields, 'sanctuary_seats'), 'sanctuary_seats');
@@ -918,6 +926,7 @@ export function buildLeadNotification(fields: Record<string, string>): Record<st
   for (const [key, value] of Object.entries(fields)) {
     if (used.has(key)) continue;
     if (key === 'extra_ref') continue; // the anti-spam trap never reaches here
+    if (isSensitivePublicAccessKey(key)) continue; // never echo access credentials
     if (typeof value !== 'string' || value.trim() === '') continue;
     notification[`More details — ${humanizeKey(key)}`] = value.trim();
     used.add(key);

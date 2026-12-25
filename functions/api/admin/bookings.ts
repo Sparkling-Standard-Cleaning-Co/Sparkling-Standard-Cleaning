@@ -82,7 +82,7 @@ async function contextFor(
     .prepare(
       `SELECT id, label, line1, line2, city, state, postal_code, latitude, longitude, precision,
               property_type, square_feet, bedrooms, full_baths, half_baths, stories, beds, pets,
-              access_notes, parking_notes, is_primary, status
+              is_primary, status
        FROM properties WHERE customer_id = ? AND status = 'active'
        ORDER BY is_primary DESC, created_at ASC LIMIT 50`,
     )

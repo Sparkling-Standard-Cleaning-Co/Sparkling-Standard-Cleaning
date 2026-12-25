@@ -864,7 +864,7 @@ function initFacilityForm(host: HTMLFormElement, facilityEngine: Engine): void {
       preferred_date: field('preferred_date'),
       time_preference: field('time_preference'),
       preferred_days: field('preferred_days'),
-      access_notes: field('access_notes'),
+      access_preference: field('access_preference'),
       notes: field('notes'),
       address_method: submission?.method ?? 'manual',
       service_address: submission?.street ?? field('serviceAddress'),

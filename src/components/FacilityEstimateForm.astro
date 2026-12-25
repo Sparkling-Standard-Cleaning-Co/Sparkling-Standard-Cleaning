@@ -420,8 +420,15 @@ const facilityStepDescriptions = church
         <input class="input" id="fac-days" name="preferred_days" type="text" placeholder="e.g. Tuesday & Friday mornings" />
       </div>
       <div class="field">
-        <label for="fac-access">Access notes (optional)</label>
-        <input class="input" id="fac-access" name="access_notes" type="text" placeholder="Keys, alarm codes process, parking, freight elevator…" />
+        <label for="fac-access">Access preference (optional)</label>
+        <select class="select" id="fac-access" name="access_preference">
+          <option value="">No preference specified</option>
+          <option value="someone_present">Someone will be present</option>
+          <option value="call_on_arrival">Call on arrival</option>
+          <option value="lockbox_or_key">Lockbox or key arrangement</option>
+          <option value="other">Other — discuss securely</option>
+        </select>
+        <p class="small text-muted">Do not enter door, gate, alarm or lockbox codes here. Secure access is arranged separately before service.</p>
       </div>
     </div>
     <div class="field">

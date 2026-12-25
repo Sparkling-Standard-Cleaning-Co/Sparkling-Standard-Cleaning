@@ -452,9 +452,12 @@ export async function getCustomer(
   return {
     customer,
     contacts: contacts.results ?? [],
-    properties: (properties.results ?? []).map((property) =>
-      canSeeNotes ? property : { ...property, internal_notes: '' },
-    ),
+    properties: (properties.results ?? []).map((property) => {
+      const safe = canSeeNotes ? property : { ...property, internal_notes: '' };
+      return actor.role === 'owner'
+        ? safe
+        : { ...safe, access_notes: '', parking_notes: '' };
+    }),
     notes: noteRows,
     leads: leads.results ?? [],
     estimates: estimates.results ?? [],
@@ -765,6 +768,10 @@ export async function addProperty(
     (row) => Number(row.is_primary) === 1 && row.status !== 'archived',
   );
   const normalized = normalizePropertyInput(input);
+  if (actor.role !== 'owner') {
+    normalized.accessNotes = '';
+    normalized.parkingNotes = '';
+  }
   const property = normalized.isPrimary || !hasPrimary ? { ...normalized, isPrimary: true } : normalized;
   const id = `prop_${crypto.randomUUID()}`;
   const requestedBranch = actor.role === 'owner' ? text(input.branchId, 80) : '';
@@ -791,7 +798,7 @@ export async function updateProperty(
   const property = await db
     .prepare(
       `SELECT p.id, p.customer_id, p.status, p.line1, p.city, p.state, p.postal_code,
-              p.latitude, p.longitude, p.precision
+              p.latitude, p.longitude, p.precision, p.access_notes, p.parking_notes
        FROM properties p
        JOIN customers c ON c.id = p.customer_id
        WHERE p.id = ? ${scope(actor, 'c.primary_branch_id').sql} LIMIT 1`,
@@ -808,9 +815,15 @@ export async function updateProperty(
       latitude: number | null;
       longitude: number | null;
       precision: string;
+      access_notes: string | null;
+      parking_notes: string | null;
     }>();
   if (!property) throw new AdminAuthError(404, 'property_not_found');
   const normalized = normalizePropertyInput(input);
+  if (actor.role !== 'owner') {
+    normalized.accessNotes = property.access_notes ?? '';
+    normalized.parkingNotes = property.parking_notes ?? '';
+  }
   const addressChanged =
     normalized.line1 !== property.line1 ||
     normalized.city !== property.city ||

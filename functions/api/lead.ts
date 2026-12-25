@@ -35,6 +35,7 @@ import { buildLeadNotification } from '../../src/lib/forms/lead-notification.ts'
 import { leadNotificationEvent } from '../../src/lib/forms/lead-routing.ts';
 import { buildLeadReadiness } from '../../src/lib/forms/delivery-readiness.ts';
 import { customerEmailProblem, normalizeCustomerEmail } from '../../src/lib/forms/contact-email.ts';
+import { isSensitivePublicAccessKey } from '../../src/lib/forms/public-lead-policy.ts';
 import {
   DEFAULT_CUSTOMER_EMAIL_REPLY_TO,
   describeCustomerEmailOutcome,
@@ -360,7 +361,7 @@ export async function onRequestPost(context: {
   let count = 0;
   for (const [key, value] of Object.entries(payload.fields as Record<string, unknown>)) {
     if (count >= MAX_FIELDS) break;
-    if (!SAFE_KEY.test(key) || SERVER_OWNED_KEYS.has(key)) continue;
+    if (!SAFE_KEY.test(key) || SERVER_OWNED_KEYS.has(key) || isSensitivePublicAccessKey(key)) continue;
     if (typeof value !== 'string') continue;
     const trimmed = value.trim().slice(0, MAX_VALUE_LENGTH);
     if (!trimmed) continue;
