@@ -24,6 +24,12 @@ import {
   revokeSavedPaymentMethod,
   setDefaultSavedPaymentMethod,
 } from '../../../src/lib/admin/payment-methods.ts';
+import {
+  inspectStripeCustomerPaymentMethods,
+  linkSignedAuthorization,
+  reconcileStripeCustomerPaymentMethod,
+  reviewSignedAuthorizations,
+} from '../../../src/lib/admin/authorization-reconciliation.ts';
 import { loadBillingWorkspace } from '../../../src/lib/admin/billing-workspace.ts';
 import {
   resolveRecurringVisitTax,
@@ -99,6 +105,27 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     ) {
       return json({ ok: false, error: 'forbidden' }, 403);
     }
+    const view = new URL(context.request.url).searchParams.get('view') ?? '';
+    if (view === 'signed-authorization-review') {
+      const review = await reviewSignedAuthorizations(db, customerId, {
+        ...(new URL(context.request.url).searchParams.get('planId')
+          ? { planId: new URL(context.request.url).searchParams.get('planId')! }
+          : {}),
+        ...(new URL(context.request.url).searchParams.get('collectionTiming')
+          ? { collectionTiming: new URL(context.request.url).searchParams.get('collectionTiming')! }
+          : {}),
+      });
+      return json({ ok: true, ...review });
+    }
+    if (view === 'stripe-payment-methods') {
+      const reconciliation = await inspectStripeCustomerPaymentMethods(
+        db,
+        actor,
+        customerId,
+        context.env,
+      );
+      return json({ ok: true, reconciliation });
+    }
     const [authorizations, automaticPayments, billingWorkspace] = await Promise.all([
       listPaymentAuthorizations(db, customerId),
       loadAutomaticPaymentState(db, customerId),
@@ -160,6 +187,34 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       const origin = (context.env.PUBLIC_SITE_URL?.trim() || new URL(context.request.url).origin).replace(/\/+$/, '');
       const link = `${origin}/payment-authorization/?token=${encodeURIComponent(result.token)}`;
       return json({ ok: true, ...result, link });
+    }
+    if (action === 'link_signed_authorization') {
+      const result = await linkSignedAuthorization(db, actor, {
+        customerId: String(body.customerId ?? ''),
+        signingRequestId: String(body.signingRequestId ?? ''),
+        signatureId: String(body.signatureId ?? ''),
+        planId: String(body.planId ?? ''),
+        ...(body.collectionTiming ? { collectionTiming: String(body.collectionTiming) } : {}),
+        ...(body.savedPaymentMethodId
+          ? { savedPaymentMethodId: String(body.savedPaymentMethodId) }
+          : {}),
+      });
+      if (!result.ok) return json(result, 409);
+      return json(result);
+    }
+    if (action === 'reconcile_payment_method') {
+      requireStepUp(actor);
+      const result = await reconcileStripeCustomerPaymentMethod(
+        db,
+        actor,
+        String(body.customerId ?? ''),
+        String(body.paymentMethodId ?? ''),
+        context.env,
+        {
+          ...(body.authorizationId ? { authorizationId: String(body.authorizationId) } : {}),
+        },
+      );
+      return json({ ok: true, ...result });
     }
     if (action === 'revoke_authorization') {
       requireStepUp(actor);

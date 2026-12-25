@@ -280,11 +280,44 @@ encrypted backup and a zero-balance/zero-authorization readiness inspection. No 
 subscription is created and each customer still requires an explicit separate preference and
 signed authorization.
 
-**Release state (2026-12-25).** Production is at 80 migrations. Migrations `0078`, `0079` and
-`0080` were applied after a verified encrypted D1 export/backup and the documented deployment
-sequence. The migrations are additive and do not backfill or rewrite financial history; existing
-plans, invoices, payments, signed documents and authorizations remain preserved. Rollback uses
-D1 time-travel/verified restore or forward repair without deleting payment/audit history.
+**Release state (2026-12-25).** Production is at 81 migrations. Migrations `0078`, `0079`,
+`0080` and `0081` were applied after verified encrypted D1 exports/backups and the documented
+deployment sequence. The migrations are additive and do not backfill or rewrite financial
+history; existing plans, invoices, payments, signed documents and authorizations remain
+preserved. Migration `0081` records source signing-request/signature provenance, reconciling
+administrator, timestamp and evidence JSON for structured payment authorizations and
+Stripe-reconciled saved methods. Rollback uses D1 time-travel/verified restore or forward
+repair without deleting payment/audit history.
+
+## 6c. Existing signed payment authorization reconciliation
+
+Existing customers are not automatically treated as new e-signature customers. The
+Customer File → **Existing signed authorizations & Stripe saved cards** panel reviews
+previously executed signing packets and their individual signed payment authorization
+documents against the selected recurring plan and collection timing.
+
+- The server evaluates the actual signed document text (not a successful payment and not
+  a UI claim) for explicit customer/property/service, frequency, per-charge maximum,
+  collection timing, expiration and first eligible charge date. Generic templates without
+  those values or mismatching terms do not cover the arrangement.
+- If the existing executed document covers an active plan, the owner/finance user can
+  verify and link it. Migration `0081` records the source signing request, source
+  signature, document SHA-256, reconciling administrator, timestamp and evidence JSON.
+  The original signed document, signature, execution date and audit trail are copied only
+  as immutable reference evidence and are never altered.
+- If terms are missing or differ, the owner can prefill the existing authorization request
+  form with the current plan frequency, amount, service, property, first charge date and
+  timing. Nothing is sent until the owner confirms the maximum per charge and expiration
+  and creates the signing link. No duplicate signing request is created automatically.
+- The Stripe inspection view checks the existing Stripe Customer association and lists
+  cards already attached to that customer plus past successful payments. A prior
+  successful one-time Checkout payment is not evidence of saved-card consent. Only an
+  existing attached, unexpired card verified against the same Stripe Customer can be
+  reconciled into `saved_payment_methods` (source `stripe_reconciliation`, provenance
+  JSON, no fabricated consent record, no charge). If none is eligible, the existing
+  Stripe-hosted enrollment workflow remains the path.
+- No reconciliation action changes `customer_payment_preferences`, enables automatic
+  payments, sends customer email, or performs a charge.
 
 ## 7. Admin recurring operations
 

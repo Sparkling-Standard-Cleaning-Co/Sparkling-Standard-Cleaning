@@ -40,6 +40,8 @@ export interface BillingWorkspaceState {
     statusLabel: string;
     createdAt: string | null;
     revokedAt: string | null;
+    source: string;
+    reconciledAt: string | null;
     readyForManualCharge: boolean;
     authorizationIds: string[];
   }>;
@@ -74,6 +76,11 @@ export interface BillingWorkspaceState {
     lastUsedAt: string | null;
     lastPaymentId: string | null;
     lastInvoiceId: string | null;
+    sourceSigningRequestId: string | null;
+    sourceSignatureId: string | null;
+    sourceDocumentSha256: string;
+    reconciledAt: string | null;
+    reconciledByAdminUserId: string | null;
   }>;
   services: Array<{ code: string; name: string; category: string; taxable: boolean }>;
   outstandingInvoices: Array<{
@@ -183,7 +190,7 @@ export async function loadBillingWorkspace(
         .prepare(
           `SELECT id, customer_id, stripe_customer_id, stripe_payment_method_id, brand, last4,
                   exp_month, exp_year, billing_name, is_default, status, consent_id,
-                  created_at, updated_at, revoked_at
+                  created_at, updated_at, revoked_at, source, reconciled_at
            FROM saved_payment_methods WHERE customer_id = ?
            ORDER BY is_default DESC, created_at DESC LIMIT 50`,
         )
@@ -330,6 +337,11 @@ export async function loadBillingWorkspace(
       lastUsedAt: usage?.lastUsedAt ?? null,
       lastPaymentId: usage?.lastPaymentId ?? null,
       lastInvoiceId: usage?.lastInvoiceId ?? null,
+      sourceSigningRequestId: text(row.source_signing_request_id) || null,
+      sourceSignatureId: text(row.source_signature_id) || null,
+      sourceDocumentSha256: text(row.source_document_sha256),
+      reconciledAt: text(row.reconciled_at) || null,
+      reconciledByAdminUserId: text(row.reconciled_by_admin_user_id) || null,
     };
   });
 
@@ -360,6 +372,8 @@ export async function loadBillingWorkspace(
       statusLabel: methodStatusLabel(status),
       createdAt: text(row.created_at) || null,
       revokedAt: text(row.revoked_at) || null,
+      source: text(row.source) || 'hosted_setup',
+      reconciledAt: text(row.reconciled_at) || null,
       readyForManualCharge: status === 'active',
       authorizationIds: authorizationsByMethod.get(text(row.id)) ?? [],
     };

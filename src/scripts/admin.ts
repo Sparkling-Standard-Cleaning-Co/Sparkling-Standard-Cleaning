@@ -263,6 +263,29 @@ function friendly(error: unknown): string {
     stripe_refunds_disabled: 'Stripe refund execution is not enabled for this deployment.',
     saved_cards_disabled: 'Saved-card setup is not enabled for this deployment.',
     off_session_disabled: 'Saved-card charging is not enabled for this deployment.',
+    signed_authorization_not_found:
+      'That executed signed authorization was not found for this customer. Refresh the packet list and try again.',
+    signed_authorization_not_recurring:
+      'That executed document is not a recurring payment authorization; it cannot be linked as one. Review the signed document terms before requesting any new signature.',
+    signed_authorization_insufficient:
+      'The executed signed document does not state all required terms for the proposed recurring plan. Review the missing terms and prefill a revised authorization request only where needed.',
+    signed_authorization_already_linked:
+      'This executed signature is already linked to a structured payment authorization. Open the existing authorization instead of linking it twice.',
+    stripe_customer_missing:
+      'This customer has no verified Stripe Customer association. No saved card was imported.',
+    stripe_customer_mismatch:
+      'The Stripe Customer association could not be verified. No saved card was imported.',
+    stripe_lookup_failed:
+      'Stripe could not be reached or returned an unexpected read-only lookup result. No changes were made.',
+    not_a_card: 'The selected Stripe payment method is not a card and cannot be reconciled.',
+    signed_document_content_unavailable:
+      'The signed document content is unavailable in the retained record. Do not regenerate it; review the executed PDF or audit trail.',
+    executed_copy_not_available:
+      'The executed document copy is not available in retained storage. The original signed record and audit trail were not changed.',
+    signature_not_found:
+      'That signed document record was not found. Refresh the signing request and try again.',
+    signing_request_not_found:
+      'That signing request was not found for your authorized branch. No records were changed.',
     authorization_amount_exceeded: 'The invoice exceeds the signed maximum authorization.',
     valid_authorization_not_found: 'No active signed authorization covers this invoice.',
     authorization_not_for_after_service: 'This authorization is not approved for after-service charging.',
@@ -2056,8 +2079,12 @@ async function loadRequestProperties(customerId: string, select: HTMLSelectEleme
 }
 
 async function openRequest(requestId: string): Promise<void> {
+  if (currentView !== 'calendar') await loadView('calendar');
   const target = document.querySelector<HTMLElement>('[data-admin-request-detail]');
-  if (!target) return;
+  if (!target) {
+    setAppError('The request detail viewer is not available in this admin view. Open Calendar & Requests and try again.');
+    return;
+  }
   const data = await api<Record<string, unknown>>(`/api/admin/requests?id=${encodeURIComponent(requestId)}`);
   const request = (data.request ?? {}) as Record<string, unknown>;
   const payload = (data.payload ?? {}) as Record<string, unknown>;
@@ -2840,7 +2867,7 @@ function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace
             .join('');
           return `<div class="admin-method-row" data-payment-method-row="${esc(methodId)}">
             <p><strong>${esc(brand)} ending in ${esc(last4)}</strong> ${isDefault ? '<span class="admin-status">Default</span>' : ''} <span class="admin-status">${esc(statusLabel)}</span></p>
-            <p class="admin-muted">${esc(exp)}${method.billingName ? ` \u00b7 Billing name: ${esc(String(method.billingName))}` : ''} \u00b7 ${esc(authorizationText)}</p>
+            <p class="admin-muted">${esc(exp)}${method.billingName ? ` \u00b7 Billing name: ${esc(String(method.billingName))}` : ''} \u00b7 ${esc(authorizationText)}${String(method.source ?? '') === 'stripe_reconciliation' ? ` \u00b7 Reconciled from existing Stripe customer${method.reconciledAt ? ` ${esc(dateTime(String(method.reconciledAt)))}` : ''}` : ''}</p>
             ${actions ? `<div class="admin-actions">${actions}</div>` : ''}
           </div>`;
         })
@@ -2860,15 +2887,17 @@ function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace
                 ? 'On billing date'
                 : 'After service';
           const revocable = canWrite && effectiveStatus === 'active';
+          const sourceSigningRequestId = String(authorization.sourceSigningRequestId ?? '');
           const details = authorization.signedContentText
             ? `<details class="admin-detail-toggle"><summary>View signed authorization document</summary><pre style="white-space:pre-wrap">${esc(String(authorization.signedContentText))}</pre><p class="admin-muted">${authorization.documentSha256 ? `SHA-256 ${esc(String(authorization.documentSha256))}` : ''}</p></details>`
             : '';
           return `<div class="admin-auth-row" data-authorization-row="${esc(id)}">
             <p><strong>${kind === 'recurring' ? `Recurring authorization${authorization.frequency ? ` (${esc(titleCase(String(authorization.frequency)))})` : ''}` : 'One-time authorization'}</strong> <span class="admin-status">${esc(String(authorization.statusLabel ?? titleCase(effectiveStatus)))}</span></p>
-            <p class="admin-muted">Maximum ${esc(money(Number(authorization.maxAmountCents) || 0))} per charge \u00b7 ${esc(titleCase(String(authorization.serviceCode ?? '').replaceAll(/[-_]+/g, ' ')))}${authorization.propertyAddress ? ` \u00b7 ${esc(String(authorization.propertyAddress))}` : ''} \u00b7 ${esc(timingLabel)}${authorization.firstChargeDate ? ` \u00b7 First charge ${esc(String(authorization.firstChargeDate))}` : ''} \u00b7 ${authorization.expiresAt ? `Expires ${esc(dateTime(String(authorization.expiresAt)))}` : 'No expiration recorded'}</p>
-            <p class="admin-muted">Payment method: ${esc(String(authorization.savedPaymentMethodLabel || 'Not linked'))} \u00b7 Used ${esc(String(Number(authorization.usageCount) || 0))} time(s)${Number(authorization.usageTotalCents) > 0 ? ` (${esc(money(Number(authorization.usageTotalCents)))} collected)` : ''}${authorization.lastUsedAt ? ` \u00b7 Last ${esc(dateTime(String(authorization.lastUsedAt)))}` : ''}${authorization.revokedAt ? ` \u00b7 Revoked ${esc(dateTime(String(authorization.revokedAt)))}` : ''}</p>
+            <p class="admin-muted">Maximum ${esc(money(Number(authorization.maxAmountCents) || 0))} per charge · ${esc(titleCase(String(authorization.serviceCode ?? '').replaceAll(/[-_]+/g, ' ')))}${authorization.propertyAddress ? ` · ${esc(String(authorization.propertyAddress))}` : ''} · ${esc(timingLabel)}${authorization.firstChargeDate ? ` · First charge ${esc(String(authorization.firstChargeDate))}` : ''} · ${authorization.expiresAt ? `Expires ${esc(dateTime(String(authorization.expiresAt)))}` : 'No expiration recorded'}</p>
+            <p class="admin-muted">Payment method: ${esc(String(authorization.savedPaymentMethodLabel || 'Not linked'))} · Used ${esc(String(Number(authorization.usageCount) || 0))} time(s)${Number(authorization.usageTotalCents) > 0 ? ` (${esc(money(Number(authorization.usageTotalCents)))} collected)` : ''}${authorization.lastUsedAt ? ` · Last ${esc(dateTime(String(authorization.lastUsedAt)))}` : ''}${authorization.revokedAt ? ` · Revoked ${esc(dateTime(String(authorization.revokedAt)))}` : ''}</p>
+            ${sourceSigningRequestId ? `<p class="admin-muted">Structured record reconciled from executed signed document${authorization.reconciledAt ? ` on ${esc(dateTime(String(authorization.reconciledAt)))}` : ''}${authorization.sourceDocumentSha256 ? ` · Document SHA-256 ${esc(String(authorization.sourceDocumentSha256))}` : ''}.</p>` : ''}
             ${details}
-            ${revocable ? `<div class="admin-actions"><button class="btn btn--danger btn--small" type="button" data-admin-action="authorization-revoke" data-id="${esc(customerId)}" data-authorization-id="${esc(id)}">Revoke authorization</button></div>` : ''}
+            <div class="admin-actions">${revocable ? `<button class="btn btn--danger btn--small" type="button" data-admin-action="authorization-revoke" data-id="${esc(customerId)}" data-authorization-id="${esc(id)}">Revoke authorization</button>` : ''}${canWrite && effectiveStatus === 'pending_card' ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-card-setup-auth" data-id="${esc(customerId)}" data-authorization-id="${esc(id)}">Open hosted card setup</button>` : ''}${sourceSigningRequestId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(sourceSigningRequestId)}">View source signed packet</button>` : ''}</div>
           </div>`;
         })
         .join('')
@@ -2890,7 +2919,7 @@ function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace
         <details class="admin-detail-toggle" data-authorization-request>
           <summary>Request payment authorization</summary>
           <p class="admin-muted">Creates a single-use customer signing link. One-time authorization permits one charge up to the maximum. Recurring authorization requires a linked recurring plan, matching frequency, first eligible charge date and expiration date, and remains reusable only for scheduled visits under that plan until revoked or expired. Signing does not save a card or charge the customer. A recurring authorization does not enable automatic collection: automatic charging remains OFF until separately enabled, requires an owner-approved collection timing policy and is subject to deployment gates.</p>
-          <form class="admin-form admin-form--grid" data-form="payment-auth">
+          <form class="admin-form admin-form--grid" data-form="payment-auth" data-payment-auth-form>
             <input type="hidden" name="customerId" value="${esc(customerId)}" />
             <label>Authorization type <select name="authorizationKind"><option value="one_time">One-time charge authorization</option><option value="recurring">Recurring collection authorization</option></select></label>
             <label>Covered service <input name="serviceCode" list="billing-service-codes" value="${esc(services[0]?.code ? String(services[0].code) : 'residential-cleaning')}" required /><datalist id="billing-service-codes">${serviceOptions}</datalist></label>
@@ -2910,10 +2939,9 @@ function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace
     : '';
   const signedPackets = context.documentRequests.length
     ? context.documentRequests
-        .slice(0, 6)
         .map(
           (request) =>
-            `<div class="admin-record"><p><strong>${esc(String(request.packet_name || request.bundle_code || 'Signed packet'))}</strong> \u00b7 ${esc(titleCase(String(request.status ?? '')))}${request.executed_at ? ` \u00b7 Executed ${esc(dateTime(String(request.executed_at)))}` : ''}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(String(request.id ?? ''))}">View signed documents</button></div></div>`,
+            `<div class="admin-record"><p><strong>${esc(String(request.packet_name || request.bundle_code || 'Signed packet'))}</strong> · ${esc(titleCase(String(request.status ?? '')))}${request.executed_at ? ` · Executed ${esc(dateTime(String(request.executed_at)))}` : ''}</p><p class="admin-muted">${esc(String(request.bundle_code || ''))} v${esc(String(request.bundle_version ?? '1'))} · ${Number(request.signed_count ?? 0)} signed signature(s)${request.executed_sha256 ? ` · SHA-256 ${esc(String(request.executed_sha256).slice(0, 12))}…` : ''}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(String(request.id ?? ''))}">View signed documents</button>${request.executed_at ? `<a class="btn btn--ghost btn--small" href="/api/admin/documents?view=executed&id=${encodeURIComponent(String(request.id ?? ''))}&disposition=attachment">Download signed PDF</a>` : ''}</div></div>`,
         )
         .join('')
     : '<p class="admin-muted">No signed document packets are recorded.</p>';
@@ -2992,9 +3020,21 @@ function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace
       <div class="admin-billing-section" data-billing-authorizations="${esc(customerId)}">
         <div class="admin-detail-head"><h4 style="margin:0;">Payment authorizations</h4></div>
         <p class="admin-muted">A signed packet document and the structured authorization are distinct. Only an active structured authorization within its service, property, amount, timing and validity scope permits a charge.</p>
+        <div data-billing-auth-result></div>
         ${authorizationRows}
       </div>
       ${requestAuthorizationForm}
+
+      <div class="admin-billing-section" data-billing-reconciliation="${esc(customerId)}">
+        <h4>Existing signed authorizations &amp; Stripe saved cards</h4>
+        <p class="admin-muted">Review already executed payment authorization documents before asking the customer to sign again. Linking uses the original signed document, signature, execution date and SHA-256 as evidence. A prior successful one-time payment is never treated as saved-card consent or recurring authorization.</p>
+        <div class="admin-actions">
+          <button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-reconcile-signed" data-id="${esc(customerId)}">Review signed authorizations</button>
+          <button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-inspect-stripe" data-id="${esc(customerId)}">Inspect Stripe saved cards (read-only)</button>
+        </div>
+        <div data-signed-auth-review-result></div>
+        <div data-stripe-reconciliation-result></div>
+      </div>
 
       <div class="admin-billing-section" data-billing-signed-documents="${esc(customerId)}">
         <h4>Executed signed documents</h4>
@@ -3462,10 +3502,15 @@ async function reconcileChargeFromDialog(): Promise<void> {
   }
 }
 
-async function openCustomer(customerId: string): Promise<void> {  const data = await api<Record<string, unknown>>(`/api/admin/customers?id=${encodeURIComponent(customerId)}`);
+async function openCustomer(customerId: string): Promise<void> {
+  if (currentView !== 'customers') await loadView('customers');
+  const data = await api<Record<string, unknown>>(`/api/admin/customers?id=${encodeURIComponent(customerId)}`);
   openCustomerId = customerId;
   const detail = document.querySelector<HTMLElement>('[data-admin-customer-detail]');
-  if (!detail) return;
+  if (!detail) {
+    setAppError('The customer file viewer is not available in this admin view. Open Customers and try again.');
+    return;
+  }
   const customer = (data.customer ?? {}) as Record<string, unknown>;
   const contacts = (data.contacts as Array<Record<string, unknown>>) ?? [];
   const properties = (data.properties as Array<Record<string, unknown>>) ?? [];
@@ -7004,9 +7049,13 @@ async function sendInvoiceWithConfirmation(invoiceId: string, includePaymentLink
 }
 
 async function openInvoice(invoiceId: string): Promise<void> {
+  if (currentView !== 'finance') await loadView('finance');
   const data = await api<Record<string, unknown>>(`/api/admin/finance?id=${encodeURIComponent(invoiceId)}`);
   const target = document.querySelector<HTMLElement>('[data-admin-invoice-detail]');
-  if (!target) return;
+  if (!target) {
+    setAppError('The invoice viewer is not available in this admin view. Open Invoices & Payments and try again.');
+    return;
+  }
   const invoice = data.invoice as Record<string, unknown>;
   const lines = (data.lines as Array<Record<string, unknown>>) ?? [];
   const payments = (data.payments as Array<Record<string, unknown>>) ?? [];
@@ -8929,6 +8978,7 @@ interface PacketPreviewState {
   requirements: Array<Record<string, unknown>>;
   selected: number;
   historicalSnapshot: boolean;
+  signedPdfUrl: string;
 }
 
 let packetPreviewState: PacketPreviewState | null = null;
@@ -8980,7 +9030,12 @@ function selectPacketPreviewDocument(index: number): void {
   if (download) {
     const templateId = String(item.templateId ?? '');
     const content = String(item.contentText ?? '').trim();
-    if (state.historicalSnapshot && content) {
+    if (state.signedPdfUrl) {
+      download.href = state.signedPdfUrl;
+      download.download = '';
+      download.textContent = 'Download original executed PDF';
+      download.setAttribute('aria-disabled', 'false');
+    } else if (state.historicalSnapshot && content) {
       const html = renderBrandedDocumentHtml(content, { variant: 'print' });
       if (packetPreviewDownloadUrl) URL.revokeObjectURL(packetPreviewDownloadUrl);
       packetPreviewDownloadUrl = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
@@ -9034,7 +9089,12 @@ function openPacketPreviewDialog(preview: Record<string, unknown>): void {
   const historicalSnapshot = preview.historicalSnapshot === true;
   if (packetPreviewDownloadUrl) URL.revokeObjectURL(packetPreviewDownloadUrl);
   packetPreviewDownloadUrl = '';
-  packetPreviewState = { requirements, selected: 0, historicalSnapshot };
+  packetPreviewState = {
+    requirements,
+    selected: 0,
+    historicalSnapshot,
+    signedPdfUrl: typeof preview.signedPdfUrl === 'string' ? preview.signedPdfUrl : '',
+  };
   title.textContent = String(preview.bundleName ?? 'Packet preview');
   meta.textContent = `${String(preview.bundleCode ?? '')} v${String(preview.bundleVersion ?? 1)} - ${requirements.length} approved document${requirements.length === 1 ? '' : 's'}, ${String(preview.requiredDocuments ?? 0)} required`;
   const readiness = contentProblems.length
@@ -9281,10 +9341,56 @@ function signingRequestErrorMessage(error: unknown): string {
   return 'The signing request could not be loaded. This may be a temporary connection or server problem. Try again or return to Signing Requests.';
 }
 
+async function openSignedDocumentPreview(signatureId: string): Promise<void> {
+  if (!signatureId) {
+    setAppError('Choose a signed document before previewing it.');
+    return;
+  }
+  setAppError();
+  try {
+    const data = await api<{
+      signature?: Record<string, unknown>;
+      request?: Record<string, unknown>;
+      contentText?: string;
+    }>(
+      `/api/admin/documents?view=signature-document&signatureId=${encodeURIComponent(signatureId)}`,
+    );
+    const signature = data.signature ?? {};
+    const request = data.request ?? {};
+    const contentText = String(data.contentText ?? '').trim();
+    if (!contentText) throw new Error('signed_document_content_unavailable');
+    openPacketPreviewDialog({
+      bundleName: `${String(signature.title || 'Signed document')} — executed signed copy`,
+      bundleCode: String(request.packetName || 'Executed packet'),
+      bundleVersion: 1,
+      instructions: `Signed by ${String(signature.signerName || 'customer')} on ${dateTime(String(signature.signedAt ?? ''))}. Executed ${dateTime(String(request.executedAt ?? ''))}. SHA-256 ${String(signature.documentSha256 ?? '')}. This preview renders the immutable signed text; the original executed packet PDF remains unchanged.`,
+      requirements: [
+        {
+          templateId: '',
+          title: signature.title,
+          version: signature.templateVersion,
+          required: true,
+          contentText,
+        },
+      ],
+      historicalSnapshot: true,
+      signedPdfUrl: `/api/admin/documents?view=executed&id=${encodeURIComponent(String(request.id ?? ''))}&disposition=attachment`,
+    });
+  } catch (error) {
+    setAppError(friendly(error));
+  }
+}
+
 async function openDocumentRequest(id: string): Promise<void> {
+  if (currentView !== 'documents') await loadView('documents');
   showDocumentTab('requests');
   const target = document.querySelector<HTMLElement>('[data-document-request-detail]');
-  if (!target) return;
+  if (!target) {
+    setAppError(
+      'The signed-document viewer could not be opened because the Documents & Agreements workspace did not load. Refresh and try again.',
+    );
+    return;
+  }
   target.hidden = false;
   if (!id || !id.trim()) {
     target.innerHTML = signingRequestErrorMarkup('', 'The signing request identifier is invalid. Open the request from Signing Requests.');
@@ -9295,6 +9401,7 @@ async function openDocumentRequest(id: string): Promise<void> {
     const data = await api<{
       request?: Record<string, unknown> | null;
       signatures?: Array<Record<string, unknown>>;
+      audit?: Array<Record<string, unknown>>;
       subject?: SigningRequestSubject;
       commercial?: SigningRequestCommercialLink | null;
       ownerEmail?: { status: string; attempts: number; lastError: string } | null;
@@ -9306,6 +9413,7 @@ async function openDocumentRequest(id: string): Promise<void> {
         ? (raw.request as Record<string, unknown>)
         : raw;
     const signatures = (data.signatures ?? (raw.signatures as Array<Record<string, unknown>> | undefined) ?? []) as Array<Record<string, unknown>>;
+    const auditRows = (data.audit ?? []) as Array<Record<string, unknown>>;
     const snapshot = signingRequestSnapshot(request);
     const subject = (data.subject ?? {}) as SigningRequestSubject;
     const commercial = data.commercial ?? null;
@@ -9365,7 +9473,7 @@ async function openDocumentRequest(id: string): Promise<void> {
           signature,
         }));
     const agreementTable = agreementRows.length
-      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Document</th><th>Version</th><th>Requirement</th><th>Signature status</th><th>Signed</th><th>Actions</th></tr></thead><tbody>${agreementRows
+      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Document</th><th>Version</th><th>Requirement</th><th>Signer</th><th>Signature status</th><th>Signed</th><th>Evidence</th><th>Actions</th></tr></thead><tbody>${agreementRows
           .map(({ item, signature }) => {
             const label = Number(item.required) ? 'Required' : 'Optional';
             const conditional = item.conditionKey
@@ -9376,13 +9484,25 @@ async function openDocumentRequest(id: string): Promise<void> {
               : status === 'void' || status === 'expired'
                 ? 'Not signed'
                 : 'Awaiting signature';
-            return `<tr><td>${esc(String(item.title ?? 'Document'))}</td><td>${esc(String(item.version ?? ''))}</td><td>${esc(label)}${conditional}</td><td><span class="admin-status">${signatureStatus}</span></td><td>${signature?.signed_at ? esc(dateTime(signature.signed_at)) : '-'}</td><td><div class="admin-actions">${signature?.id ? `<a class="btn btn--ghost btn--small" href="/api/admin/documents?view=download&signatureId=${encodeURIComponent(String(signature.id))}">Download signed copy</a>` : ''}${signature?.status === 'awaiting_verification' ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-signature-verify" data-id="${esc(signature.id)}">Verify</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-signature-reject" data-id="${esc(signature.id)}">Reject</button>` : ''}</div></td></tr>`;
+            const versionLabel = String(signature?.version_label || item.version || '');
+            const evidence = signature?.document_sha256
+              ? `<span title="${esc(String(signature.document_sha256))}">${esc(String(signature.document_sha256).slice(0, 12))}…</span>${signature.consent_version ? `<br /><span class="admin-muted">${esc(String(signature.consent_version))}</span>` : ''}${signature.verified_at ? `<br /><span class="admin-muted">Verified ${esc(dateTime(String(signature.verified_at)))}</span>` : ''}`
+              : '-';
+            return `<tr><td>${esc(String(item.title ?? 'Document'))}</td><td>${esc(versionLabel)}</td><td>${esc(label)}${conditional}</td><td>${signature ? `${esc(String(signature.signer_name ?? 'Signer'))}${signature.signer_email ? `<br /><span class="admin-muted">${esc(String(signature.signer_email))}</span>` : ''}` : '-'}</td><td><span class="admin-status">${signatureStatus}</span></td><td>${signature?.signed_at ? esc(dateTime(signature.signed_at)) : '-'}</td><td>${evidence}</td><td><div class="admin-actions">${signature?.id ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-signature-preview" data-id="${esc(signature.id)}">Preview signed document</button><a class="btn btn--ghost btn--small" href="/api/admin/documents?view=executed&id=${encodeURIComponent(id)}&disposition=attachment">Download signed PDF</a>` : ''}${signature?.status === 'awaiting_verification' ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-signature-verify" data-id="${esc(signature.id)}">Verify</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-signature-reject" data-id="${esc(signature.id)}">Reject</button>` : ''}</div></td></tr>`;
           })
           .join('')}</tbody></table></div>`
       : '<p class="admin-muted">No included-agreement snapshot is stored for this request. The signature table below remains the authoritative evidence.</p>';
-    target.innerHTML = `<div class="admin-card"><div class="admin-detail-head"><div><h2 class="admin-section-title">${esc(request.packet_name || request.bundle_code || 'Signing request')}</h2><p class="admin-muted">${esc(subjectKind)}: ${esc(subjectName)}${commercial?.proposalNumber ? ` · Proposal ${esc(commercial.proposalNumber)}` : ''}</p></div><div class="admin-actions">${snapshot.length ? `<button class="btn btn--primary btn--small" type="button" data-admin-action="document-request-preview" data-id="${esc(id)}">Preview included agreements</button>` : ''}${request.executed_at ? `<a class="btn btn--ghost btn--small" href="/api/admin/documents?view=executed&id=${encodeURIComponent(id)}">Executed copy</a>` : ''}${canManage ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-resend" data-id="${esc(id)}">Resend</button><button class="btn btn--danger btn--small" type="button" data-admin-action="document-request-revoke" data-id="${esc(id)}">Revoke</button>` : ''}${request.executed_at && ownerEmail?.status !== 'completed' ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="document-owner-email-retry" data-id="${esc(id)}">Retry owner email</button>` : ''}${awaiting ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="document-countersign" data-id="${esc(id)}">Countersign and verify</button>` : ''}${subject.customerId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(subject.customerId)}">Open customer</button>` : ''}${commercial?.proposalId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="commercial-proposal-open" data-id="${esc(commercial.proposalId)}">Open proposal</button>` : ''}<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-close">Close</button></div></div>
-      <dl class="admin-definition"><dt>Status</dt><dd><span class="admin-status">${esc(titleCase(status))}</span></dd><dt>Subject</dt><dd>${esc(subjectKind)} - ${esc(subjectName)}</dd><dt>Bound signer</dt><dd>${esc(request.signer_email || 'not bound')}</dd><dt>Booking reference</dt><dd>${esc(request.booking_reference || '-')}</dd><dt>Property</dt><dd>${esc(subject.propertyAddress || subject.propertyLabel || '-')}</dd><dt>Created</dt><dd>${esc(dateTime(request.created_at))}</dd><dt>Expires</dt><dd>${esc(request.token_expires_at ? dateTime(request.token_expires_at) : '-')}</dd><dt>Countersigned</dt><dd>${request.counter_signed_at ? `${esc(request.counter_signature_name)} · ${esc(dateTime(request.counter_signed_at))}` : 'Not countersigned'}</dd><dt>Executed</dt><dd>${request.executed_at ? `${esc(dateTime(request.executed_at))} · signed copy retained privately` : 'Not available until fully signed'}</dd><dt>Owner email</dt><dd>${esc(ownerEmailLabel)}</dd></dl>${pricingHtml}
-      <h3>Included agreements</h3>${agreementTable}</div>`;
+    const auditHistory = auditRows.length
+      ? `<details class="admin-detail-toggle"><summary>Execution and signature audit trail (${auditRows.length})</summary><div class="admin-history">${auditRows
+          .map((entry) => `<div class="admin-record"><p><strong>${esc(String(entry.action ?? 'audit'))}</strong> <span class="admin-muted">· ${esc(dateTime(String(entry.created_at ?? '')))}</span></p><p class="admin-muted">${esc(String(entry.entity_type ?? ''))}${entry.entity_id ? ` · ${esc(String(entry.entity_id))}` : ''} · ${Number(entry.success) === 0 ? 'failed' : 'recorded'}</p>${entry.detail_json ? `<p class="admin-muted">${esc(String(entry.detail_json).replace(/[{}"]/g, ' ').slice(0, 400))}</p>` : ''}</div>`)
+          .join('')}</div></details>`
+      : '<p class="admin-muted">No additional audit events are recorded for this request.</p>';
+    target.innerHTML = `<div class="admin-card"><div class="admin-detail-head"><div><h2 class="admin-section-title">${esc(request.packet_name || request.bundle_code || 'Signing request')}</h2><p class="admin-muted">${esc(subjectKind)}: ${esc(subjectName)}${commercial?.proposalNumber ? ` · Proposal ${esc(commercial.proposalNumber)}` : ''}</p></div><div class="admin-actions">${snapshot.length ? `<button class="btn btn--primary btn--small" type="button" data-admin-action="document-request-preview" data-id="${esc(id)}">Preview included agreements</button>` : ''}${request.executed_at ? `<a class="btn btn--secondary btn--small" href="/api/admin/documents?view=executed&id=${encodeURIComponent(id)}&disposition=inline" target="_blank" rel="noopener">Preview executed PDF</a><a class="btn btn--ghost btn--small" href="/api/admin/documents?view=executed&id=${encodeURIComponent(id)}&disposition=attachment">Executed copy PDF</a>` : ''}${canManage ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-resend" data-id="${esc(id)}">Resend</button><button class="btn btn--danger btn--small" type="button" data-admin-action="document-request-revoke" data-id="${esc(id)}">Revoke</button>` : ''}${request.executed_at && ownerEmail?.status !== 'completed' ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="document-owner-email-retry" data-id="${esc(id)}">Retry owner email</button>` : ''}${awaiting ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="document-countersign" data-id="${esc(id)}">Countersign and verify</button>` : ''}${subject.customerId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(subject.customerId)}">Open customer</button>` : ''}${commercial?.proposalId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="commercial-proposal-open" data-id="${esc(commercial.proposalId)}">Open proposal</button>` : ''}<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-close">Close</button></div></div>
+      <dl class="admin-definition"><dt>Status</dt><dd><span class="admin-status">${esc(titleCase(status))}</span></dd><dt>Subject</dt><dd>${esc(subjectKind)} - ${esc(subjectName)}</dd><dt>Bound signer</dt><dd>${esc(request.signer_email || 'not bound')}</dd><dt>Booking reference</dt><dd>${esc(request.booking_reference || '-')}</dd><dt>Property</dt><dd>${esc(subject.propertyAddress || subject.propertyLabel || '-')}</dd><dt>Packet version</dt><dd>${esc(String(request.bundle_code || '-'))} v${esc(String(request.bundle_version ?? '1'))}</dd><dt>Created</dt><dd>${esc(dateTime(request.created_at))}</dd><dt>Expires</dt><dd>${esc(request.token_expires_at ? dateTime(request.token_expires_at) : '-')}</dd><dt>Countersigned</dt><dd>${request.counter_signed_at ? `${esc(request.counter_signature_name)} · ${esc(dateTime(request.counter_signed_at))}` : 'Not countersigned'}</dd><dt>Executed</dt><dd>${request.executed_at ? `${esc(dateTime(request.executed_at))} · signed copy retained privately${request.executed_sha256 ? ` · SHA-256 ${esc(String(request.executed_sha256))}` : ''}` : 'Not available until fully signed'}</dd><dt>Owner email</dt><dd>${esc(ownerEmailLabel)}</dd></dl>${pricingHtml}
+      <h3>Included agreements</h3>${agreementTable}
+      <h3>Signature and execution audit record</h3>
+      <p class="admin-muted">Original signed documents and signatures are immutable evidence. Opening a preview or downloading the executed PDF does not alter, regenerate or replace the signed record.</p>
+      ${auditHistory}</div>`;
     target.scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (error) {
     target.innerHTML = signingRequestErrorMarkup(id, signingRequestErrorMessage(error));
@@ -11500,6 +11620,435 @@ document.addEventListener('change', (event) => {
   }
 });
 
+interface SignedAuthorizationReviewData {
+  customerId: string;
+  plans: Array<{
+    id: string;
+    status: string;
+    frequency: string;
+    serviceCode: string;
+    serviceLabel: string;
+    ongoingPriceCents: number;
+    propertyId: string | null;
+    propertyAddress: string;
+    startDate: string;
+    nextVisitDate: string | null;
+    firstChargeDate: string;
+  }>;
+  selectedPlanId: string | null;
+  collectionTiming: string;
+  paymentMethods: Array<{ id: string; brand: string; last4: string; label: string }>;
+  candidates: Array<Record<string, unknown>>;
+}
+
+let signedAuthorizationReviewState: SignedAuthorizationReviewData | null = null;
+
+function reconciliationTimingLabel(value: string): string {
+  return value === 'before_service'
+    ? 'Before service'
+    : value === 'on_billing_date'
+      ? 'On billing date'
+      : 'After service completed';
+}
+
+function reconciliationRequirementLabel(key: string): string {
+  const labels: Record<string, string> = {
+    customer: 'Customer',
+    property: 'Property',
+    service: 'Covered service',
+    frequency: 'Frequency',
+    maxAmount: 'Maximum per charge',
+    collectionTiming: 'Collection timing',
+    expiresAt: 'Expiration',
+    firstChargeDate: 'First eligible charge date',
+  };
+  return labels[key] ?? titleCase(key.replaceAll('_', ' '));
+}
+
+function renderSignedAuthorizationReview(
+  data: SignedAuthorizationReviewData,
+  root: HTMLElement,
+): void {
+  const target = root.querySelector<HTMLElement>('[data-signed-auth-review-result]');
+  if (!target) return;
+  const plans = data.plans ?? [];
+  const methods = data.paymentMethods ?? [];
+  if (plans.length === 0) {
+    target.innerHTML =
+      '<p class="admin-muted">No active or paused recurring plan is recorded for this customer. A recurring plan is required before an executed payment authorization can be matched or revised.</p>';
+    return;
+  }
+  const planOptions = plans
+    .map(
+      (plan) =>
+        `<option value="${esc(plan.id)}"${plan.id === data.selectedPlanId ? ' selected' : ''}>${esc(titleCase(plan.status))} · ${esc(titleCase(plan.frequency))} · ${esc(money(plan.ongoingPriceCents))} per visit · ${esc(plan.propertyAddress || 'No property')} · next ${esc(plan.firstChargeDate)}</option>`,
+    )
+    .join('');
+  const timingOptions = ['after_service', 'before_service', 'on_billing_date']
+    .map(
+      (timing) =>
+        `<option value="${timing}"${timing === data.collectionTiming ? ' selected' : ''}>${esc(reconciliationTimingLabel(timing))}</option>`,
+    )
+    .join('');
+  const candidates = (data.candidates ?? []).filter((candidate) => {
+    const kind = String(candidate.authorizationKind ?? '');
+    return kind === 'recurring' || kind === 'one_time';
+  });
+  const canWrite = can('finance.write');
+  const candidateHtml = candidates.length
+    ? candidates
+        .map((candidate) => {
+          const signatureId = String(candidate.signatureId ?? '');
+          const requestId = String(candidate.signingRequestId ?? '');
+          const evaluation = (candidate.evaluation ?? {}) as {
+            ok?: boolean;
+            reasons?: Array<{ code?: string; field?: string; message?: string }>;
+            requirements?: Record<
+              string,
+              { ok?: boolean; expected?: string; detected?: string; excerpt?: string }
+            >;
+          };
+          const kind = String(candidate.authorizationKind ?? 'other');
+          const covered = kind === 'recurring' && evaluation.ok === true;
+          const reasons = Array.isArray(evaluation.reasons) ? evaluation.reasons : [];
+          const requirements = Object.entries(evaluation.requirements ?? {});
+          const requirementHtml = requirements.length
+            ? `<details class="admin-detail-toggle"><summary>Detected terms and document evidence</summary><dl class="admin-definition">${requirements
+                .map(([key, requirement]) => `<dt>${esc(reconciliationRequirementLabel(key))}</dt><dd><span class="admin-status">${requirement.ok ? 'Matched' : 'Missing / mismatch'}</span> · Expected: ${esc(String(requirement.expected ?? ''))}${requirement.detected ? ` · Detected: ${esc(String(requirement.detected))}` : ''}${requirement.excerpt ? `<br /><span class="admin-muted">“${esc(String(requirement.excerpt))}”</span>` : ''}</dd>`)
+                .join('')}</dl></details>`
+            : '';
+          const cardHtml =
+            covered && canWrite
+              ? `<div class="admin-field--wide"><label>Saved card to link (optional) <select data-signed-auth-card="${esc(signatureId)}"><option value="">Leave unlinked — await hosted card setup</option>${methods
+                  .map(
+                    (method) =>
+                      `<option value="${esc(method.id)}">${esc(method.label)}</option>`,
+                  )
+                  .join('')}</select></label><p class="admin-muted">Only active cards already reconciled into this customer's workspace are listed. Leaving this blank links the executed authorization as Awaiting card setup; it does not request another signature.</p></div>`
+              : '';
+          const actionHtml = covered
+            ? canWrite && String(plans.find((plan) => plan.id === data.selectedPlanId)?.status ?? '') === 'active'
+              ? `<div class="admin-actions"><button class="btn btn--primary btn--small" type="button" data-admin-action="billing-link-signed-authorization" data-id="${esc(data.customerId)}" data-plan-id="${esc(String(data.selectedPlanId ?? ''))}" data-signing-request-id="${esc(requestId)}" data-signature-id="${esc(signatureId)}" data-collection-timing="${esc(data.collectionTiming)}">Verify &amp; link existing signed authorization</button></div>`
+              : '<p class="admin-muted">An active recurring plan is required before linking this authorization.</p>'
+            : kind === 'recurring' && canWrite
+              ? `<div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-prefill-revised-authorization" data-id="${esc(data.customerId)}" data-plan-id="${esc(String(data.selectedPlanId ?? ''))}" data-collection-timing="${esc(data.collectionTiming)}" data-signing-request-id="${esc(requestId)}">Prefill revised authorization request</button></div><p class="admin-muted">The existing signed document does not state all required terms for this arrangement. No new request is created or sent until you confirm the prefilled maximum and expiration and choose Create signing link.</p>`
+              : '';
+          return `<div class="admin-record" data-signed-auth-candidate="${esc(signatureId)}">
+            <p><strong>${esc(String(candidate.title ?? 'Payment authorization'))}</strong> ${covered ? '<span class="admin-status">Covers current plan</span>' : '<span class="admin-status">Does not cover current plan</span>'}</p>
+            <p class="admin-muted">${esc(String(candidate.packetName ?? 'Executed packet'))} · ${esc(String(candidate.category ?? ''))} · Version ${esc(String(candidate.version ?? ''))} · Signed ${esc(dateTime(String(candidate.signedAt ?? '')))} · Executed ${esc(dateTime(String(candidate.executedAt ?? '')))} · Signer ${esc(String(candidate.signerName ?? ''))}</p>
+            <p class="admin-muted">Signature status ${esc(titleCase(String(candidate.status ?? '')))} · Document SHA-256 ${esc(String(candidate.documentSha256 ?? ''))}</p>
+            ${reasons.length ? `<ul class="admin-result-list">${reasons.map((reason) => `<li>${esc(String(reason.message ?? reason.code ?? 'Requirement missing'))}</li>`).join('')}</ul>` : ''}
+            ${requirementHtml}
+            <div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-signature-preview" data-id="${esc(signatureId)}">Preview signed document</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(requestId)}">Open executed packet</button></div>
+            ${covered ? `<div class="admin-form admin-form--grid">${cardHtml}${actionHtml}</div>` : actionHtml}
+          </div>`;
+        })
+        .join('')
+    : '<p class="admin-muted">No executed signing packet containing a payment authorization document is recorded for this customer.</p>';
+  const recurringCandidates = candidates.filter(
+    (candidate) => String(candidate.authorizationKind ?? '') === 'recurring',
+  );
+  const fallbackPrefill =
+    recurringCandidates.length === 0 && canWrite
+      ? `<div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-prefill-revised-authorization" data-id="${esc(data.customerId)}" data-plan-id="${esc(String(data.selectedPlanId ?? ''))}" data-collection-timing="${esc(data.collectionTiming)}">Prefill revised authorization request</button></div>`
+      : '';
+  target.innerHTML = `<div class="admin-record">
+    <div class="admin-form admin-form--grid">
+      <label>Proposed recurring plan <select data-signed-auth-plan>${planOptions}</select></label>
+      <label>Proposed collection timing <select data-signed-auth-timing>${timingOptions}</select></label>
+      <div class="admin-field--wide admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-reconcile-signed" data-id="${esc(data.customerId)}">Review signed authorizations</button></div>
+    </div>
+    <p class="admin-muted">Review only: no authorization is linked and no signature request is sent by refreshing this view. Linking an eligible executed authorization records provenance back to its original signed document and signature; it does not change the document, enable automatic payments, or create a charge.</p>
+    ${candidateHtml}${fallbackPrefill}
+  </div>`;
+}
+
+async function loadSignedAuthorizationReview(
+  customerId: string,
+  useCurrentSelection = false,
+): Promise<void> {
+  const root = document.querySelector<HTMLElement>(
+    `[data-billing-reconciliation="${CSS.escape(customerId)}"]`,
+  );
+  const target = root?.querySelector<HTMLElement>('[data-signed-auth-review-result]');
+  if (!root || !target) {
+    setAppError('The signed-authorization review panel is not open in this customer workspace.');
+    return;
+  }
+  target.innerHTML = '<p class="admin-muted">Reviewing executed signed payment authorizations…</p>';
+  const planId = useCurrentSelection
+    ? root.querySelector<HTMLSelectElement>('[data-signed-auth-plan]')?.value ?? ''
+    : '';
+  const timing = useCurrentSelection
+    ? root.querySelector<HTMLSelectElement>('[data-signed-auth-timing]')?.value ?? 'after_service'
+    : 'after_service';
+  try {
+    const params = new URLSearchParams({
+      view: 'signed-authorization-review',
+      customerId,
+      collectionTiming: timing || 'after_service',
+    });
+    if (planId) params.set('planId', planId);
+    const data = await api<SignedAuthorizationReviewData & { ok?: boolean }>(
+      `/api/admin/payment-authorizations?${params.toString()}`,
+    );
+    signedAuthorizationReviewState = data;
+    renderSignedAuthorizationReview(data, root);
+  } catch (error) {
+    target.innerHTML = `<p class="admin-error">${esc(friendly(error))}</p>`;
+    setAppError(friendly(error));
+  }
+}
+
+async function prefillRevisedAuthorization(
+  customerId: string,
+  planId: string,
+  collectionTiming: string,
+): Promise<void> {
+  const plan = signedAuthorizationReviewState?.plans.find((entry) => entry.id === planId);
+  if (!plan) {
+    setAppError('Refresh the signed-authorization review and choose a recurring plan before prefilling a revised request.');
+    return;
+  }
+  const workspace = document.querySelector<HTMLElement>(
+    `[data-billing-workspace="${CSS.escape(customerId)}"]`,
+  );
+  const form = workspace?.querySelector<HTMLFormElement>('form[data-payment-auth-form]');
+  if (!form) {
+    setAppError('The Request payment authorization form is not available. Confirm finance write access and refresh the customer file.');
+    return;
+  }
+  const setValue = (name: string, value: string): void => {
+    const field = form.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`);
+    if (!field) return;
+    field.value = value;
+    field.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  setValue('authorizationKind', 'recurring');
+  setValue('serviceCode', plan.serviceCode);
+  setValue('propertyId', plan.propertyId ?? '');
+  setValue('recurringPlanId', plan.id);
+  setValue('amount', (plan.ongoingPriceCents / 100).toFixed(2));
+  setValue('frequency', plan.frequency);
+  setValue('firstChargeDate', plan.firstChargeDate);
+  setValue('collectionTiming', collectionTiming || 'after_service');
+  const maxAmount = form.querySelector<HTMLInputElement>('[name="maxAmount"]');
+  const expiresAt = form.querySelector<HTMLInputElement>('[name="expiresAt"]');
+  if (maxAmount && !maxAmount.value) maxAmount.value = '';
+  if (expiresAt && !expiresAt.value) expiresAt.value = '';
+  const details = form.closest<HTMLDetailsElement>('details');
+  if (details) details.open = true;
+  form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  maxAmount?.focus();
+  setSuccess(
+    'Revised authorization request prefilled from the current recurring plan. Enter or confirm the maximum per charge and expiration, then choose Create signing link. No signing request has been created or sent yet.',
+  );
+}
+
+async function linkSignedAuthorizationFromReview(
+  customerId: string,
+  button: HTMLElement,
+): Promise<void> {
+  const signatureId = button.dataset.signatureId ?? '';
+  const signingRequestId = button.dataset.signingRequestId ?? '';
+  const planId = button.dataset.planId ?? '';
+  const collectionTiming = button.dataset.collectionTiming ?? 'after_service';
+  const root = button.closest<HTMLElement>('[data-billing-reconciliation]');
+  const savedPaymentMethodId =
+    root?.querySelector<HTMLSelectElement>(
+      `[data-signed-auth-card="${CSS.escape(signatureId)}"]`,
+    )?.value ?? '';
+  const plan = signedAuthorizationReviewState?.plans.find((entry) => entry.id === planId);
+  const confirmed = await adminConfirm({
+    title: 'Verify and link this executed authorization?',
+    body: `<p>The existing signed document and its original signature will be linked as structured payment authorization evidence for <strong>${esc(plan ? `${titleCase(plan.frequency)} · ${money(plan.ongoingPriceCents)} per visit · ${plan.propertyAddress}` : planId)}</strong> (${esc(reconciliationTimingLabel(collectionTiming))}).</p><p>The original signed document, signature, execution date and SHA-256 stay unchanged. No charge is made and automatic payments are not enabled by this action. No duplicate signature is requested.</p>`,
+    confirmLabel: 'Verify & link authorization',
+  });
+  if (!confirmed) return;
+  setAppError();
+  try {
+    await api('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'link_signed_authorization',
+        customerId,
+        signingRequestId,
+        signatureId,
+        planId,
+        collectionTiming,
+        ...(savedPaymentMethodId ? { savedPaymentMethodId } : {}),
+      }),
+    });
+    await openCustomer(customerId);
+    setSuccess(
+      'Executed authorization verified and linked. The original signed document was preserved. Review the structured authorization and saved card readiness; automatic payments remain unchanged until separately enabled.',
+    );
+  } catch (error) {
+    setAppError(friendly(error));
+    await loadSignedAuthorizationReview(customerId, true).catch(() => undefined);
+  }
+}
+
+async function loadStripePaymentMethodInspection(customerId: string): Promise<void> {
+  const root = document.querySelector<HTMLElement>(
+    `[data-billing-reconciliation="${CSS.escape(customerId)}"]`,
+  );
+  const target = root?.querySelector<HTMLElement>('[data-stripe-reconciliation-result]');
+  if (!root || !target) {
+    setAppError('The Stripe reconciliation panel is not open in this customer workspace.');
+    return;
+  }
+  target.innerHTML = '<p class="admin-muted">Checking the linked Stripe customer and saved cards (read-only, no charge)…</p>';
+  try {
+    const data = await api<{
+      reconciliation?: {
+        checkStatus?: string;
+        error?: string;
+        stripeCustomerId?: string | null;
+        stripeConfigured?: boolean;
+        associationMatched?: boolean;
+        methods?: Array<Record<string, unknown>>;
+        previousSuccessfulPayments?: Array<Record<string, unknown>>;
+        stripePaymentIntents?: Array<Record<string, unknown>>;
+      };
+    }>(
+      `/api/admin/payment-authorizations?view=stripe-payment-methods&customerId=${encodeURIComponent(customerId)}`,
+    );
+    const result = data.reconciliation ?? {};
+    const errorMessages: Record<string, string> = {
+      stripe_not_configured:
+        'Stripe server credentials are not configured in this deployment. No saved card can be inspected or charged.',
+      stripe_customer_missing:
+        'This customer does not have a Stripe Customer association yet. Use Add payment method to create one through the existing Stripe-hosted workflow.',
+      stripe_customer_mismatch:
+        'The stored Stripe Customer association could not be verified. No saved methods were imported and no charge was made.',
+      stripe_lookup_failed:
+        'Stripe could not be reached or rejected the read-only lookup. No changes were made; try again later.',
+      stripe_not_configured_check:
+        'Stripe server credentials are not configured in this deployment.',
+    };
+    if (result.checkStatus !== 'checked') {
+      const code = String(result.error ?? 'stripe_lookup_failed');
+      target.innerHTML = `<div class="admin-record"><p class="admin-error">${esc(errorMessages[code] ?? 'The read-only Stripe inspection could not be completed. No changes were made.')}</p><p class="admin-muted">No card was created, removed, imported or charged.</p></div>`;
+      return;
+    }
+    const methods = Array.isArray(result.methods) ? result.methods : [];
+    const payments = Array.isArray(result.previousSuccessfulPayments)
+      ? result.previousSuccessfulPayments
+      : [];
+    const canWrite = can('finance.write');
+    const methodHtml = methods.length
+      ? methods
+          .map((method) => {
+            const methodId = String(method.id ?? '');
+            const eligible = method.eligible === true;
+            const localStatus = String(method.localStatus ?? 'not_recorded');
+            const reasonCodes: Record<string, string> = {
+              expired: 'Expired card',
+              removed_locally: 'Previously removed in this workspace',
+              customer_mismatch: 'Card belongs to a different Stripe customer',
+              not_a_card: 'Not a card payment method',
+              linked_to_another_customer: 'Already linked to a different local customer',
+            };
+            return `<div class="admin-record">
+              <p><strong>${esc(titleCase(String(method.brand ?? 'Card')))} ending in ${esc(String(method.last4 ?? ''))}</strong> <span class="admin-status">${eligible ? 'Eligible existing Stripe method' : 'Not eligible'}</span></p>
+              <p class="admin-muted">Expires ${esc(String(method.expMonth ?? '').padStart(2, '0'))}/${esc(String(method.expYear ?? ''))}${method.billingName ? ` · Billing name: ${esc(String(method.billingName))}` : ''} · Workspace status: ${esc(titleCase(localStatus.replaceAll('_', ' ')))}</p>
+              ${eligible ? '' : `<p class="admin-muted">${esc(reasonCodes[String(method.ineligibleReason ?? '')] ?? 'This card is not eligible for reconciliation.')}</p>`}
+              ${eligible && canWrite && localStatus !== 'active' ? `<div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-reconcile-stripe-method" data-id="${esc(customerId)}" data-method-id="${esc(methodId)}">Reconcile this existing Stripe card</button></div>` : ''}
+              ${eligible && localStatus === 'active' ? '<p class="admin-muted">Already reconciled into the Billing workspace.</p>' : ''}
+            </div>`;
+          })
+          .join('')
+      : '<p class="admin-muted">No saved card payment methods are attached to the linked Stripe customer.</p>';
+    const previousHtml = payments.length
+      ? `<p class="admin-muted">Previous successful Stripe payment(s): ${payments
+          .map(
+            (payment) =>
+              `${esc(money(Number(payment.amountCents ?? 0)))} on ${esc(dateTime(String(payment.receivedAt ?? '')))}`,
+          )
+          .join(' · ')}. Historical payments are evidence of payment only, never saved-card consent or recurring authorization.</p>`
+      : '';
+    const intents = Array.isArray(result.stripePaymentIntents) ? result.stripePaymentIntents : [];
+    const intentHtml =
+      intents.length > 0
+        ? `<details class="admin-detail-toggle"><summary>Recent Stripe PaymentIntents inspected (${intents.length})</summary><div class="admin-history">${intents
+            .map(
+              (intent) =>
+                `<div class="admin-record"><p><strong>${esc(titleCase(String(intent.status ?? '')))} · ${esc(money(Number(intent.amount ?? 0)))}</strong> <span class="admin-muted">· ${esc(String(intent.brand ?? 'card'))} ending ${esc(String(intent.last4 ?? ''))} · attached saved method: ${intent.attachedAsSavedMethod === true ? 'yes' : 'no'}</span></p></div>`,
+            )
+            .join('')}</div></details>`
+        : '';
+    const noEligible = !methods.some((method) => method.eligible === true);
+    target.innerHTML = `<div class="admin-record">
+      <p><strong>Stripe customer association verified</strong> · ${esc(String(result.stripeCustomerId ?? ''))}</p>
+      <p class="admin-muted">Read-only inspection. No charge was created. Only payment methods already attached to this Stripe customer can be reconciled.</p>
+      ${methodHtml}
+      ${noEligible ? `<p class="admin-warning">No eligible reusable saved payment method was found on this Stripe customer. ${canWrite ? 'Use the existing Stripe-hosted Add payment method workflow to enroll a card.' : 'An authorized finance user can use the existing Stripe-hosted Add payment method workflow.'}</p>${canWrite ? `<div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-add-method" data-id="${esc(customerId)}">Add payment method (Stripe-hosted)</button></div>` : ''}` : ''}
+      ${previousHtml}${intentHtml}
+    </div>`;
+  } catch (error) {
+    target.innerHTML = `<p class="admin-error">${esc(friendly(error))}</p>`;
+    setAppError(friendly(error));
+  }
+}
+
+async function reconcileExistingStripeCard(
+  customerId: string,
+  paymentMethodId: string,
+): Promise<void> {
+  const confirmed = await adminConfirm({
+    title: 'Reconcile this existing Stripe card?',
+    body: '<p>Only a card already attached to this customer’s verified Stripe Customer will be recorded in the local Billing workspace. Full card numbers are never stored, no charge is made, and no automatic-payment preference is changed.</p><p>The server will re-check the Stripe customer association, card ownership and expiration before saving.</p>',
+    confirmLabel: 'Reconcile existing card',
+  });
+  if (!confirmed) return;
+  setAppError();
+  try {
+    await api('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'reconcile_payment_method',
+        customerId,
+        paymentMethodId,
+      }),
+    });
+    await openCustomer(customerId);
+    setSuccess(
+      'Existing Stripe card reconciled into the Billing workspace. No charge was made and automatic payments remain unchanged.',
+    );
+  } catch (error) {
+    setAppError(friendly(error));
+  }
+}
+
+async function openHostedCardSetupForAuthorization(
+  customerId: string,
+  authorizationId: string,
+): Promise<void> {
+  setAppError();
+  try {
+    const result = await api<{ url: string; sessionId: string; enrollmentId: string }>(
+      '/api/admin/payment-authorizations',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          action: 'create_card_setup',
+          customerId,
+          authorizationId,
+        }),
+      },
+    );
+    const target = document.querySelector<HTMLElement>('[data-billing-auth-result]');
+    if (target) {
+      target.innerHTML = `<div class="admin-record"><p><strong>Secure card setup link created for this authorization</strong></p><p><a href="${esc(result.url)}" target="_blank" rel="noopener noreferrer">Open Stripe-hosted card setup</a></p><p class="admin-muted">Only a customer-completed Stripe-hosted setup can save a card. No charge is made and automatic payments are not enabled.</p></div>`;
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    setSuccess('Secure Stripe-hosted card setup link created. No card was saved and no charge was initiated.');
+  } catch (error) {
+    setAppError(friendly(error));
+  }
+}
+
 document.addEventListener('click', (event) => {
   const target = (event.target as HTMLElement).closest<HTMLElement>('[data-admin-action]');
   const newCustomer = (event.target as HTMLElement).closest<HTMLElement>('[data-admin-customer-new]');
@@ -11714,6 +12263,37 @@ document.addEventListener('click', (event) => {
         return openCustomer(id);
       })
       .catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  if (actionName === 'billing-card-setup-auth') {
+    void openHostedCardSetupForAuthorization(
+      id || openCustomerId,
+      target.dataset.authorizationId ?? '',
+    );
+    return;
+  }
+  if (actionName === 'billing-reconcile-signed') {
+    void loadSignedAuthorizationReview(id || openCustomerId, true);
+    return;
+  }
+  if (actionName === 'billing-inspect-stripe') {
+    void loadStripePaymentMethodInspection(id || openCustomerId);
+    return;
+  }
+  if (actionName === 'billing-link-signed-authorization') {
+    void linkSignedAuthorizationFromReview(id || openCustomerId, target);
+    return;
+  }
+  if (actionName === 'billing-prefill-revised-authorization') {
+    void prefillRevisedAuthorization(
+      id || openCustomerId,
+      target.dataset.planId ?? '',
+      target.dataset.collectionTiming ?? 'after_service',
+    );
+    return;
+  }
+  if (actionName === 'billing-reconcile-stripe-method') {
+    void reconcileExistingStripeCard(id || openCustomerId, target.dataset.methodId ?? '');
     return;
   }
   if (actionName === 'billing-charge-card') {
@@ -12350,6 +12930,9 @@ document.addEventListener('click', (event) => {
     });
   }
   if (actionName === 'document-request-open') void openDocumentRequest(id).catch((error) => setAppError(friendly(error)));
+  if (actionName === 'document-signature-preview') {
+    void openSignedDocumentPreview(id);
+  }
   if (actionName === 'document-request-preview') {
     openSigningRequestPreview(id);
   }

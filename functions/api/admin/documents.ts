@@ -17,6 +17,7 @@ import {
   documentSubjectBranch,
   duplicateBundle,
   duplicateTemplate,
+  getExecutedAgreementPdf,
   getExecutedCopy,
   getSignatureForDownload,
   getSigningRequestDetails,
@@ -355,9 +356,20 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
             .first<Record<string, unknown>>()
             .catch(() => null)
         : null;
+      const auditRows = await db
+        .prepare(
+          `SELECT action, entity_type, entity_id, success, detail_json, created_at
+           FROM admin_audit
+           WHERE entity_id = ? OR detail_json LIKE ?
+           ORDER BY created_at ASC LIMIT 100`,
+        )
+        .bind(String(request.id ?? ''), `%${String(request.id ?? '')}%`)
+        .all<Record<string, unknown>>()
+        .catch(() => ({ results: [] as Array<Record<string, unknown>> }));
       return json({
         ok: true,
         ...details,
+        audit: auditRows.results ?? [],
         commercial: commercial
           ? {
               proposalId: String(commercial.id),
@@ -388,17 +400,142 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         ownerEmail: await executedDocumentEmailStatus(db, String(request.id ?? '')),
       });
     }
+    if (view === 'signature-document') {
+      const signature = await getSignatureForDownload(db, url.searchParams.get('signatureId') ?? '');
+      if (!signature) return json({ ok: false, error: 'signature_not_found' }, 404);
+      const request = await db
+        .prepare(
+          `SELECT id, branch_id, packet_name, bundle_code, executed_at, status
+           FROM signing_requests WHERE id = ? LIMIT 1`,
+        )
+        .bind(String(signature.signing_request_id ?? ''))
+        .first<Record<string, unknown>>()
+        .catch(() => null);
+      if (!request) return json({ ok: false, error: 'signing_request_not_found' }, 404);
+      if (!branchAllowed(actor, request.branch_id)) {
+        return json({ ok: false, error: 'forbidden' }, 403);
+      }
+      const contentText = String(signature.signed_content_text ?? '').trim();
+      if (!contentText) {
+        return json({ ok: false, error: 'signed_document_content_unavailable' }, 404);
+      }
+      return json({
+        ok: true,
+        signature: {
+          id: String(signature.id ?? ''),
+          signingRequestId: String(signature.signing_request_id ?? ''),
+          title: String(signature.title ?? 'Signed document'),
+          templateVersion: String(signature.template_version ?? ''),
+          status: String(signature.status ?? ''),
+          signedAt: signature.signed_at ? String(signature.signed_at) : null,
+          signerName: String(signature.signer_name ?? ''),
+          documentSha256: String(signature.document_sha256 ?? ''),
+          consentVersion: String(signature.consent_version ?? ''),
+        },
+        request: {
+          id: String(request.id ?? ''),
+          packetName: String(request.packet_name ?? request.bundle_code ?? 'Executed packet'),
+          executedAt: request.executed_at ? String(request.executed_at) : null,
+        },
+        contentText,
+      });
+    }
     if (view === 'executed') {
-      const executed = await getExecutedCopy(db, url.searchParams.get('id') ?? '');
+      const requestId = url.searchParams.get('id') ?? '';
+      const request = await db
+        .prepare(
+          `SELECT id, branch_id, packet_name, bundle_code, executed_copy_text, executed_sha256,
+                  executed_at, status
+           FROM signing_requests WHERE id = ? LIMIT 1`,
+        )
+        .bind(requestId)
+        .first<{
+          id: string;
+          branch_id: string | null;
+          packet_name: string | null;
+          bundle_code: string | null;
+          executed_copy_text: string;
+          executed_sha256: string;
+          executed_at: string | null;
+          status: string;
+        }>();
+      if (!request) return json({ ok: false, error: 'signing_request_not_found' }, 404);
+      if (!branchAllowed(actor, request.branch_id)) return json({ ok: false, error: 'forbidden' }, 403);
+      if (request.status !== 'signed' || !request.executed_at) {
+        return json({ ok: false, error: 'executed_copy_not_available' }, 404);
+      }
+      const disposition =
+        url.searchParams.get('disposition') === 'inline' ||
+        url.searchParams.get('preview') === '1'
+          ? 'inline'
+          : 'attachment';
+      const keyRow = await db
+        .prepare(
+          `SELECT r2_key FROM document_signatures
+           WHERE signing_request_id = ? AND TRIM(r2_key) <> ''
+           ORDER BY signed_at DESC LIMIT 1`,
+        )
+        .bind(requestId)
+        .first<{ r2_key: string }>()
+        .catch(() => null);
+      const storedKey = String(keyRow?.r2_key ?? '').trim();
+      let pdf: Uint8Array | ArrayBuffer | null = null;
+      let pdfSource = '';
+      if (storedKey && context.env.DOCUMENTS_BUCKET?.get) {
+        const object = await context.env.DOCUMENTS_BUCKET.get(storedKey).catch(() => null);
+        if (object) {
+          const bytes = object.arrayBuffer
+            ? await object.arrayBuffer().catch(() => null)
+            : object.body
+              ? await new Response(object.body).arrayBuffer().catch(() => null)
+              : null;
+          if (bytes && bytes.byteLength > 0) {
+            pdf = bytes;
+            pdfSource = 'stored-executed-pdf';
+          }
+        }
+      }
+      if (!pdf) {
+        const generated = await getExecutedAgreementPdf(db, requestId).catch(() => null);
+        if (generated?.pdf && generated.pdf.byteLength > 0) {
+          pdf = generated.pdf;
+          pdfSource = 'immutable-snapshot';
+        }
+      }
+      if (pdf) {
+        const filename = `executed-${requestId}.pdf`;
+        return new Response(pdf as BodyInit, {
+          headers: {
+            'Content-Type': 'application/pdf',
+            'Content-Disposition': `${disposition}; filename="${filename}"`,
+            'Cache-Control': 'private, no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'X-Executed-PDF-Source': pdfSource,
+            'X-Executed-SHA256': String(request.executed_sha256 ?? ''),
+            'X-Executed-Original-SHA256': String(request.executed_sha256 ?? ''),
+          },
+        });
+      }
+      if (!request.executed_copy_text) {
+        return json(
+          {
+            ok: false,
+            error: 'executed_copy_not_available',
+            message: 'The executed PDF could not be located in private document storage. No signed content was changed.',
+          },
+          404,
+        );
+      }
+      const executed = await getExecutedCopy(db, requestId);
       if (!executed) return json({ ok: false, error: 'executed_copy_not_available' }, 404);
-      if (!branchAllowed(actor, executed.branchId)) return json({ ok: false, error: 'forbidden' }, 403);
       return new Response(executed.text, {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
-          'Content-Disposition': `attachment; filename="executed-${executed.requestId}.txt"`,
+          'Content-Disposition': `${disposition}; filename="executed-${executed.requestId}.txt"`,
           'Cache-Control': 'private, no-store',
           'X-Content-Type-Options': 'nosniff',
           'X-Executed-SHA256': executed.sha256,
+          'X-Executed-PDF-Source': 'unavailable',
         },
       });
     }

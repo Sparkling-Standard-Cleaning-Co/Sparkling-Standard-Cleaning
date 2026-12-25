@@ -391,6 +391,44 @@ payment result and outstanding invoice status.
   schedule generation, old invoices or a one-time authorization, and it never creates a Stripe
   subscription. No existing customer was opted in or authorized by enabling the deployment gates.
 
+**Viewing executed signed documents**
+
+In the Customer File, **Executed signed documents → View signed documents** opens the
+Documents & Agreements workspace at the signing request. The request detail shows the
+original packet versions, each signature/signer, signed timestamp, signature status,
+document hash and consent version, plus the execution and signature audit trail. Use
+**Preview signed document** for an individual signed document, **Preview executed PDF** to
+open the retained packet PDF in a new tab, and **Executed copy PDF** / **Download signed
+PDF** to download it. If the retained PDF cannot be read, the system falls back to a PDF
+rendered from the immutable executed snapshot or the stored executed text, labels the
+source, and reports a descriptive error when no executed copy exists. Previews never edit,
+regenerate or replace the signed original. All routes require owner/manager access and
+branch scope.
+
+**Reconciling existing signed payment authorizations and Stripe cards**
+
+1. Open the Customer File → **Existing signed authorizations & Stripe saved cards**.
+2. **Review signed authorizations** compares each executed payment authorization document
+   against the selected recurring plan and collection timing. It reports exactly which
+   required terms are present or missing (customer, property, service, frequency,
+   per-charge maximum, collection timing, expiration and first eligible charge date).
+3. **Verify & link existing signed authorization** is available only when the executed
+   signed document explicitly states all required terms for the active plan. Linking
+   preserves the original source signing request, signature, execution date and SHA-256,
+   creates a structured authorization referencing that evidence, and never changes the
+   customer's automatic-payment preference or enables automatic collection.
+4. When terms are missing or differ (for example a generic template without stated values,
+   or an old frequency/price), the workflow offers **Prefill revised authorization
+   request** instead. No duplicate signature request is created or sent automatically;
+   confirm the per-charge maximum and expiration, then choose **Create signing link**.
+5. **Inspect Stripe saved cards (read-only)** verifies the linked Stripe Customer and lists
+   card methods already attached to that customer, plus historical successful payments.
+   Historical payments are never treated as saved-card consent or recurring authorization.
+   An eligible attached card can be imported with **Reconcile this existing Stripe card**
+   (step-up protected, provenance recorded, no charge). If none is eligible, use **Add
+   payment method (Stripe-hosted)**. A linked authorization awaiting a card offers
+   **Open hosted card setup**.
+
 ### 4.8 Gift Certificates
 
 The console shows gift totals and certificates. Redemption and void actions require your password
