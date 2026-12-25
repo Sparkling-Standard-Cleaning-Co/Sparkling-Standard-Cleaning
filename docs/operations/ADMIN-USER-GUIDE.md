@@ -192,8 +192,11 @@ Do not store payment card numbers, passwords, government IDs or medical informat
 3. Set the first visit date and the ongoing base cleaning price per visit.
 4. Create the plan.
 5. Open **Edit schedule & recurring pricing** to change frequency, base price, window, start time,
-   anchor, base duration or crew size, then **Save schedule**. Existing signed prices and issued
-   invoices are not rewritten.
+   intended future start date, base duration, crew size, optional assigned crew or status, then
+   **Save schedule**. Leave all crew checkboxes unchecked for automatic roster assignment, or
+   select exactly the crew size. Existing signed prices and issued invoices are not rewritten. A
+   base-price-only save works even while a stale historical start date needs attention; the
+   confirmation explains that scheduling still needs review.
 6. In **Add recurring item**, add each recurring add-on (for example a vehicle interior refresh)
    with item name, optional service code, quantity, unit price, duration per item and tax
    treatment. The plan shows base + add-ons = total per visit. Add-on duration is added to future
@@ -216,8 +219,11 @@ first visit. The console records the plan; it does not waive that rule.
 - **Needs attention** or **Partially scheduled** shows the exact persisted reason, such as
   `property_coordinates_invalid`, `property_location_missing`,
   `past_start_unscheduled`, `fully_booked`, or `calendar_auth_failed`.
-- If a plan's start date is in the past without an occurrence, correct the intended start date in
-  the plan before retrying; the system does not silently move the recurrence anchor.
+- If a plan's start date is in the past without an occurrence, open **Edit schedule & recurring
+  pricing**, choose the next intended future service date and save. The system does not silently
+  move the recurrence anchor. Past visits, invoices and payments remain unchanged. Saving the old
+  past date returns an actionable message instead of a generic HTTP 409, and saving only the base
+  price preserves the plan while still showing that scheduling needs attention.
 - Correct missing/invalid property coordinates under the customer's **Edit property** form, then
   use **Retry sync**. Geocoded coordinates are persisted so later runs do not repeat the lookup.
 - Failed address lookups are rate-limited across worker runs: the first retry waits about six
@@ -373,16 +379,17 @@ payment result and outstanding invoice status.
 - A payment already submitted or processing is shown as such. Disabling automatic payments does not
   cancel an in-flight payment; wait for the processor result or reconcile an uncertain outcome.
 - Deployment gates (`ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`,
-  `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED`) still control card setup, off-session charging and
-  automatic collection. The workspace shows the current saved-card/off-session gate state;
-  enabling the preference alone does not activate a deployment gate.
-- **Automatic collection is gated off by default.** A newly finalized itemized invoice for a
-  completed recurring visit can trigger one idempotent automatic collection attempt only when the
-  explicit `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED` gate is enabled in addition to the
-  saved-card/off-session gates, verified recurring authorization, preference ON, active saved card,
-  completed plan occurrence and resolved tax snapshot. It never triggers from schedule generation,
-  old invoices or a one-time authorization, and it never creates a Stripe subscription. Production
-  remains disabled until explicit owner approval and verified customer-specific readiness.
+  `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED`) control card setup, off-session charging and
+  automatic collection. The workspace shows all three current gate states; enabling a customer
+  preference alone does not activate a deployment gate. The owner explicitly approved enabling all
+  three production gates on 2026-12-25 after a verified encrypted backup and readiness inspection.
+- **Automatic collection requires explicit authorization and preference.** A newly finalized
+  itemized invoice for a completed recurring visit can trigger one idempotent automatic collection
+  attempt only when the explicit `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED` gate is enabled in
+  addition to the saved-card/off-session gates, verified recurring authorization, preference ON,
+  active saved card, completed plan occurrence and resolved tax snapshot. It never triggers from
+  schedule generation, old invoices or a one-time authorization, and it never creates a Stripe
+  subscription. No existing customer was opted in or authorized by enabling the deployment gates.
 
 ### 4.8 Gift Certificates
 

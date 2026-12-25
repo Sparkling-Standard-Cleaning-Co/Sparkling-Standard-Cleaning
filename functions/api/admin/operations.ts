@@ -18,9 +18,12 @@ import {
   createRecurring,
   createTeamMember,
   getChecklist,
+  getRecurringPlanForEdit,
   listAppointments,
   listRecurring,
   listTeam,
+  normalizeTeamMemberIds,
+  recurringAssignedTeamMemberIds,
   removeTeamMember,
   setAppointmentTeam,
   syncAppointmentCalendarResources,
@@ -55,6 +58,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       return json({
         ok: true,
         recurring: await listRecurring(db, actor),
+        team: await listTeam(db, actor),
         recurringEnabled: recurringSchedulingEnabled(context.env),
         workerRuns: (
           await db.prepare(
@@ -110,6 +114,39 @@ function planSyncResponse(planId: string, sync: Awaited<ReturnType<typeof syncRe
   );
 }
 
+function recurringConflictResponse(
+  applied: Awaited<ReturnType<typeof applyRecurringScheduleChange>>,
+): Response {
+  const conflicts = applied.conflicts ?? [];
+  const code = conflicts.some((conflict) => conflict.reason === 'past_start_unscheduled')
+    ? 'recurring_anchor_in_past_unscheduled'
+    : conflicts.some((conflict) => conflict.reason === 'assigned_crew_count')
+      ? 'recurring_assigned_crew_count'
+      : conflicts.some((conflict) => conflict.reason === 'assigned_crew_unavailable')
+        ? 'recurring_assigned_crew_unavailable'
+        : 'recurring_schedule_conflict';
+  const messages: Record<string, string> = {
+    recurring_anchor_in_past_unscheduled:
+      'The saved start date is in the past and no visit was scheduled for it. Choose the next intended future service date and save again. Historical visits, invoices and payments are preserved.',
+    recurring_assigned_crew_count:
+      'Select exactly the assigned crew size, or leave every crew member unchecked to auto-assign the bookable roster.',
+    recurring_assigned_crew_unavailable:
+      'One or more selected crew members are not active and bookable for this branch. Choose active crew or leave the selection empty.',
+    recurring_schedule_conflict:
+      'The requested schedule could not be established without a conflict. Review the conflict detail; no existing future visit was removed.',
+  };
+  return json(
+    {
+      ...applied,
+      ok: false,
+      error: code,
+      message: messages[code],
+      details: conflicts.map((conflict) => `${conflict.date}:${conflict.reason}`),
+    },
+    409,
+  );
+}
+
 export async function onRequestPost(context: { request: Request; env: Env }): Promise<Response> {
   const db = adminDb(context.env);
   if (!db) return json({ ok: false, error: 'database_not_configured' }, 503);
@@ -150,11 +187,35 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     }
     if (action === 'update_recurring') {
       const planId = String(body.planId ?? '');
-      const requestedStatus = String(body.status ?? '');
-      const scheduleFields = ['frequency', 'startDate', 'window', 'startTime', 'durationMinutes', 'firstDurationMinutes', 'crewSize'];
-      const changesSchedule = scheduleFields.some((field) => body[field] !== undefined && body[field] !== '');
-      if (requestedStatus && requestedStatus !== 'active') {
+      const current = await getRecurringPlanForEdit(db, actor, planId);
+      const currentStatus = String(current.status ?? 'active');
+      const rawStatus = String(body.status ?? '').trim();
+      if (rawStatus && !['active', 'paused', 'cancelled', 'completed'].includes(rawStatus)) {
+        throw new AdminAuthError(400, 'status_invalid');
+      }
+      const requestedStatus = rawStatus || currentStatus;
+      const statusChanged = requestedStatus !== currentStatus;
+      const teamMemberIds =
+        body.teamMemberIds !== undefined ? normalizeTeamMemberIds(body.teamMemberIds) : undefined;
+      const hasValue = (key: string) => body[key] !== undefined && body[key] !== '';
+      const currentDuration = Math.round(Number(current.duration_minutes ?? 0));
+      const currentFirstDuration = Math.round(Number(current.first_duration_minutes ?? 0));
+      const currentCrewSize = Math.round(Number(current.crew_size ?? 1));
+      const currentTeam = recurringAssignedTeamMemberIds(current.assigned_team_member_ids);
+      const changesSchedule =
+        (hasValue('frequency') && String(body.frequency) !== String(current.frequency ?? '')) ||
+        (hasValue('startDate') &&
+          String(body.startDate).slice(0, 10) !== String(current.start_date ?? '').slice(0, 10)) ||
+        (hasValue('window') && String(body.window) !== String(current.window ?? '')) ||
+        (hasValue('startTime') && String(body.startTime) !== String(current.start_time ?? '')) ||
+        (hasValue('durationMinutes') && Math.round(Number(body.durationMinutes)) !== currentDuration) ||
+        (hasValue('firstDurationMinutes') &&
+          Math.round(Number(body.firstDurationMinutes)) !== currentFirstDuration) ||
+        (hasValue('crewSize') && Math.round(Number(body.crewSize)) !== currentCrewSize) ||
+        (teamMemberIds !== undefined && JSON.stringify(teamMemberIds) !== JSON.stringify(currentTeam));
+      if (requestedStatus !== 'active') {
         await updateRecurring(db, actor, planId, body);
+        if (!statusChanged) return json({ ok: true, saved: true, planId });
         const sync = await setRecurringStatus(
           context.env as RecurringEnv,
           db,
@@ -171,44 +232,61 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
           actor,
           planId,
           {
-            ...(body.frequency ? { frequency: String(body.frequency) } : {}),
-            ...(body.startDate ? { startDate: String(body.startDate) } : {}),
-            ...(body.window ? { window: String(body.window) } : {}),
-            ...(body.startTime ? { startTime: String(body.startTime) } : {}),
-            ...(body.durationMinutes ? { durationMinutes: Number(body.durationMinutes) } : {}),
-            ...(body.firstDurationMinutes ? { firstDurationMinutes: Number(body.firstDurationMinutes) } : {}),
-            ...(body.crewSize ? { crewSize: Number(body.crewSize) } : {}),
+            ...(hasValue('frequency') ? { frequency: String(body.frequency) } : {}),
+            ...(hasValue('startDate') ? { startDate: String(body.startDate) } : {}),
+            ...(hasValue('window') ? { window: String(body.window) } : {}),
+            ...(hasValue('startTime') ? { startTime: String(body.startTime) } : {}),
+            ...(hasValue('durationMinutes') ? { durationMinutes: Number(body.durationMinutes) } : {}),
+            ...(hasValue('firstDurationMinutes')
+              ? { firstDurationMinutes: Number(body.firstDurationMinutes) }
+              : {}),
+            ...(hasValue('crewSize') ? { crewSize: Number(body.crewSize) } : {}),
+            ...(teamMemberIds !== undefined ? { assignedTeamMemberIds: teamMemberIds } : {}),
             ...(body.ongoingPrice !== undefined && body.ongoingPrice !== ''
               ? { ongoingPriceCents: Math.max(0, Math.round(Number(body.ongoingPrice) * 100) || 0) }
               : {}),
           },
         );
-        if (!applied.ok) return json({ ...applied, ok: false }, 409);
-        if (requestedStatus && ['active', 'paused', 'cancelled', 'completed'].includes(requestedStatus)) {
+        if (!applied.ok) return recurringConflictResponse(applied);
+        if (statusChanged) {
           const status = await setRecurringStatus(
             context.env as RecurringEnv,
             db,
             actor,
             planId,
-            requestedStatus as 'active' | 'paused' | 'cancelled' | 'completed',
+            'active',
           );
           return planSyncResponse(planId, status);
         }
-        return json({ ...applied, ok: true });
+        return json({
+          ...applied,
+          ok: true,
+          saved: true,
+          planId,
+          scheduling: applied.sync?.ok ? 'scheduled' : 'needs_attention',
+          sync: applied.sync,
+        });
       }
-      if (requestedStatus && ['active', 'paused', 'cancelled', 'completed'].includes(requestedStatus)) {
-        await updateRecurring(db, actor, planId, body);
+      await updateRecurring(db, actor, planId, body);
+      if (statusChanged) {
         const sync = await setRecurringStatus(
           context.env as RecurringEnv,
           db,
           actor,
           planId,
-          requestedStatus as 'active' | 'paused' | 'cancelled' | 'completed',
+          'active',
         );
         return planSyncResponse(planId, sync);
       }
-      await updateRecurring(db, actor, planId, body);
-      return json({ ok: true });
+      const healthy = ['fully_scheduled', 'synced', 'deferred'].includes(
+        String(current.sync_status ?? ''),
+      );
+      return json({
+        ok: true,
+        saved: true,
+        planId,
+        scheduling: healthy ? 'scheduled' : 'needs_attention',
+      });
     }
     if (
       action === 'add_recurring_addon' ||

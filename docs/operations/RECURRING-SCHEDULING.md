@@ -1,9 +1,8 @@
 # Recurring scheduling, employee capacity and replenishment
 
-**Feature gate:** `RECURRING_SCHEDULING_ENABLED` (remains **OFF** until the
-release gates in the owner directive pass)
+**Feature gate:** `RECURRING_SCHEDULING_ENABLED` (enabled for production)
 **Timezone:** America/Chicago (branch-local for Tampa)
-**Last verified:** 2026-12-19
+**Last verified:** 2026-12-25
 
 ## 1. Authoritative capacity
 
@@ -57,7 +56,19 @@ confirmed booking.
   outside the rolling window are **deferred**, not failed; they become eligible
   on a later daily run. Exact timestamp boundaries are inclusive.
 - Past-cutoff occurrences and a past anchor date without an occurrence require
-  owner review and are not silently moved forward.
+  owner review and are not silently moved forward. In the plan editor, choose the
+  next intended future service date and save; historical visits, invoices and
+  payments remain unchanged.
+- An owner may optionally pin assigned crew (`recurring_plans.assigned_team_member_ids`).
+  When selected, the crew must match the plan crew size and be active, bookable and
+  belonging to the branch; availability uses only those resources. Leaving every
+  crew box unchecked preserves automatic roster selection.
+- Configuration-only saves (for example base price) do not revalidate or move a
+  stale historical anchor, and report that scheduling still needs attention when
+  applicable. Only actual schedule/crew changes invoke non-destructive rescheduling.
+- Conflict responses include a specific actionable error code instead of a generic
+  HTTP 409: `recurring_anchor_in_past_unscheduled`, `recurring_assigned_crew_count`,
+  `recurring_assigned_crew_unavailable` or `recurring_schedule_conflict`.
 - First visit may use `first_duration_minutes`; ongoing visits use
   `duration_minutes`.
 - Each occurrence tracks its appointment, calendar event, resource ids, status
@@ -186,28 +197,35 @@ one successful charge. A recurring authorization remains active within its
 frequency, scope, per-charge maximum and expiration until revoked or expired.
 Disabling automatic payments does not revoke the underlying authorization.
 
-**Automatic collection lifecycle (gated, disabled by default).** The approved
-policy is: completed eligible appointment -> finalized itemized invoice ->
-verified recurring payment authorization -> automatic payment preference
-enabled -> authorized saved card -> idempotent collection attempt -> payment
-reconciliation and receipt. `attemptAutomaticInvoiceCollection` connects that
-lifecycle only after a newly finalized completed-visit invoice is created in
-`invoiceForAppointment`. It requires the explicit
+**Automatic collection lifecycle (gates enabled for production on 2026-12-25).**
+The approved policy is: completed eligible appointment -> finalized itemized
+invoice -> verified recurring payment authorization -> automatic payment
+preference enabled -> authorized saved card -> idempotent collection attempt ->
+payment reconciliation and receipt. `attemptAutomaticInvoiceCollection` connects
+that lifecycle only after a newly finalized completed-visit invoice is created
+in `invoiceForAppointment`. It requires the explicit
 `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED=true` gate in addition to
-`ADMIN_STRIPE_SAVED_CARDS_ENABLED`, `ADMIN_STRIPE_OFF_SESSION_ENABLED`, an open
+`ADMIN_STRIPE_SAVED_CARDS_ENABLED` and `ADMIN_STRIPE_OFF_SESSION_ENABLED`, an open
 finalized invoice, completed linked appointment/occurrence, resolved add-on tax
 snapshot, automatic preference ON, verified recurring authorization linked to
 the plan and an active saved card. Schedule generation and previously existing
-invoices never trigger collection. The attempt is idempotent and receipt
-delivery is idempotent; the Stripe webhook also delivers an idempotent receipt
-for duplicate succeeded events. Production remains disabled until explicit
-owner approval and verified customer-specific readiness; no live payment gate
-was enabled by this work.
+invoices never trigger collection. The attempt is idempotent and receipt delivery
+is idempotent; the Stripe webhook also delivers an idempotent receipt for
+duplicate succeeded events. Enabling the deployment gates changes no customer
+preference, authorization, price, date or invoice. At activation production held
+0 automatic-payment preferences, 0 payment authorizations, 0 saved payment
+methods, 0 enrollments, 0 card-charge requests and no open invoice, so enabling
+the gates could not collect an existing balance. The Admin billing workspace
+shows all three deployment gates.
 
 ## 6b. Recurring add-ons and authorization occurrence controls
 
-Migration `0079_recurring_plan_addons_and_collection_controls.sql` (local, additive, not yet
-applied to production) adds:
+Migrations `0078_customer_automatic_payments_and_geocode_backoff.sql`,
+`0079_recurring_plan_addons_and_collection_controls.sql` and
+`0080_recurring_plan_assigned_crew.sql` (additive, applied to production) add
+customer automatic-payment preferences/authorizations/attempts, add-ons and
+idempotency controls, immutable visit snapshots and optional recurring-plan
+assigned crew. Migration 0079 adds:
 
 - `recurring_plan_addons`: history-preserving recurring line items with name, optional item code,
   quantity, unit price, per-item duration, tax treatment (`unresolved` by default, or `taxable` /
@@ -250,26 +268,35 @@ interval is rejected; service dates before the first eligible charge date, expir
 authorizations, out-of-scope charges and over-maximum charges are rejected before any provider
 submission. Manual one-time charges remain separate and are not blocked by automatic payments OFF.
 
-**Automatic collection is gated off by default.** `attemptAutomaticInvoiceCollection` is wired
-only to newly created finalized invoices for completed recurring visits in `invoiceForAppointment`
-and runs only when `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED === 'true'` in addition to the
-existing saved-card/off-session gates, verified recurring authorization, automatic preference ON,
-active saved card and resolved snapshot tax. It returns/skips cleanly and records audit when
+**Automatic collection is gated by explicit deployment flags.**
+`attemptAutomaticInvoiceCollection` is wired only to newly created finalized invoices for
+completed recurring visits in `invoiceForAppointment` and runs only when
+`ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED === 'true'` in addition to the existing
+saved-card/off-session gates, verified recurring authorization, automatic preference ON, active
+saved card and resolved snapshot tax. It returns/skips cleanly and records audit when
 prerequisites are missing; it never falls back to manual charges or creates a Stripe subscription.
-Production has no enabled automatic-collection gate and no Stripe subscription. Do not enable it
-until explicit owner approval and verified affected-customer readiness.
+The owner explicitly approved enabling all three production gates on 2026-12-25 after a verified
+encrypted backup and a zero-balance/zero-authorization readiness inspection. No Stripe
+subscription is created and each customer still requires an explicit separate preference and
+signed authorization.
 
-**Release gate.** Production remains at 77 migrations. Apply migrations `0078` and `0079` only
-after owner approval, a verified encrypted D1 export/backup and the documented deployment
-sequence. Both migrations are additive and do not backfill or rewrite financial history; existing
+**Release state (2026-12-25).** Production is at 80 migrations. Migrations `0078`, `0079` and
+`0080` were applied after a verified encrypted D1 export/backup and the documented deployment
+sequence. The migrations are additive and do not backfill or rewrite financial history; existing
 plans, invoices, payments, signed documents and authorizations remain preserved. Rollback uses
 D1 time-travel/verified restore or forward repair without deleting payment/audit history.
 
 ## 7. Admin recurring operations
 
 - Create a plan from the admin **Recurring Plans** view.
-- Edit frequency, window, exact start time, base cleaning duration, crew size and base cleaning
-  price per visit.
+- Open **Edit schedule & recurring pricing** to change frequency, window, exact start time, base
+  cleaning duration, crew size, optional assigned crew, base cleaning price per visit and status.
+- Saving a price-only or other configuration-only change does not fail with an HTTP 409 when the
+  saved anchor is stale; the plan reports that scheduling still needs attention without changing
+  historical dates. Saving actual schedule or crew changes validates the full future horizon and
+  returns a specific actionable error on conflict. A past anchor with no occurrence explains that
+  the owner must choose the next intended future service date; the original plan, visits and
+  invoices remain unchanged until the owner saves a valid future date.
 - Add recurring items (name, optional code, quantity, unit price, duration and tax treatment);
   resolve unresolved add-on/visit tax treatment; remove items prospectively while preserving add-on
   history; totals and future durations update for new occurrences without changing confirmed

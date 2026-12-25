@@ -111,8 +111,18 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         ...automaticPayments,
         savedCardsEnabled: context.env.ADMIN_STRIPE_SAVED_CARDS_ENABLED === 'true',
         offSessionEnabled: context.env.ADMIN_STRIPE_OFF_SESSION_ENABLED === 'true',
+        automaticCollectionEnabled:
+          context.env.ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED === 'true',
       },
-      billingWorkspace,
+      billingWorkspace: {
+        ...billingWorkspace,
+        deployment: {
+          savedCardsEnabled: context.env.ADMIN_STRIPE_SAVED_CARDS_ENABLED === 'true',
+          offSessionEnabled: context.env.ADMIN_STRIPE_OFF_SESSION_ENABLED === 'true',
+          automaticCollectionEnabled:
+            context.env.ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED === 'true',
+        },
+      },
     });
   } catch (error) {
     return json(
@@ -188,6 +198,8 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
           ...state,
           savedCardsEnabled: context.env.ADMIN_STRIPE_SAVED_CARDS_ENABLED === 'true',
           offSessionEnabled: context.env.ADMIN_STRIPE_OFF_SESSION_ENABLED === 'true',
+          automaticCollectionEnabled:
+            context.env.ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED === 'true',
         },
       });
     }

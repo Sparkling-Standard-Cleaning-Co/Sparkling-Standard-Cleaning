@@ -506,17 +506,96 @@ export async function createRecurring(
   return { id };
 }
 
+export function recurringAssignedTeamMemberIds(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return [...new Set(value.map((entry) => text(entry, 120)).filter(Boolean))].slice(0, bookingConfig.maxCrewSize);
+  }
+  if (typeof value !== 'string' || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.map((entry) => text(entry, 120)).filter(Boolean))].slice(0, bookingConfig.maxCrewSize);
+  } catch {
+    return [];
+  }
+}
+
+export function normalizeTeamMemberIds(value: unknown): string[] {
+  if (value === undefined || value === null || value === '') return [];
+  if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string')) {
+    throw new AdminAuthError(400, 'recurring_assigned_crew_invalid');
+  }
+  const ids = [...new Set(value.map((entry) => text(entry, 120)).filter(Boolean))];
+  if (ids.length > bookingConfig.maxCrewSize) {
+    throw new AdminAuthError(400, 'recurring_assigned_crew_invalid');
+  }
+  return ids;
+}
+
+async function validateRecurringAssignedCrew(
+  db: D1Database,
+  branchId: string | null,
+  teamMemberIds: string[],
+  crewSize: number,
+): Promise<void> {
+  if (teamMemberIds.length === 0) return;
+  if (teamMemberIds.length !== crewSize) {
+    throw new AdminAuthError(400, 'recurring_assigned_crew_count');
+  }
+  const placeholders = teamMemberIds.map(() => '?').join(', ');
+  const members = await db
+    .prepare(
+      `SELECT id, branch_id, status, is_bookable, booking_resource_id
+       FROM team_members WHERE id IN (${placeholders})`,
+    )
+    .bind(...teamMemberIds)
+    .all<{
+      id: string;
+      branch_id: string | null;
+      status: string;
+      is_bookable: number;
+      booking_resource_id: string | null;
+    }>();
+  const rows = members.results ?? [];
+  if (rows.length !== teamMemberIds.length) {
+    throw new AdminAuthError(400, 'recurring_assigned_crew_unavailable');
+  }
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  for (const id of teamMemberIds) {
+    const row = byId.get(id);
+    if (
+      !row ||
+      row.status !== 'active' ||
+      Number(row.is_bookable) !== 1 ||
+      !String(row.booking_resource_id ?? '').trim() ||
+      (branchId && row.branch_id && row.branch_id !== branchId)
+    ) {
+      throw new AdminAuthError(400, 'recurring_assigned_crew_unavailable');
+    }
+  }
+}
+
+export async function getRecurringPlanForEdit(
+  db: D1Database,
+  actor: AdminActor,
+  planId: string,
+): Promise<Record<string, unknown>> {
+  const branch = scope(actor, 'branch_id');
+  const current = await db
+    .prepare(`SELECT * FROM recurring_plans WHERE id = ? ${branch.sql} LIMIT 1`)
+    .bind(planId, ...branch.bind)
+    .first<Record<string, unknown>>();
+  if (!current) throw new AdminAuthError(404, 'recurring_not_found');
+  return current;
+}
+
 export async function updateRecurring(
   db: D1Database,
   actor: AdminActor,
   planId: string,
   input: Record<string, unknown>,
 ): Promise<void> {
-  const current = await db
-    .prepare(`SELECT * FROM recurring_plans WHERE id = ? ${scope(actor, 'branch_id').sql} LIMIT 1`)
-    .bind(planId, ...scope(actor, 'branch_id').bind)
-    .first<Record<string, unknown>>();
-  if (!current) throw new AdminAuthError(404, 'recurring_not_found');
+  const current = await getRecurringPlanForEdit(db, actor, planId);
   const status = text(input.status, 20) || String(current.status ?? 'active');
   if (!['active', 'paused', 'cancelled', 'completed'].includes(status)) throw new AdminAuthError(400, 'status_invalid');
   const frequency = text(input.frequency, 20) || String(current.frequency ?? 'biweekly');
@@ -529,12 +608,22 @@ export async function updateRecurring(
     durationMinutes: input.durationMinutes ?? current.duration_minutes,
     crewSize: input.crewSize ?? current.crew_size,
   });
+  const assignedTeamMemberIds =
+    input.teamMemberIds !== undefined
+      ? normalizeTeamMemberIds(input.teamMemberIds)
+      : recurringAssignedTeamMemberIds(current.assigned_team_member_ids);
+  await validateRecurringAssignedCrew(
+    db,
+    current.branch_id ? String(current.branch_id) : null,
+    assignedTeamMemberIds,
+    schedule.crewSize,
+  );
   await captureRecurringPlanAppointmentSnapshots(db, planId);
   await db
     .prepare(
-      `UPDATE recurring_plans SET frequency = ?, status = ?, ongoing_price_cents = ?, start_date = ?, next_visit_date = ?, window = ?, start_time = ?, duration_minutes = ?, crew_size = ?, first_duration_minutes = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE recurring_plans SET frequency = ?, status = ?, ongoing_price_cents = ?, start_date = ?, next_visit_date = ?, window = ?, start_time = ?, duration_minutes = ?, crew_size = ?, first_duration_minutes = ?, assigned_team_member_ids = ?, updated_at = ? WHERE id = ?`,
     )
-    .bind(frequency, status, Math.max(0, Math.round(Number(input.ongoingPrice ?? Number(current.ongoing_price_cents) / 100) * 100) || 0), startDate, nextVisit, schedule.window, schedule.startTime, schedule.duration, schedule.crewSize, input.firstDurationMinutes ?? current.first_duration_minutes ?? schedule.duration, now(), planId)
+    .bind(frequency, status, Math.max(0, Math.round(Number(input.ongoingPrice ?? Number(current.ongoing_price_cents) / 100) * 100) || 0), startDate, nextVisit, schedule.window, schedule.startTime, schedule.duration, schedule.crewSize, input.firstDurationMinutes ?? current.first_duration_minutes ?? schedule.duration, JSON.stringify(assignedTeamMemberIds), now(), planId)
     .run();
   await audit(db, { actorUserId: actor.id, action: 'recurring.updated', entityType: 'recurring_plan', entityId: planId, detail: status });
 }

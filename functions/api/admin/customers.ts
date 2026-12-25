@@ -42,6 +42,8 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
               ...(detail.automaticPayments as Record<string, unknown>),
               savedCardsEnabled: context.env.ADMIN_STRIPE_SAVED_CARDS_ENABLED === 'true',
               offSessionEnabled: context.env.ADMIN_STRIPE_OFF_SESSION_ENABLED === 'true',
+              automaticCollectionEnabled:
+                context.env.ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED === 'true',
             }
           : null;
       const billingWorkspace =
@@ -51,6 +53,8 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
               deployment: {
                 savedCardsEnabled: context.env.ADMIN_STRIPE_SAVED_CARDS_ENABLED === 'true',
                 offSessionEnabled: context.env.ADMIN_STRIPE_OFF_SESSION_ENABLED === 'true',
+                automaticCollectionEnabled:
+                  context.env.ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED === 'true',
               },
             }
           : null;

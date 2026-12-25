@@ -389,6 +389,16 @@ function friendly(error: unknown): string {
       'The property has no usable map coordinates. Correct the saved property location, then use Sync.',
     recurring_geocoder_unavailable:
       'The address lookup provider was unavailable. Correct the property manually or retry Sync later.',
+    recurring_anchor_in_past_unscheduled:
+      'The saved start date is in the past and no visit was scheduled for it. Choose the next intended future service date under Edit schedule & recurring pricing, then save again. Historical visits, invoices and payments are preserved.',
+    recurring_schedule_conflict:
+      'The requested schedule could not be established without a conflict. Review the plan’s conflict detail; no existing future visit was removed.',
+    recurring_assigned_crew_count:
+      'Select exactly the assigned crew size, or leave every crew member unchecked to auto-assign the bookable roster.',
+    recurring_assigned_crew_unavailable:
+      'One or more selected crew members are not active and bookable for this branch. Choose active crew or leave the selection empty.',
+    recurring_assigned_crew_invalid:
+      'The assigned crew selection was invalid. Use the crew checkboxes and save again.',
     contact_in_use: 'That email or phone belongs to another customer.',
     customer_archived:
       'This customer is archived. Restore the customer before creating a new booking.',
@@ -2655,7 +2665,7 @@ interface BillingCardContext {
   recurringPlans: Array<Record<string, unknown>>;
 }
 
-function automaticPaymentsSection(customerId: string, state: Record<string, unknown>, gates: { savedCardsEnabled: boolean; offSessionEnabled: boolean }): string {
+function automaticPaymentsSection(customerId: string, state: Record<string, unknown>, gates: { savedCardsEnabled: boolean; offSessionEnabled: boolean; automaticCollectionEnabled: boolean }): string {
   const enabled = state.enabled === true;
   const authorizationStatus = String(state.authorizationStatus ?? 'unverified');
   const methodStatus = String(state.paymentMethodStatus ?? 'missing');
@@ -2741,7 +2751,7 @@ function automaticPaymentsSection(customerId: string, state: Record<string, unkn
         <dt>Applicable scope</dt><dd>${esc(scopeSummary)}</dd>
         <dt>Last payment result</dt><dd>${esc(lastPaymentSummary)}</dd>
         <dt>Outstanding invoices</dt><dd>${esc(outstandingSummary)}</dd>
-        <dt>Deployment collection</dt><dd>Saved-card setup ${gates.savedCardsEnabled ? 'enabled' : 'disabled'}; off-session charging ${gates.offSessionEnabled ? 'enabled' : 'disabled'}</dd>
+        <dt>Deployment collection</dt><dd>Saved-card setup ${gates.savedCardsEnabled ? 'enabled' : 'disabled'}; off-session charging ${gates.offSessionEnabled ? 'enabled' : 'disabled'}; automatic collection ${gates.automaticCollectionEnabled ? 'enabled' : 'disabled'}</dd>
       </dl>
       ${plansSummary}
       ${blocked}${missing}${processingNotice}
@@ -2768,6 +2778,9 @@ function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace
       auto.savedCardsEnabled === true || deployment.savedCardsEnabled === true,
     offSessionEnabled:
       auto.offSessionEnabled === true || deployment.offSessionEnabled === true,
+    automaticCollectionEnabled:
+      auto.automaticCollectionEnabled === true ||
+      deployment.automaticCollectionEnabled === true,
   };
   const canWrite = can('finance.write');
   const primaryEmail = String(context.contacts.find((contact) => contact.kind === 'email')?.value ?? '');
@@ -3795,6 +3808,17 @@ async function removeCustomerBenefit(customerId: string, entitlementId: string):
 let recurringSchedulingAvailable = true;
 let recurringStatusFilter = 'active';
 
+function recurringPlanTeamIds(raw: unknown): string[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.map((entry) => String(entry).trim()).filter(Boolean))];
+  } catch {
+    return [];
+  }
+}
+
 function recurringReasonLabel(reason: string): string {
   const labels: Record<string, string> = {
     travel_unavailable: 'travel route could not be established',
@@ -3815,6 +3839,8 @@ function recurringReasonLabel(reason: string): string {
     day_closed: 'day is closed',
     beyond_window: 'date is beyond the booking window',
     resource_unavailable: 'assigned resource is unavailable',
+    assigned_crew_count: 'the selected crew count does not match the crew size',
+    assigned_crew_unavailable: 'a selected crew member is not active and bookable for this branch',
     calendar_unavailable: 'Google Calendar is temporarily unavailable',
     calendar_auth_failed: 'Google Calendar authentication failed',
     calendar_write_pending: 'calendar write is pending a retry',
@@ -3900,6 +3926,7 @@ function renderRecurringPlans(
   workerRuns: Array<Record<string, unknown>>,
   recurringEnabled: boolean,
   allPlans: Array<Record<string, unknown>> = plans,
+  team: Array<Record<string, unknown>> = [],
 ): void {
   const notice = document.querySelector<HTMLElement>('[data-admin-recurring-notice]');
   const activeAttention = allPlans.filter(
@@ -3965,6 +3992,17 @@ function renderRecurringPlans(
     const startTime = String(plan.start_time ?? '');
     const hours = Math.floor(duration / 60);
     const minutes = duration % 60;
+    const selectedTeamIds = new Set(recurringPlanTeamIds(plan.assigned_team_member_ids));
+    const bookableTeam = team.filter(
+      (member) =>
+        String(member.status ?? '') === 'active' &&
+        Number(member.is_bookable) === 1 &&
+        Boolean(String(member.booking_resource_id ?? '').trim()) &&
+        (!plan.branch_id ||
+          !member.branch_id ||
+          String(member.branch_id) === String(plan.branch_id)),
+    );
+    const staleAnchorWarning = String(plan.sync_error ?? '').includes('past_start_unscheduled');
     return `<article class="admin-plan-card">
       <header><div><h3>${esc([plan.first_name, plan.last_name].filter(Boolean).join(' ') || 'Customer')}</h3><p class="admin-muted">${esc([plan.line1, plan.city].filter(Boolean).join(', ') || 'Property not linked')} · ${esc(titleCase(String(plan.frequency ?? '')))} ${esc(titleCase(String(plan.service_code ?? 'residential cleaning').replaceAll('_', ' ').replaceAll('-', ' ')))}</p></div><span class="admin-status">${esc(titleCase(String(plan.status ?? '')))}</span></header>
       <div class="admin-plan-grid">
@@ -3983,13 +4021,18 @@ function renderRecurringPlans(
       }).join('')}</div>` : ''}
       ${writable ? `<details class="admin-plan-card__controls"><summary>Edit schedule &amp; recurring pricing</summary>
         <div class="admin-form admin-form--grid">
+          ${staleAnchorWarning ? `<div class="admin-warning admin-field--wide" role="note"><strong>Start date needs review.</strong> The saved start date ${esc(String(plan.start_date ?? '').slice(0, 10))} is in the past and no visit was scheduled for it. Choose the next intended future service date below and save. Earlier visits, invoices and payments are preserved.</div>` : ''}
           <label>Frequency <select data-recurring-frequency="${esc(id)}">${['weekly', 'biweekly', 'monthly'].map((frequency) => `<option value="${frequency}"${plan.frequency === frequency ? ' selected' : ''}>${esc(titleCase(frequency))}</option>`).join('')}</select></label>
           <label>Base cleaning price per visit (USD) <input type="number" min="0" step="0.01" value="${esc((Number(plan.ongoing_price_cents) / 100).toFixed(2))}" data-recurring-price="${esc(id)}" /></label>
           <label>Window <select data-recurring-window="${esc(id)}"><option value="">Not scheduled</option><option value="morning"${plan.window === 'morning' ? ' selected' : ''}>Morning</option><option value="afternoon"${plan.window === 'afternoon' ? ' selected' : ''}>Afternoon</option></select></label>
           <label>Start time <input type="time" step="900" min="07:00" max="14:30" value="${esc(startTime)}" data-recurring-start="${esc(id)}" /></label>
-          <label>Intended anchor date <input type="date" value="${esc(String(plan.start_date ?? '').slice(0, 10))}" data-recurring-start-date="${esc(id)}" /><span class="admin-muted">Change only after owner review; it moves the recurrence sequence.</span></label>
+          <label>Start date (next intended visit) <input type="date" value="${esc(String(plan.start_date ?? '').slice(0, 10))}" data-recurring-start-date="${esc(id)}" /><span class="admin-muted">An explicit future date establishes the next recurring visit. Saving never changes historical visits, invoices or payments.</span></label>
           <fieldset class="admin-duration-fieldset"><legend>Ongoing duration</legend><label>Hours <input type="number" min="0" max="10" step="1" value="${esc(hours)}" data-recurring-hours="${esc(id)}" /></label><label>Minutes <select data-recurring-minutes="${esc(id)}">${[0, 15, 30, 45].map((value) => `<option value="${value}"${value === minutes ? ' selected' : ''}>${value}</option>`).join('')}</select></label></fieldset>
           <label>Crew size <select data-recurring-crew="${esc(id)}"><option value="1"${crewSize === 1 ? ' selected' : ''}>One cleaner</option><option value="2"${crewSize === 2 ? ' selected' : ''}>Two cleaners</option></select></label>
+          <fieldset class="admin-duration-fieldset admin-field--wide"><legend>Assigned crew (optional)</legend>${bookableTeam.length ? bookableTeam.map((member) => {
+            const memberId = String(member.id ?? '');
+            return `<label><input type="checkbox" value="${esc(memberId)}" data-recurring-team-member="${esc(id)}"${selectedTeamIds.has(memberId) ? ' checked' : ''} /> ${esc(String(member.display_name || 'Crew member'))}</label>`;
+          }).join('') : '<span class="admin-muted">No active bookable crew members were returned for this branch.</span>'}<span class="admin-muted admin-field--wide">Leave every crew member unchecked to auto-assign from the bookable roster. When you select crew, choose exactly ${crewSize} member${crewSize === 1 ? '' : 's'} to match the crew size.</span></fieldset>
           <label>Plan status <select data-recurring-status="${esc(id)}">${['active', 'paused', 'cancelled', 'completed'].map((status) => `<option value="${status}"${status === plan.status ? ' selected' : ''}>${esc(titleCase(status))}</option>`).join('')}</select></label>
           <div class="admin-field--wide admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="recurring-save" data-id="${esc(id)}">Save schedule</button></div>
         </div>
@@ -4016,9 +4059,12 @@ function renderRecurringPlans(
 }
 
 async function loadRecurring(): Promise<void> {
-  const data = await api<{ recurring?: Array<Record<string, unknown>>; recurringEnabled?: boolean; workerRuns?: Array<Record<string, unknown>> }>(
-    '/api/admin/operations?view=recurring',
-  );
+  const data = await api<{
+    recurring?: Array<Record<string, unknown>>;
+    team?: Array<Record<string, unknown>>;
+    recurringEnabled?: boolean;
+    workerRuns?: Array<Record<string, unknown>>;
+  }>('/api/admin/operations?view=recurring');
   const recurringEnabled = data.recurringEnabled !== false;
   recurringSchedulingAvailable = recurringEnabled;
   const notice = document.querySelector<HTMLElement>('[data-admin-recurring-notice]');
@@ -4037,7 +4083,13 @@ async function loadRecurring(): Promise<void> {
     if (recurringStatusFilter === 'cancelled') return status === 'cancelled';
     return status === 'active' || status === 'paused';
   });
-  renderRecurringPlans(plans, data.workerRuns ?? [], recurringEnabled, data.recurring ?? []);
+  renderRecurringPlans(
+    plans,
+    data.workerRuns ?? [],
+    recurringEnabled,
+    data.recurring ?? [],
+    data.team ?? [],
+  );
   const writable = can('job.write') && recurringEnabled;
   const runsTarget = document.querySelector<HTMLElement>('[data-admin-recurring-runs]');
   if (runsTarget) {
@@ -11906,18 +11958,62 @@ document.addEventListener('click', (event) => {
       setAppError('Enter a valid base cleaning price per visit.');
       return;
     }
-    void action('/api/admin/operations', {
-      action: 'update_recurring',
-      planId: id,
-      status: select?.value ?? '',
-      frequency: frequency?.value ?? '',
-      ongoingPrice: ongoingPrice.toFixed(2),
-      startDate: startDate?.value ?? '',
-      window: window?.value ?? '',
-      startTime: start?.value ?? '',
-      durationMinutes,
-      crewSize: crew?.value ?? '1',
-    });
+    if (!startDate?.value) {
+      setAppError('Choose the next intended service date before saving the recurring plan.');
+      return;
+    }
+    const crewSize = Number(crew?.value ?? 1) || 1;
+    const teamMemberIds = Array.from(
+      document.querySelectorAll<HTMLInputElement>(
+        `[data-recurring-team-member="${CSS.escape(id)}"]:checked`,
+      ),
+    ).map((input) => input.value);
+    if (teamMemberIds.length > 0 && teamMemberIds.length !== crewSize) {
+      setAppError(
+        `Select exactly ${crewSize} assigned crew member${crewSize === 1 ? '' : 's'}, or leave every crew box unchecked to auto-assign.`,
+      );
+      return;
+    }
+    setAppError();
+    void api<{
+      scheduling?: string;
+      sync?: { conflicts?: Array<{ date?: string; reason?: string }>; errors?: string[] };
+    }>('/api/admin/operations', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'update_recurring',
+        planId: id,
+        status: select?.value ?? '',
+        frequency: frequency?.value ?? '',
+        ongoingPrice: ongoingPrice.toFixed(2),
+        startDate: startDate.value,
+        window: window?.value ?? '',
+        startTime: start?.value ?? '',
+        durationMinutes,
+        crewSize,
+        teamMemberIds,
+      }),
+    })
+      .then(async (result) => {
+        await loadRecurring();
+        if (result.scheduling === 'needs_attention') {
+          const affected = [
+            ...(result.sync?.conflicts ?? []).map(
+              (conflict) => `${conflict.date ?? 'date'}: ${recurringReasonLabel(conflict.reason ?? '')}`,
+            ),
+            ...(result.sync?.errors ?? []).map((error) => recurringSyncDetail(error)),
+          ].join(' · ');
+          setAppError(
+            `Recurring plan saved, but scheduling still needs attention${affected ? ` — ${affected}` : ''}. Choose the next intended future service date and save again, or review the plan conflict detail. Historical records were preserved.`,
+          );
+        } else {
+          setSuccess('Recurring plan saved. The recurring schedule and plan settings are current.');
+        }
+      })
+      .catch((error) => {
+        setAppError(friendly(error));
+        void loadRecurring().catch(() => undefined);
+      });
   }
   if (actionName === 'recurring-addon-add') {
     const form = document.querySelector<HTMLFormElement>(

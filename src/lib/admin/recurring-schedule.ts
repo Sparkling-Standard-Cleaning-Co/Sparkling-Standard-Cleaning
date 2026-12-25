@@ -56,6 +56,7 @@ interface PlanRow extends Record<string, unknown> {
   duration_minutes: number | null;
   first_duration_minutes: number | null;
   crew_size: number | null;
+  assigned_team_member_ids?: string | null;
   booking_reference?: string | null;
   commercial_schedule_id?: string | null;
   scope_notes?: string | null;
@@ -586,6 +587,7 @@ export interface ProposedRecurringSchedule {
   durationMinutes?: number;
   firstDurationMinutes?: number;
   crewSize?: number;
+  assignedTeamMemberIds?: string[];
   ongoingPriceCents?: number;
 }
 
@@ -599,6 +601,67 @@ export interface EffectiveRecurringSchedule {
   baseDurationMinutes: number;
   baseFirstDurationMinutes: number;
   crewSize: number;
+  assignedTeamMemberIds: string[];
+}
+
+function storedAssignedTeamMemberIds(value: unknown): string[] {
+  if (typeof value !== 'string' || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return [...new Set(parsed.map((entry) => String(entry).trim()).filter(Boolean))].slice(
+      0,
+      bookingConfig.maxCrewSize,
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function resolvePlanCrewResources(
+  db: D1Database,
+  plan: Pick<PlanRow, 'branch_id'>,
+  teamMemberIds: string[],
+  crewSize: number,
+): Promise<{ ok: true; resourceIds: string[] } | { ok: false; reason: string }> {
+  if (teamMemberIds.length === 0) return { ok: true, resourceIds: [] };
+  if (teamMemberIds.length !== crewSize) {
+    return { ok: false, reason: 'assigned_crew_count' };
+  }
+  const placeholders = teamMemberIds.map(() => '?').join(', ');
+  const rows = await db
+    .prepare(
+      `SELECT id, branch_id, status, is_bookable, booking_resource_id
+       FROM team_members WHERE id IN (${placeholders})`,
+    )
+    .bind(...teamMemberIds)
+    .all<{
+      id: string;
+      branch_id: string | null;
+      status: string;
+      is_bookable: number;
+      booking_resource_id: string | null;
+    }>();
+  const members = rows.results ?? [];
+  if (members.length !== teamMemberIds.length) {
+    return { ok: false, reason: 'assigned_crew_unavailable' };
+  }
+  const byId = new Map(members.map((member) => [member.id, member]));
+  const resourceIds: string[] = [];
+  for (const id of teamMemberIds) {
+    const member = byId.get(id);
+    if (
+      !member ||
+      member.status !== 'active' ||
+      Number(member.is_bookable) !== 1 ||
+      !String(member.booking_resource_id ?? '').trim() ||
+      (plan.branch_id && member.branch_id && member.branch_id !== plan.branch_id)
+    ) {
+      return { ok: false, reason: 'assigned_crew_unavailable' };
+    }
+    resourceIds.push(String(member.booking_resource_id).trim());
+  }
+  return { ok: true, resourceIds: [...new Set(resourceIds)] };
 }
 
 export interface PreparedRecurringSchedule {
@@ -610,7 +673,7 @@ export interface PreparedRecurringSchedule {
 }
 
 export function effectiveRecurringSchedule(
-  plan: Pick<PlanRow, 'frequency' | 'start_date' | 'window' | 'start_time' | 'duration_minutes' | 'first_duration_minutes' | 'crew_size' | 'addon_duration_minutes'>,
+  plan: Pick<PlanRow, 'frequency' | 'start_date' | 'window' | 'start_time' | 'duration_minutes' | 'first_duration_minutes' | 'crew_size' | 'addon_duration_minutes' | 'assigned_team_member_ids'>,
   proposed: ProposedRecurringSchedule = {},
 ): EffectiveRecurringSchedule {
   const frequency = proposed.frequency ?? plan.frequency;
@@ -625,6 +688,13 @@ export function effectiveRecurringSchedule(
   );
   const firstDurationMinutes = baseFirstDurationMinutes + addonDurationMinutes;
   const crewSize = Math.max(1, Math.round(Number(proposed.crewSize ?? plan.crew_size ?? 1)));
+  const assignedTeamMemberIds =
+    proposed.assignedTeamMemberIds !== undefined
+      ? [...new Set(proposed.assignedTeamMemberIds.map((id) => String(id).trim()).filter(Boolean))].slice(
+          0,
+          bookingConfig.maxCrewSize,
+        )
+      : storedAssignedTeamMemberIds(plan.assigned_team_member_ids);
   if (!['weekly', 'biweekly', 'monthly'].includes(frequency)) {
     throw new AdminAuthError(400, 'frequency_invalid');
   }
@@ -657,6 +727,7 @@ export function effectiveRecurringSchedule(
     baseDurationMinutes,
     baseFirstDurationMinutes,
     crewSize,
+    assignedTeamMemberIds,
   };
 }
 
@@ -692,11 +763,20 @@ export async function prepareRecurringScheduleChange(
   ) {
     conflicts.push({ date: schedule.startDate, reason: 'past_start_unscheduled' });
   }
+  const crew = await resolvePlanCrewResources(
+    db,
+    plan,
+    schedule.assignedTeamMemberIds,
+    schedule.crewSize,
+  );
+  if (!crew.ok) {
+    conflicts.push({ date: schedule.startDate, reason: crew.reason });
+  }
   if (window.eligibleDates.length > 0) {
     const destination = await recurringDestination(env, db, plan, deps.geocode ?? resolveAddress, now);
     if (!destination.ok) {
       conflicts.push({ date: schedule.startDate, reason: destination.reason });
-    } else {
+    } else if (crew.ok) {
       const availability = deps.availability ?? availabilityForDate;
       const excludeEventIds = await occurrenceEventIds(db, planId);
       for (const date of window.eligibleDates) {
@@ -712,6 +792,7 @@ export async function prepareRecurringScheduleChange(
           destination: destination.destination,
           crewSize: schedule.crewSize,
           planningCapacity: planningCapacityForPlan(plan),
+          ...(crew.resourceIds.length > 0 ? { requiredResourceIds: crew.resourceIds } : {}),
           ...(plan.branch_id ? { branchId: plan.branch_id as 'branch_pensacola' | 'branch_tampa' } : {}),
           excludeEventIds,
           now,
@@ -780,6 +861,7 @@ export async function applyRecurringScheduleChange(
       durationMinutes: prepared.schedule.baseDurationMinutes,
       firstDurationMinutes: prepared.schedule.baseFirstDurationMinutes,
       crewSize: prepared.schedule.crewSize,
+      assignedTeamMemberIds: prepared.schedule.assignedTeamMemberIds,
     },
     cancelSuperseded: true,
     deps,
@@ -803,8 +885,8 @@ export async function applyRecurringScheduleChange(
   const schedule = prepared.schedule;
   await db.prepare(
     `UPDATE recurring_plans SET frequency = ?, start_date = ?, window = ?, start_time = ?,
-       duration_minutes = ?, first_duration_minutes = ?, crew_size = ?, next_visit_date = ?,
-       ongoing_price_cents = COALESCE(?, ongoing_price_cents),
+       duration_minutes = ?, first_duration_minutes = ?, crew_size = ?, assigned_team_member_ids = ?,
+       next_visit_date = ?, ongoing_price_cents = COALESCE(?, ongoing_price_cents),
        sync_status = ?, sync_error = '', updated_at = ? WHERE id = ?`,
   ).bind(
     schedule.frequency,
@@ -814,6 +896,7 @@ export async function applyRecurringScheduleChange(
     schedule.baseDurationMinutes,
     schedule.baseFirstDurationMinutes,
     schedule.crewSize,
+    JSON.stringify(schedule.assignedTeamMemberIds),
     prepared.dates[0]?.date ?? null,
     nextPriceCents,
     sync.status,
@@ -945,6 +1028,15 @@ export async function syncRecurringPlan(
   const window = recurringOccurrenceWindow(schedule, planTimeZone, now);
   const today = window.today;
   result.deferred = window.deferredDates;
+  const crew = await resolvePlanCrewResources(
+    db,
+    plan,
+    schedule.assignedTeamMemberIds,
+    schedule.crewSize,
+  );
+  if (!crew.ok) {
+    result.conflicts.push({ date: schedule.startDate, reason: crew.reason });
+  }
 
   const anchorIsPast =
     schedule.startDate < today ||
@@ -973,7 +1065,7 @@ export async function syncRecurringPlan(
 
   let destination: { lat: number; lng: number } | null = null;
   const location = [plan.line1, plan.city, plan.state, plan.postal_code].filter(Boolean).join(', ');
-  if (eligibleDates.length > 0) {
+  if (eligibleDates.length > 0 && crew.ok) {
     const resolved = await recurringDestination(env, db, plan, deps.geocode, now);
     if (!resolved.ok) {
       result.errors.push(resolved.reason);
@@ -996,7 +1088,11 @@ export async function syncRecurringPlan(
                 a.status AS appointment_status, a.start_at AS appointment_start_at,
                 a.end_at AS appointment_end_at, a.duration_minutes AS appointment_duration_minutes,
                 a.crew_size AS appointment_crew_size, a.staffing_pending AS appointment_staffing_pending,
-                a.recurring_snapshot_json AS appointment_recurring_snapshot_json
+                a.recurring_snapshot_json AS appointment_recurring_snapshot_json,
+                COALESCE((SELECT GROUP_CONCAT(tm.booking_resource_id, ',')
+                          FROM appointment_resources ar
+                          JOIN team_members tm ON tm.id = ar.team_member_id
+                          WHERE ar.appointment_id = ro.appointment_id), '') AS appointment_resource_keys
          FROM recurring_occurrences ro
          LEFT JOIN appointments a ON a.id = ro.appointment_id
          WHERE ro.plan_id = ? AND ro.occurrence_date = ? LIMIT 1`,
@@ -1014,7 +1110,17 @@ export async function syncRecurringPlan(
         appointment_crew_size: number | null;
         appointment_staffing_pending: number | null;
         appointment_recurring_snapshot_json: string | null;
+        appointment_resource_keys: string | null;
       }>();
+    const existingResources = String(existing?.appointment_resource_keys ?? '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .sort();
+    const requiredResources = crew.ok ? [...crew.resourceIds].sort() : [];
+    const sameAssignedResources =
+      requiredResources.length === 0 ||
+      JSON.stringify(existingResources) === JSON.stringify(requiredResources);
 
     // A cancelled/completed occurrence or appointment is an owner decision,
     // not a missing event. Never resurrect it during a later sync.
@@ -1042,7 +1148,8 @@ export async function syncRecurringPlan(
         existing.appointment_start_at !== start.toISOString() ||
         existing.appointment_end_at !== expectedEnd ||
         Number(existing.appointment_duration_minutes) !== duration ||
-        Number(existing.appointment_crew_size) !== schedule.crewSize
+        Number(existing.appointment_crew_size) !== schedule.crewSize ||
+        !sameAssignedResources
       )
     ) {
       result.skipped += 1;
@@ -1063,12 +1170,14 @@ export async function syncRecurringPlan(
       existing.appointment_end_at === expectedEnd &&
       Number(existing.appointment_duration_minutes) === duration &&
       Number(existing.appointment_crew_size) === schedule.crewSize &&
-      Number(existing.appointment_staffing_pending ?? 0) === 0
+      Number(existing.appointment_staffing_pending ?? 0) === 0 &&
+      sameAssignedResources
     ) {
       result.skipped += 1;
       continue;
     }
 
+    if (!crew.ok) continue;
     if (start.getTime() < now.getTime()) {
       result.conflicts.push({ date, reason: 'past_cutoff' });
       continue;
@@ -1080,6 +1189,7 @@ export async function syncRecurringPlan(
       destination,
       crewSize: schedule.crewSize,
       planningCapacity: planningCapacityForPlan(plan),
+      ...(crew.resourceIds.length > 0 ? { requiredResourceIds: crew.resourceIds } : {}),
       ...(plan.branch_id ? { branchId: plan.branch_id as 'branch_pensacola' | 'branch_tampa' } : {}),
       excludeEventIds: ownEventIds,
       now,
@@ -1528,8 +1638,8 @@ async function restoreRecurringSnapshot(
   await db
     .prepare(
       `UPDATE recurring_plans SET frequency = ?, start_date = ?, window = ?, start_time = ?,
-         duration_minutes = ?, first_duration_minutes = ?, crew_size = ?, next_visit_date = ?,
-         ongoing_price_cents = ?, sync_status = ?, sync_error = ?, updated_at = ? WHERE id = ?`,
+         duration_minutes = ?, first_duration_minutes = ?, crew_size = ?, assigned_team_member_ids = ?,
+         next_visit_date = ?, ongoing_price_cents = ?, sync_status = ?, sync_error = ?, updated_at = ? WHERE id = ?`,
     )
     .bind(
       planBefore.frequency,
@@ -1539,6 +1649,7 @@ async function restoreRecurringSnapshot(
       planBefore.duration_minutes,
       planBefore.first_duration_minutes,
       planBefore.crew_size,
+      planBefore.assigned_team_member_ids ?? '',
       planBefore.next_visit_date ?? null,
       Number(planBefore.ongoing_price_cents) || 0,
       planBefore.sync_status ?? 'pending',

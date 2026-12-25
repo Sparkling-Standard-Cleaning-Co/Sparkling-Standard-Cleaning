@@ -584,12 +584,18 @@ test('P07 - unauthorized roles and cross-branch administrators are denied while 
   assert.equal(allowed.status, 200);
   const body = (await allowed.json()) as {
     ok: boolean;
-    automaticPayments: { enabled: boolean; offSessionEnabled: boolean; savedCardsEnabled: boolean };
+    automaticPayments: {
+      enabled: boolean;
+      offSessionEnabled: boolean;
+      savedCardsEnabled: boolean;
+      automaticCollectionEnabled: boolean;
+    };
   };
   assert.equal(body.ok, true);
   assert.equal(body.automaticPayments.enabled, true);
   assert.equal(body.automaticPayments.offSessionEnabled, false);
   assert.equal(body.automaticPayments.savedCardsEnabled, false);
+  assert.equal(body.automaticPayments.automaticCollectionEnabled, false);
   const detailResponse = await customersGet({
     request: new Request(
       `https://example.test/api/admin/customers?id=${encodeURIComponent(base.customerId)}`,
@@ -599,6 +605,7 @@ test('P07 - unauthorized roles and cross-branch administrators are denied while 
       DB: base.db,
       ADMIN_STRIPE_OFF_SESSION_ENABLED: 'false',
       ADMIN_STRIPE_SAVED_CARDS_ENABLED: 'true',
+      ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED: 'true',
     },
   } as never);
   assert.equal(detailResponse.status, 200);
@@ -609,6 +616,7 @@ test('P07 - unauthorized roles and cross-branch administrators are denied while 
       paymentMethodStatus: string;
       offSessionEnabled: boolean;
       savedCardsEnabled: boolean;
+      automaticCollectionEnabled: boolean;
       scope: { serviceCode: string };
     };
   };
@@ -617,6 +625,7 @@ test('P07 - unauthorized roles and cross-branch administrators are denied while 
   assert.equal(detail.automaticPayments.paymentMethodStatus, 'available');
   assert.equal(detail.automaticPayments.offSessionEnabled, false);
   assert.equal(detail.automaticPayments.savedCardsEnabled, true);
+  assert.equal(detail.automaticPayments.automaticCollectionEnabled, true);
   assert.equal(detail.automaticPayments.scope.serviceCode, 'residential-cleaning');
 });
 
