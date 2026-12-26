@@ -7,14 +7,14 @@ import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 
-const PORT = 4531;
+const PORT = 4533;
 const BASE = `http://localhost:${PORT}`;
 
 let server;
 let browser;
 
 before(async () => {
-  server = spawn(process.execPath, ['node_modules/astro/bin/astro.mjs', 'preview', '--port', String(PORT)], {
+  server = spawn(process.execPath, ['tests/browser/preview-server.mjs', 'preview', '--port', String(PORT)], {
     stdio: 'ignore',
     windowsHide: true,
   });

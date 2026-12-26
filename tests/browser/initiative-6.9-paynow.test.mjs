@@ -17,7 +17,7 @@ let server;
 let browser;
 
 before(async () => {
-  server = spawn(process.execPath, ['node_modules/astro/bin/astro.mjs', 'preview', '--port', String(PORT)], {
+  server = spawn(process.execPath, ['tests/browser/preview-server.mjs', 'preview', '--port', String(PORT)], {
     stdio: 'ignore',
     windowsHide: true,
   });

@@ -7,7 +7,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 
-const PORT = 4580;
+const PORT = 4583;
 const MULTI_PORT = 4581;
 const BASE = `http://localhost:${PORT}`;
 let server; let multiServer; let browser;
@@ -79,7 +79,7 @@ before(async () => {
     response.end(fs.readFileSync(file));
   });
   await new Promise((resolve) => multiServer.listen(MULTI_PORT, resolve));
-  server = spawn(process.execPath, ['node_modules/astro/bin/astro.mjs', 'preview', '--port', String(PORT)], {
+  server = spawn(process.execPath, ['tests/browser/preview-server.mjs', 'preview', '--port', String(PORT)], {
     stdio: 'ignore',
     windowsHide: true,
   });

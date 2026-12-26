@@ -685,7 +685,7 @@ const stepTitle = (index: number): string => ESTIMATE_STEPS[index]?.title ?? '';
         <label class="supportive-check" data-supportive-section hidden>
           <input type="checkbox" name="supportiveEligible" value="yes" data-supportive-eligible />
           <span>
-            I qualify for Sparkling Standard&rsquo;s{communitySupportEnabled ? ` ${communitySupportPercent}%` : ''}
+            I qualify for Sparkling Standard&rsquo;s{communitySupportEnabled ? ` ${communitySupportPercent}%` : ''}{' '}
             Community Support discount.
             <a href="/terms/#community-support" class="supportive-check__link">Eligibility terms</a>
           </span>
