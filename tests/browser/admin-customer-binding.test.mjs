@@ -35,7 +35,7 @@ const contexts = {
 };
 
 before(async () => {
-  server = spawn(process.execPath, ['node_modules/astro/astro.js', 'preview', '--port', String(PORT)], {
+  server = spawn(process.execPath, ['node_modules/astro/bin/astro.mjs', 'preview', '--port', String(PORT)], {
     stdio: 'ignore',
     windowsHide: true,
   });

@@ -48,6 +48,35 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       if (!owned || owned.customer_id !== session.customerId) {
         return json({ ok: false, error: 'document_not_found' }, 404);
       }
+      const storedPdf = await db
+        .prepare(
+          `SELECT r2_key FROM document_signatures
+           WHERE signing_request_id = ? AND status IN ('signed', 'verified')
+             AND r2_key LIKE 'documents/executed/%'
+           ORDER BY signed_at DESC LIMIT 1`,
+        )
+        .bind(id)
+        .first<{ r2_key: string }>();
+      if (storedPdf?.r2_key && context.env.DOCUMENTS_BUCKET) {
+        const object = await context.env.DOCUMENTS_BUCKET.get(storedPdf.r2_key);
+        const body = object ? (object.body ?? (object.arrayBuffer ? await object.arrayBuffer() : null)) : null;
+        if (body) {
+          await db
+            .prepare('INSERT INTO customer_portal_audit (id, customer_id, action, detail, created_at) VALUES (?, ?, ?, ?, ?)')
+            .bind(`paud_${crypto.randomUUID()}`, session.customerId, 'portal.document_downloaded', `executed:${id}`, new Date().toISOString())
+            .run()
+            .catch(() => undefined);
+          return new Response(body as BodyInit, {
+            headers: {
+              'Content-Type': object?.httpMetadata?.contentType || 'application/pdf',
+              'Content-Disposition': `attachment; filename="executed-${safeFilename(id, 'document')}.pdf"`,
+              'Cache-Control': 'private, no-store',
+              'X-Content-Type-Options': 'nosniff',
+              'X-Executed-Copy-Format': 'original-pdf',
+            },
+          });
+        }
+      }
       const executed = await getExecutedCopy(db, id);
       if (!executed) return json({ ok: false, error: 'document_not_available' }, 404);
       await db
@@ -58,10 +87,11 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       return new Response(executed.text, {
         headers: {
           'Content-Type': 'text/plain; charset=utf-8',
-          'Content-Disposition': `attachment; filename="executed-${safeFilename(id, 'document')}.txt"`,
+          'Content-Disposition': `attachment; filename="executed-${safeFilename(id, 'document')}-signed-text.txt"`,
           'Cache-Control': 'private, no-store',
           'X-Content-Type-Options': 'nosniff',
           'X-Executed-SHA256': executed.sha256,
+          'X-Executed-Copy-Format': 'signed-text-fallback',
         },
       });
     }

@@ -287,10 +287,11 @@ test('single-signature signing persists access fields, produces a PDF and retrie
     env: env as never,
   });
   assert.equal(portalDownload.status, 200);
-  assert.equal(portalDownload.headers.get('X-Executed-SHA256'), stored.executed_sha256);
-  const portalText = await portalDownload.text();
-  assert.match(portalText, /CUSTOMER INSTRUCTIONS AND ACCESS SCHEDULE/);
-  assert.match(portalText, /Signature: Jordan Example/i);
+  assert.equal(portalDownload.headers.get('Content-Type'), 'application/pdf');
+  assert.equal(portalDownload.headers.get('X-Executed-Copy-Format'), 'original-pdf');
+  const portalPdf = new Uint8Array(await portalDownload.arrayBuffer());
+  assert.equal(new TextDecoder().decode(portalPdf.slice(0, 5)), '%PDF-');
+  assert.ok(portalPdf.byteLength > 1000, 'stored executed PDF is served intact');
   const audit = db.raw
     .prepare("SELECT COUNT(*) AS n FROM customer_portal_audit WHERE customer_id = ? AND action = 'portal.document_downloaded'")
     .get(customerId) as { n: number };

@@ -22,6 +22,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Dependency vulnerability gate
+        run: npm audit --audit-level=high
       - name: Validate estimator configuration
         run: npm run config:validate
       - name: Type check

@@ -10,7 +10,7 @@ let server;
 let browser;
 
 before(async () => {
-  server = spawn(process.execPath, ['node_modules/astro/astro.js', 'preview', '--port', String(PORT)], { stdio: 'ignore', windowsHide: true });
+  server = spawn(process.execPath, ['node_modules/astro/bin/astro.mjs', 'preview', '--port', String(PORT)], { stdio: 'ignore', windowsHide: true });
   for (let attempt = 0; attempt < 60; attempt += 1) {
     try {
       if ((await fetch(BASE + '/', { signal: AbortSignal.timeout(1500) })).ok) {
