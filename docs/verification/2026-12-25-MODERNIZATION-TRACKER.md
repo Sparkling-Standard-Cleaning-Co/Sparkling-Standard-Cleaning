@@ -2,11 +2,11 @@
 
 **Last updated:** 2026-12-25  
 **Branch:** `production-safe`  
-**Latest validated checkpoint:** Phase 4 governance commit on `production-safe` (parent `ef21450`)  
+**Latest validated checkpoint:** Phase 5 field-operations commit on `production-safe` (parent `b5c3a5d`)  
 **Baseline:** `bdb93e5` (initial checkpoint)  
 **Production deployment:** unchanged `2f2e495b-d34f-4985-b63b-6e97911e0de6` from `5156a97`. No push/deploy performed.  
-**Migrations:** repository has 85 migrations (`0082` tasks, `0083` pipeline, `0084` portal request kinds, `0085` draft retention proposals; unapplied to production; production remains at 81).  
-**Phase 4 verification:** `astro check` 0 errors; recurring reliability 3/3; portal unit suite 9/9 (now with consent registry assertions); portal browser 4/4; reporting unit 1/1; governance migration applied in in-memory test DBs. Full unit + full browser suite rerun pending at final integrated validation.
+**Migrations:** repository has 86 migrations (`0082` tasks, `0083` pipeline, `0084` portal request kinds, `0085` draft retention proposals, `0086` job issue reports; unapplied to production; production remains at 81).  
+**Phase 5 verification:** `astro check` 0 errors; employee jobs unit test 1/1; employee portal browser suite 6/6; dispatch + operations browser 9/9; check/build green. Full unit + full browser suite rerun pending at final integrated validation.
 
 Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 
@@ -16,7 +16,7 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | --- | --- | --- |
 | A - Stabilization | Partial | Access-data containment, customer close/gift fixes, dependency remediation (Astro 7.5.3 + overrides, audit 0, CI audit gate). Open: encrypted vault/audited reveal/retention, GitHub protection, backup escrow/restore, recurring worker post-fix observation, Stripe acceptance, F-02/F-05/F-15. |
 | B - CRM foundation | Done (Phase 1) | Shared admin tokens/components; 10-destination icon sidebar with collapsible rail, pinned Settings, contextual secondary navigation per destination, legacy deep links preserved, permission-filtered global search and contextual + Create, Today command center, Customer 360 with eight lazy-loaded tabs, persistent header, URL/deep-link/Back-Forward routing, directory segments and confirm-protected archival, and the task foundation (migration 0082 + API + Today/Sales/Customer surfaces). |
-| C - Operational/sales workflows | Partial | Inquiry-centered sales pipeline implemented on authoritative `leads` (migration 0083: eight stages, owner, next action, follow-up due, estimated value, lost reason, last contact, stage history; board/list views, filters, stage moves with mandatory lost reason, follow-up editing, contact logging, linked task creation and lead-detail context). Human tasks implemented. Unified estimate/booking consolidation, recurring workspace and finance/doc contextual flows open. |
+| C - Operational/sales workflows | Partial | Inquiry-centered sales pipeline implemented on authoritative `leads` (migration 0083: eight stages, owner, next action, follow-up due, estimated value, lost reason, last contact, stage history; board/list views, filters, stage moves with mandatory lost reason, follow-up editing, contact logging, linked task creation and lead-detail context). Human tasks implemented. Dispatch & Coverage moved under Schedule; employee My Day now supports interactive checklist completion and job issue reporting to the Job File (migration 0086). Unified estimate/booking consolidation and finance/doc contextual flows open. |
 | D - Portal/payment completion | Partial | Portal serves original stored executed PDF with signed-text fallback; estimates and booking requests, cancellation/profile request kinds (migration 0084), appointment-scoped requests, marketing communication preference, active-session visibility/revocation and secure billing portal gating are implemented. Pilot with a real customer, Stripe test-mode acceptance and saved-card/autopay rollout remain open. |
 | E - Intelligence/field | Partial | Reports workspace now returns metric dictionary, receivables aging, retention, conversion, lead-source performance, labor hours, duration variance, scheduling utilization, recurring-worker reliability, quality and profitability-readiness (missing costs explicitly listed) with branch scoping and documentation (`docs/operations/REPORTING-METRIC-DICTIONARY.md`). Mobile My Day, session intelligence, consent/retention operationalization open. |
 | F - Closeout | Open | Cross-browser, visual QA, obsolete route retirement, final audit rerun open. |
@@ -50,12 +50,12 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | UX-05 | Done (Phase 1) | `?view=` routing restored with contextual subnav; customer directory filters/pagination plus `customer=`/`tab=` record deep links; browser Back/Forward restores view, customer and tab; free-text search/PII is never written to URLs; permission-filtered global search and contextual + Create menu added. |
 | UX-06 | Done (Phase 1) | Today dashboard is a daily command center: actionable KPI cards, today's schedule with crew/staffing and job/customer actions, seven-day upcoming list, human tasks/follow-ups with quick add and complete/reopen, permission-gated financial snapshot with overdue invoices/payment failures, system operational alerts, recent operational activity and collapsed health/history. |
 | UX-07 | Open | Unified estimate/booking flow. |
-| UX-08 | Open | Schedule workspace/drawer/availability. |
+| UX-08 | Partial | Schedule now owns Calendar & Requests, Recurring Plans, New Booking and Dispatch & Coverage (moved from Jobs); existing seven-day board, appointment dialogs, multi-cleaner dispatch and recurring occurrence controls remain. Explicit day/month/list-view switcher and richer appointment drawer polish remain open. |
 | UX-09 | Open | Contextual document send and tab simplification. |
 | UX-10 | Open | Guided autopay/authorization setup. |
 | UX-11 | Partial | Shared semantic admin token/component layer added to `admin.css`; buttons/forms/tables/cards/status/mobile refined. Existing module markup still needs migration to shared component standards. |
 | UX-12 | Open | Terminology/copy/error cleanup. |
-| UX-13 | Open | Mobile My Day/job execution. |
+| UX-13 | Partial | Mobile employee workspace shows assigned three-day jobs with instructions, crew, interactive checklist completion, job issue reporting (visible in the admin Job File), timeclock with job/rate selection, time history/corrections, training, shifts, approved earnings, time off and onboarding documents. Job-start/complete workflow, employee job photo capture and protected access reveal remain open. |
 | UX-14 | Open | Unified communications history/contact log/consent preferences. |
 | UX-15 | Partial | Reports workspace delivers documented metric dictionary, financial stages, aging, retention, conversion, lead sources, labor/duration/utilization, worker reliability, quality and profitability-readiness with explicit missing costs; per-metric row drilldown links and export remain open. |
 | UX-16 | Open | Settings consolidation. |

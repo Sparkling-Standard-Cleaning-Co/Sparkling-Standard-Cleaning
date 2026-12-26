@@ -154,7 +154,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         )
         .bind(appointmentId, String(job.customer_id ?? ''), String(job.property_id ?? ''))
         .all<Record<string, unknown>>();
-      const [invoices, payments, photos, communications, crew, changeOrders] = await Promise.all([
+      const [invoices, payments, photos, communications, crew, changeOrders, issueReports] = await Promise.all([
         db
           .prepare(
             `SELECT id, number, status, invoice_role, related_invoice_id, total_cents, balance_cents, due_date, created_at
@@ -198,6 +198,16 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
           .bind(appointmentId)
           .all<Record<string, unknown>>(),
         listChangeOrders(db, { appointmentId }).catch(() => []),
+        db
+          .prepare(
+            `SELECT ji.id, ji.category, ji.description, ji.status, ji.created_at,
+                    tm.display_name AS reporter_name
+             FROM job_issue_reports ji LEFT JOIN team_members tm ON tm.id = ji.team_member_id
+             WHERE ji.appointment_id = ? ORDER BY ji.created_at DESC LIMIT 20`,
+          )
+          .bind(appointmentId)
+          .all<Record<string, unknown>>()
+          .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
       ]);
       const invoiceRows = invoices.results ?? [];
       const paymentRows = payments.results ?? [];
@@ -273,6 +283,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         communications: communicationRows,
         crew: crew.results ?? [],
         changeOrders,
+        issueReports: issueReports.results ?? [],
         timeline: [
           ...changeOrders.map((changeOrder) => ({
             at: String(changeOrder.created_at ?? ''),

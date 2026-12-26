@@ -33,6 +33,7 @@ const mfaForm = document.querySelector<HTMLFormElement>('[data-employee-mfa]');
 const inviteForm = document.querySelector<HTMLFormElement>('[data-employee-invite]');
 const inviteStatus = document.querySelector<HTMLElement>('[data-employee-invite-status]');
 const clockStatus = document.querySelector<HTMLElement>('[data-employee-clock-status]');
+const jobsStatus = document.querySelector<HTMLElement>('[data-employee-jobs-status]');
 const locationNote = document.querySelector<HTMLElement>('[data-employee-location-note]');
 
 function esc(value: unknown): string {
@@ -301,15 +302,35 @@ function renderJobs(): void {
   }
   target.innerHTML = currentJobs
     .map((job) => {
-      const items = ((job.checklist as Record<string, unknown> | null)?.items as Array<Record<string, unknown>>) ?? [];
+      const checklist = (job.checklist as Record<string, unknown> | null) ?? null;
+      const items = (checklist?.items as Array<Record<string, unknown>>) ?? [];
+      const issues = Array.isArray(job.issues) ? (job.issues as Array<Record<string, unknown>>) : [];
       return `<div class="employee-job">
-        <p class="employee-job__time">${esc(timeFormat(job.startAt))} – ${esc(shortTime(job.endAt))}</p>
+        <p class="employee-job__time">${esc(timeFormat(job.startAt))} — ${esc(shortTime(job.endAt))}</p>
         <p class="employee-job__address">${esc(job.address || 'Address not recorded')}</p>
-        <p class="employee-job__meta">${esc(job.service)} · ${esc(job.durationMinutes)} minutes · ${esc(String(job.status))}</p>
+        <p class="employee-job__meta">${esc(job.service ?? 'Cleaning')}${job.durationMinutes ? ` · ${esc(job.durationMinutes)} minutes` : ''} · ${esc(String(job.status))}</p>
         ${job.customerFirstName ? `<p class="employee-job__meta">Customer: ${esc(job.customerFirstName)}</p>` : ''}
         ${Array.isArray(job.crew) && (job.crew as unknown[]).length ? `<p class="employee-job__crew">Crew: ${(job.crew as unknown[]).map(esc).join(', ')}</p>` : ''}
         ${job.instructions ? `<p class="employee-job__notes">${esc(job.instructions)}</p>` : ''}
-        ${items.length ? `<ul class="employee-checklist">${items.map((item) => `<li>${item.completed ? '✓' : '○'} ${esc(item.label)}</li>`).join('')}</ul>` : ''}
+        ${items.length ? `<ul class="employee-checklist">${items.map((item) => `<li><label><input type="checkbox" data-employee-checklist-item="${esc(item.id)}"${item.completed ? ' checked' : ''} /> <span>${esc(item.label)}</span></label></li>`).join('')}</ul>` : ''}
+        ${checklist && items.length ? `<p class="employee-muted">Checklist status: ${esc(String(checklist.status ?? 'pending').replaceAll('_', ' '))}</p>` : ''}
+        ${issues.length ? `<div class="employee-job__issues"><p class="employee-muted">Reported issues</p>${issues.map((issue) => `<p class="employee-job__meta"><strong>${esc(String(issue.category ?? 'general').replaceAll('_', ' '))}</strong> · ${esc(String(issue.status ?? 'open'))}: ${esc(issue.description)}</p>`).join('')}</div>` : ''}
+        <details class="employee-issue"><summary>Report an issue</summary>
+          <form class="employee-form" data-employee-issue-form data-appointment-id="${esc(job.id)}">
+            <label>Type
+              <select name="category">
+                <option value="access">Access problem</option>
+                <option value="safety">Safety concern</option>
+                <option value="damage">Damage or pre-existing condition</option>
+                <option value="supply">Missing supplies or equipment</option>
+                <option value="scope">Scope differs from request</option>
+                <option value="general">Other</option>
+              </select>
+            </label>
+            <label>Describe the issue <textarea name="description" rows="2" minlength="5" maxlength="2000" required></textarea></label>
+            <button class="btn btn--secondary btn--small" type="submit">Send issue report</button>
+          </form>
+        </details>
       </div>`;
     })
     .join('');
@@ -560,6 +581,55 @@ document.querySelector<HTMLFormElement>('[data-employee-correction]')?.addEventL
   } catch (error) {
     setStatus(status, friendly(error), 'error');
   }
+});
+
+document.addEventListener('change', (event) => {
+  const box = (event.target as HTMLElement).closest<HTMLInputElement>('[data-employee-checklist-item]');
+  if (!box) return;
+  const itemId = box.dataset.employeeChecklistItem ?? '';
+  if (!itemId) return;
+  const desired = box.checked;
+  box.disabled = true;
+  void api('/api/employee/jobs', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'toggle_checklist_item', itemId }),
+  })
+    .then(async () => {
+      setStatus(jobsStatus, 'Checklist updated.', 'success');
+      await loadMe();
+    })
+    .catch((error) => {
+      box.checked = !desired;
+      box.disabled = false;
+      setStatus(jobsStatus, friendly(error), 'error');
+    });
+});
+
+document.addEventListener('submit', (event) => {
+  const form = (event.target as HTMLElement).closest<HTMLFormElement>('[data-employee-issue-form]');
+  if (!form) return;
+  event.preventDefault();
+  const appointmentId = form.dataset.appointmentId ?? '';
+  const data = new FormData(form);
+  const button = form.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (button) button.disabled = true;
+  void api('/api/employee/jobs', {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'report_issue',
+      appointmentId,
+      category: data.get('category'),
+      description: data.get('description'),
+    }),
+  })
+    .then(async () => {
+      await loadMe();
+      setStatus(jobsStatus, 'Issue reported to the office.', 'success');
+    })
+    .catch((error) => {
+      if (button) button.disabled = false;
+      setStatus(jobsStatus, friendly(error), 'error');
+    });
 });
 
 document.querySelector<HTMLButtonElement>('[data-employee-logout]')?.addEventListener('click', async () => {

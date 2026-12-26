@@ -129,6 +129,31 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       }
       checklistByJob.set(key, entry);
     }
+    const issueRows = jobList.length
+      ? await db
+          .prepare(
+            `SELECT id, appointment_id, category, description, status, created_at
+             FROM job_issue_reports
+             WHERE appointment_id IN (${jobList.map(() => '?').join(',')})
+             ORDER BY created_at DESC LIMIT 100`,
+          )
+          .bind(...jobList.map((job) => String(job.id)))
+          .all<Record<string, unknown>>()
+          .catch(() => ({ results: [] as Array<Record<string, unknown>> }))
+      : { results: [] as Array<Record<string, unknown>> };
+    const issuesByJob = new Map<string, Array<Record<string, unknown>>>();
+    for (const row of issueRows.results ?? []) {
+      const key = String(row.appointment_id);
+      const list = issuesByJob.get(key) ?? [];
+      list.push({
+        id: row.id,
+        category: row.category,
+        description: row.description,
+        status: row.status,
+        createdAt: row.created_at,
+      });
+      issuesByJob.set(key, list);
+    }
 
     const weekTotals = summarizeIntervals((weekRows.results ?? []) as unknown as TimeIntervalLike[], now);
     const todayTotals = summarizeIntervals((todayRows.results ?? []) as unknown as TimeIntervalLike[], now);
@@ -183,6 +208,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
           reference: job.reference,
           address: [job.line1, job.city, job.state, job.postal_code].filter(Boolean).join(', '),
           detailLevel,
+          issues: issuesByJob.get(String(job.id)) ?? [],
         };
         if (detailLevel === 'helper') return base;
         return {

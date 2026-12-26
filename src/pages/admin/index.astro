@@ -143,6 +143,7 @@ import {
               <button type="button" data-admin-nav="calendar">Calendar &amp; Requests</button>
               <button type="button" data-admin-nav="recurring">Recurring Plans</button>
               <button type="button" data-admin-nav="new-booking">New Booking</button>
+              <button type="button" data-admin-nav="dispatch">Dispatch &amp; Coverage</button>
             </div>
             <div class="admin-subnav__group" data-admin-nav-group="work" hidden>
               <button type="button" data-admin-nav="jobs">Jobs &amp; Team</button>
@@ -859,6 +860,12 @@ import {
               <div data-admin-jobs></div>
               <div data-admin-checklist style="margin-top:1rem;"></div>
             </div>
+          </section>
+          <section class="admin-view" data-admin-view="dispatch" hidden>
+            <div class="admin-card" data-dispatch-intro>
+              <h2 class="admin-section-title">Schedule and coverage</h2>
+              <p class="admin-muted">Assignments, reassignment recommendations, coverage exceptions and employee dispatch profiles. Existing assignments and customer appointment times are never changed automatically.</p>
+            </div>
             <div class="admin-card admin-dispatch" style="margin-top:1rem;">
               <div class="admin-detail-head">
                 <div>
@@ -1000,6 +1007,7 @@ import {
               </form>
             </div>
           </section>
+
 
           <section class="admin-view" data-admin-view="careers" hidden>
             <div class="admin-card">

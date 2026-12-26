@@ -77,7 +77,7 @@ const primaryDestinations: PrimaryDestination[] = [
     label: 'Sales & Marketing',
     views: ['leads', 'quick-estimate', 'commercial', 'reviews', 'promotions', 'address-reviews'],
   },
-  { id: 'schedule', label: 'Schedule', views: ['calendar', 'recurring', 'new-booking'] },
+  { id: 'schedule', label: 'Schedule', views: ['calendar', 'recurring', 'new-booking', 'dispatch'] },
   { id: 'work', label: 'Work', views: ['jobs'] },
   { id: 'finance', label: 'Finance', views: ['finance', 'gift'] },
   { id: 'team', label: 'Team', views: ['employees', 'timekeeping', 'careers'] },
@@ -244,6 +244,7 @@ const viewMeta: Record<string, [string, string]> = {
   'new-booking': ['New Booking', 'Create a one-time estimate and booking from a saved customer and property.'],
   'quick-estimate': ['Quick Estimate', 'Price a phone inquiry with live promotions, then save or convert it to a booking.'],
   recurring: ['Recurring Plans', 'Recurring cleaning administration.'],
+  dispatch: ['Dispatch & Coverage', 'Assignment, reassignment, coverage exceptions and employee dispatch profiles.'],
   jobs: ['Jobs & Team', 'Cleaning jobs, assignments and checklists.'],
   careers: ['Applicants / Recruitment', 'Private applications, hiring pipeline and recruitment settings.'],
   'address-reviews': ['Address Reviews', 'Customer requests to review a residential/commercial address classification.'],
@@ -272,6 +273,7 @@ const navPermission: Record<string, string> = {
   'new-booking': 'booking.write',
   'quick-estimate': 'booking.write',
   recurring: 'job.read',
+  dispatch: 'job.read',
   jobs: 'job.read',
   careers: 'job.read',
   'address-reviews': 'job.read',
@@ -1823,6 +1825,7 @@ async function openCalendarJob(appointmentId: string): Promise<void> {
     communications?: Array<Record<string, unknown>>;
     crew?: Array<Record<string, unknown>>;
     changeOrders?: Array<Record<string, unknown>>;
+    issueReports?: Array<Record<string, unknown>>;
     timeline?: Array<Record<string, unknown>>;
   }>(`/api/admin/bookings?view=job&appointmentId=${encodeURIComponent(appointmentId)}`);
   const job = data.job;
@@ -1837,6 +1840,7 @@ async function openCalendarJob(appointmentId: string): Promise<void> {
   const communications = data.communications ?? [];
   const crew = data.crew ?? [];
   const changeOrders = data.changeOrders ?? [];
+  const issueReports = data.issueReports ?? [];
   const timeline = data.timeline ?? [];
   container.innerHTML = `<div class="admin-calendar-dialog-card" role="dialog" aria-modal="true" aria-labelledby="calendar-job-title">
     <div class="admin-detail-head"><h2 class="admin-section-title" id="calendar-job-title">Job ${esc(String(job.reference ?? ''))}</h2><button class="btn btn--ghost btn--small" type="button" data-calendar-close>Close</button></div>
@@ -1852,6 +1856,8 @@ async function openCalendarJob(appointmentId: string): Promise<void> {
       <dt>Photos</dt><dd>${esc(String(photos.length))} linked</dd>
       <dt>Primary invoice</dt><dd>${invoice ? `${esc(invoice.number)} · ${esc(titleCase(String(invoice.status)))} · balance ${esc(money(invoice.balanceCents))}` : 'No invoice yet'}</dd>
     </dl>
+    <h3>Crew issue reports</h3>
+    ${issueReports.length ? `<div class="admin-history">${issueReports.map((report) => `<div class="admin-record"><p><strong>${esc(titleCase(report.category))}</strong> <span class="admin-status">${esc(titleCase(report.status))}</span></p><p>${esc(report.description)}</p><p class="admin-muted">${esc(String(report.reporter_name || 'Crew member'))} · ${esc(dateTime(report.created_at))}</p></div>`).join('')}</div>` : '<p class="admin-muted">No crew issue reports are recorded for this job.</p>'}
     <h3>Change orders</h3>
     ${changeOrders.length ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Reference</th><th>Status</th><th>Adjustment</th><th>Revised price</th><th>Actions</th></tr></thead><tbody>${changeOrders.map((row) => {
       const status = String(row.effective_status ?? row.status ?? '');
@@ -12160,6 +12166,7 @@ async function loadView(view: string, options: { fromHistory?: boolean } = {}): 
     if (view === 'new-booking') await loadManualBooking();
     if (view === 'quick-estimate') await loadQuickEstimate();
     if (view === 'recurring') await loadRecurring();
+    if (view === 'dispatch') await loadDispatch();
     if (view === 'jobs') await loadJobs();
     if (view === 'careers') await loadCareers();
     if (view === 'address-reviews') await loadAddressReviews();
