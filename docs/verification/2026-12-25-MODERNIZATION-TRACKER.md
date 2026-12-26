@@ -2,11 +2,11 @@
 
 **Last updated:** 2026-12-25  
 **Branch:** `production-safe`  
-**Latest validated checkpoint:** Phase 5 field-operations commit on `production-safe` (parent `b5c3a5d`)  
-**Baseline:** `bdb93e5` (initial checkpoint)  
+**Latest validated checkpoint:** Final integrated validation on `production-safe` at `fb13995` (documentation/line-ending closeout follows)  
+**Baseline:** `4c89e0f` (session start; earlier baseline `bdb93e5`)  
 **Production deployment:** unchanged `2f2e495b-d34f-4985-b63b-6e97911e0de6` from `5156a97`. No push/deploy performed.  
 **Migrations:** repository has 86 migrations (`0082` tasks, `0083` pipeline, `0084` portal request kinds, `0085` draft retention proposals, `0086` job issue reports; unapplied to production; production remains at 81).  
-**Phase 5 verification:** `astro check` 0 errors; employee jobs unit test 1/1; employee portal browser suite 6/6; dispatch + operations browser 9/9; check/build green. Full unit + full browser suite rerun pending at final integrated validation.
+**Final integrated verification (2026-12-25):** `npm run verify` passed (`astro check` 0 errors, 45 pages built, 2,716 internal links validated, source integrity passed); `npm test` **1,369 tests — 1,368 pass, 1 pre-existing skip, 0 fail**; full Chromium browser suite **310/310 pass**; `npm audit` **0 vulnerabilities**. Evidence: `docs/verification/2026-12-25-FINAL-MODERNIZATION-VALIDATION.md`.
 
 Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 
@@ -42,7 +42,7 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | F-15 | Open | CSP/cookie/origin hardening. |
 | F-16 | Partial | SOP + verification docs updated; broad status refresh open. |
 | F-17 | Partial | New work extracted into `src/lib/admin/tasks.ts`, `functions/api/admin/tasks.ts` and `functions/api/admin/search.ts`; `src/scripts/admin.ts` remains a large monolith and incremental extraction continues. |
-| F-18 | Partial | Full Chromium suite recorded 305/307 with two mobile navigation-helper timing failures fixed and rerun green; new phase 1 browser test 2/2. Cross-browser/axe/performance budgets still open. |
+| F-18 | Partial | Final integrated Chromium suite **310/310 pass**; unit suite **1,369 (1,368 pass, 1 pre-existing skip)**; full verify passed. Cross-browser (Firefox/WebKit), axe WCAG automation and Lighthouse/performance budgets still open. |
 | UX-01 | Done (Phase 1) | Ten-destination navigation now has contextual secondary views only for the active primary destination; Settings separated; collapse state persists; mobile drawer works; legacy `?view=` links route into the owning destination. |
 | UX-02 | Done (Phase 1) | Customer 360 persistent header (identity, status, branch, contacts, next appointment, recurring status, balance, payment readiness, pending documents) and eight tabs (Overview, Activity, Schedule & Plans, Jobs, Billing & Payments, Documents, Properties, Notes & Files) with tab-specific lazy API loading, URL/deep links, Back/Forward, unified activity timeline, directory segments, financial visibility gating and confirm-protected archival. |
 | UX-03 | Done (Phase 2) | Inquiry-centered pipeline uses authoritative `leads` (no duplicate opportunity entity): eight stages, assignment, next action, follow-up due date, last contact, estimated value (stored/estimate/payload), source, service, stage history, lost reason, linked tasks/estimates/communications in lead detail; board and list views with owner/follow-up/search filters; test/duplicate/archived records excluded from metrics. Human tasks integrated in Today, Sales and Customer 360. |
@@ -84,4 +84,4 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | Unified communications history | Open (Activity tab now consolidates existing communication records; standalone contact log/preferences open) |
 | Reporting metric dictionary and first-party intelligence | Partial (reports + dictionary + operational quality/labor/worker metrics done; first-party traffic/session intelligence and drilldown/export open) |
 | Consent/retention/session governance | Partial (consent rows for lead terms + portal preferences, draft retention proposals, legal holds; session intelligence/analytics and approved active retention cleanup open) |
-| Browser/visual/performance acceptance | Partial; phase 1 full Chromium 305/307 then targeted mobile helper fixes green, new test 2/2; final full rerun before commit gate, Firefox/WebKit, visual screenshots and perf budgets open. |
+| Browser/visual/performance acceptance | Partial; final Chromium 310/310 pass and screenshot set produced from fictional data; Firefox/WebKit, axe and performance budgets open. |

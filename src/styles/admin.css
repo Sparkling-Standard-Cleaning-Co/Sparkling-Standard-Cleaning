@@ -2167,6 +2167,17 @@
   .admin-pipeline-toolbar__search { flex: 1 1 100%; }
   .admin-pipeline-column { flex-basis: 82vw; max-width: 82vw; }
 }
+.admin-body .admin-sidebar__meta .btn--ghost,
+.admin-body .admin-sidebar__meta .admin-sidebar__collapse {
+  color: #f8f2e9;
+  border-color: rgba(248, 242, 233, .35);
+}
+.admin-body .admin-sidebar__meta .btn--ghost:hover,
+.admin-body .admin-sidebar__meta .admin-sidebar__collapse:hover {
+  background: rgba(255, 255, 255, .08);
+  color: #fff;
+}
+.admin-sidebar__meta p { color: rgba(248, 242, 233, .76); }
 
 /* Contextual workspace navigation */
 .admin-subnav::before { content: none; display: none; }

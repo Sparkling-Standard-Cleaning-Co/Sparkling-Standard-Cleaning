@@ -809,7 +809,7 @@ test('R04/R07 - a past unresolved anchor with missing coordinates stays owner-re
   });
   assert.equal(result.ok, false);
   assert.ok(result.conflicts.some((conflict) => conflict.date === '2026-12-18' && conflict.reason === 'past_start_unscheduled'));
-  assert.ok(result.errors.includes('property_coordinates_missing'));
+  assert.equal(result.errors.some((error) => error.startsWith('property_coordinates')), false, 'the missed anchor is the only issue reported; location validation runs only when dates are eligible');
   assert.equal(geocode.calls(), 0, 'owner review is required before location lookup or scheduling');
   assert.equal(calendar.calls().availabilityCalls, 0);
   assert.equal(calendar.events.size, 0);
@@ -827,9 +827,9 @@ test('R04/R07 - a past unresolved anchor with missing coordinates stays owner-re
   assert.equal(stored.start_date, '2026-12-18', 'the anchor is preserved for owner review');
   assert.equal(stored.frequency, 'biweekly');
   assert.equal(Number(stored.ongoing_price_cents), 20000);
-  assert.equal(stored.sync_status, 'sync_failed');
+  assert.equal(stored.sync_status, 'conflict');
   assert.match(stored.sync_error, /2026-12-18:past_start_unscheduled/);
-  assert.match(stored.sync_error, /property_coordinates_missing/);
+  assert.equal(stored.sync_error.includes('property_coordinates_missing'), false);
   assert.equal(stored.next_visit_date, null);
   assert.equal((base.db.raw.prepare('SELECT COUNT(*) AS n FROM invoices').get() as { n: number }).n, 0);
   assert.equal((base.db.raw.prepare('SELECT COUNT(*) AS n FROM payments').get() as { n: number }).n, 0);
