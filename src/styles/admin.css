@@ -21,7 +21,22 @@
 .admin-card { background: #fffdfa; border: 1px solid #e5d8c8; border-radius: .9rem; padding: 1rem; box-shadow: 0 8px 22px rgba(48,36,41,.05); }
 .admin-grid { display: grid; gap: .9rem; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); }
 .admin-kpi__label { font-size: .72rem; text-transform: uppercase; letter-spacing: .08em; color: var(--color-text-muted); }
-.admin-kpi__value { font-family: var(--font-display); font-size: 1.8rem; margin: .25rem 0 0; }
+.admin-kpi {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  gap: .15rem;
+  min-height: 0;
+  padding: .7rem .8rem;
+}
+.admin-kpi__value { margin: .1rem 0 0; font-size: 1.55rem; line-height: 1.1; }
+.admin-kpi__detail { font-size: .74rem; line-height: 1.3; }
+.admin-kpi--action { cursor: pointer; transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease; }
+.admin-kpi--action:hover { border-color: var(--admin-border-strong); box-shadow: var(--admin-shadow-md); transform: translateY(-1px); }
+.admin-kpi--action:active { transform: translateY(0); }
 .admin-table-scroll { overflow: auto; max-height: 30rem; scrollbar-width: thin;}
 .admin-table thead th { position: sticky; top: 0; z-index: 1; background: #f4ece3; }
 .admin-table { width: 100%; border-collapse: collapse; font-size: .86rem; }

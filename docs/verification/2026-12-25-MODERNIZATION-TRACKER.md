@@ -45,8 +45,8 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | UX-02 | Open | Customer 360 tabs/deep links/lazy timeline. |
 | UX-03 | Open | Pipeline/ownership/tasks/lost reasons. |
 | UX-04 | Partial | Existing permission-based hiding retained and applied to primary destinations (hide when all child views are inaccessible); URL/server deep-link denial remains open. |
-| UX-05 | Open | URL state, Back, breadcrumbs, global search, saved views. |
-| UX-06 | Open | Actionable Today/work-item model. |
+| UX-05 | Partial | Workspace view is persisted in `?view=` and restored on refresh/deep link; browser Back/Forward switches views. Record/tab/filter URL state, global search, breadcrumbs and saved views remain open. |
+| UX-06 | Partial | Today KPI metrics compacted and converted to actionable links for jobs/reservations, unassigned jobs, leads and invoices; inquiry wording simplified. Schedule/tasks/financial panels and unified work-item semantics open. |
 | UX-07 | Open | Unified estimate/booking flow. |
 | UX-08 | Open | Schedule workspace/drawer/availability. |
 | UX-09 | Open | Contextual document send and tab simplification. |

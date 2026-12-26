@@ -77,6 +77,21 @@ const primaryGroups: Record<string, string[]> = {
   settings: ['pricing', 'branches', 'communications', 'storage', 'settings'],
 };
 const views = [...document.querySelectorAll<HTMLElement>('[data-admin-view]')];
+let suppressViewHistory = true;
+function viewFromLocation(): string {
+  const requested = new URLSearchParams(window.location.search).get('view') ?? '';
+  return navButtons.some((button) => button.dataset.adminNav === requested) ? requested : '';
+}
+function syncViewUrl(view: string, mode: 'push' | 'replace'): void {
+  const url = new URL(window.location.href);
+  if (view === 'overview') url.searchParams.delete('view');
+  else url.searchParams.set('view', view);
+  url.searchParams.delete('invite');
+  url.searchParams.delete('reset');
+  const target = `${url.pathname}${url.search}`;
+  if (`${window.location.pathname}${window.location.search}` === target) return;
+  window.history[mode === 'push' ? 'pushState' : 'replaceState']({ view }, '', target);
+}
 const bell = document.querySelector<HTMLButtonElement>('[data-admin-bell]');
 const bellCount = document.querySelector<HTMLElement>('[data-admin-bell-count]');
 const notificationPanel = document.querySelector<HTMLElement>('[data-admin-notification-panel]');
@@ -818,7 +833,15 @@ function showApp(nextActor: AdminActor): void {
   }
   const demoLaunch = document.querySelector<HTMLElement>('[data-admin-demo-launch]');
   if (demoLaunch) demoLaunch.hidden = actor?.role !== 'owner';
-  void loadView('overview');
+  const requestedView = viewFromLocation();
+  const initialView =
+    requestedView && (!navPermission[requestedView] || can(navPermission[requestedView]))
+      ? requestedView
+      : 'overview';
+  suppressViewHistory = true;
+  void loadView(initialView).finally(() => {
+    suppressViewHistory = false;
+  });
 }
 
 function applySession(data: { actor?: AdminActor; csrf?: string }): boolean {
@@ -901,13 +924,13 @@ async function loadOverview(): Promise<void> {
   const kpis = document.querySelector<HTMLElement>('[data-admin-kpis]');
   if (kpis) {
     kpis.innerHTML = [
-      ['Today\'s jobs', counts.todayJobs ?? 0, 'Scheduled today, including completed'],
-      ['Tomorrow\'s jobs', counts.tomorrowJobs ?? 0, 'Scheduled tomorrow'],
-      ['Pending reservations', counts.requests ?? 0, 'Excludes test and archived'],
-      ['Unassigned jobs', counts.unassignedJobs ?? 0, 'Upcoming without crew'],
-      ['Open leads', counts.leads ?? 0, 'Actionable non-reservation inquiries'],
-      ['Outstanding invoices', counts.outstandingInvoices ?? 0, 'Open balance'],
-    ].map(([label, value, detail]) => `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p><p class="admin-muted admin-kpi__detail">${esc(detail)}</p></div>`).join('');
+      ['Today\'s jobs', counts.todayJobs ?? 0, 'Scheduled today, including completed', 'calendar'],
+      ['Tomorrow\'s jobs', counts.tomorrowJobs ?? 0, 'Scheduled tomorrow', 'calendar'],
+      ['Pending reservations', counts.requests ?? 0, 'Excludes test and archived', 'calendar'],
+      ['Unassigned jobs', counts.unassignedJobs ?? 0, 'Upcoming without crew', 'jobs'],
+      ['Open leads', counts.leads ?? 0, 'Actionable non-reservation inquiries', 'leads'],
+      ['Outstanding invoices', counts.outstandingInvoices ?? 0, 'Open balance', 'finance'],
+    ].map(([label, value, detail, view]) => `<button type="button" class="admin-card admin-kpi admin-kpi--action" data-admin-action="overview-open" data-view="${esc(view)}"><span class="admin-kpi__label">${esc(label)}</span><span class="admin-kpi__value">${esc(value)}</span><span class="admin-muted admin-kpi__detail">${esc(detail)}</span></button>`).join('');
   }
   const health = document.querySelector<HTMLElement>('[data-admin-health-kpis]');
   if (health) {
@@ -10312,7 +10335,9 @@ async function loadView(view: string): Promise<void> {
     setAppError('You do not have permission for that section.');
     return;
   }
+  const previousView = currentView;
   currentView = view;
+  if (!suppressViewHistory) syncViewUrl(view, previousView === view ? 'replace' : 'push');
   for (const button of navButtons) {
     if (button.dataset.adminNav === view) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
@@ -10596,6 +10621,15 @@ document.querySelector<HTMLButtonElement>('[data-admin-logout]')?.addEventListen
 for (const button of navButtons) button.addEventListener('click', () => {
   setMobileMenu(false);
   void loadView(button.dataset.adminNav ?? 'overview');
+});
+window.addEventListener('popstate', () => {
+  if (!actor) return;
+  const requested = viewFromLocation() || 'overview';
+  if (navPermission[requested] && !can(navPermission[requested])) return;
+  suppressViewHistory = true;
+  void loadView(requested).finally(() => {
+    suppressViewHistory = false;
+  });
 });
 for (const button of primaryButtons) button.addEventListener('click', () => {
   setMobileMenu(false);
