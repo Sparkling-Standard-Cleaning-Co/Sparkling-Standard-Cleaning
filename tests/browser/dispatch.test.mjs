@@ -117,7 +117,7 @@ async function openAdmin() {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, settings: dashboard.settings }) });
   });
   await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
-  await openAdminView(page, 'jobs');
+  await openAdminView(page, 'dispatch');
   await page.waitForSelector('.admin-dispatch');
   await page.waitForSelector('[data-admin-dispatch-unassigned] .admin-dispatch-job-card');
   return { context, page, posts };

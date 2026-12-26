@@ -16,6 +16,7 @@ const PRIMARY_BY_VIEW = {
   calendar: 'schedule',
   recurring: 'schedule',
   'new-booking': 'schedule',
+  dispatch: 'schedule',
   jobs: 'work',
   finance: 'finance',
   gift: 'finance',

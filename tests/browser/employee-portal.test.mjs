@@ -178,6 +178,78 @@ test('denied location is disclosed and never blocks the clock', async () => {
   }
 });
 
+test('an assigned employee completes checklist items and reports a job issue from the phone workspace', async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  const jobPosts = [];
+  const job = {
+    ...JOB,
+    startAt: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+    endAt: new Date(Date.now() + 5 * 3_600_000).toISOString(),
+    checklist: { id: 'cl_1', status: 'pending', items: [{ id: 'i1', label: 'Clean bathrooms', completed: false }] },
+    issues: [],
+  };
+  const payload = () => ({ ...mePayload('out'), jobs: [job] });
+  await page.route('**/api/admin/auth', async (route) => {
+    if (route.request().method() === 'GET') {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ ok: true, configured: true, setupRequired: false, authenticated: true, actor: { id: 'admin_test', name: 'Test Cleaner', role: 'cleaner', permissions: ['job.read', 'job.write'] }, csrf: 'csrf-test' }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+  await page.route('**/api/employee/me', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(payload()) });
+  });
+  await page.route('**/api/employee/time**', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, intervals: [], corrections: [] }) });
+  });
+  await page.route('**/api/employee/requests**', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, training: [], earnings: [], timeOff: [], shifts: [] }) });
+  });
+  await page.route('**/api/employee/jobs**', async (route) => {
+    const body = route.request().postDataJSON();
+    jobPosts.push(body);
+    if (body.action === 'toggle_checklist_item') {
+      job.checklist = { ...job.checklist, status: 'completed', items: job.checklist.items.map((item) => ({ ...item, completed: true })) };
+    }
+    if (body.action === 'report_issue') {
+      job.issues = [{ id: 'issue_1', category: body.category, description: body.description, status: 'open' }];
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+  });
+  try {
+    await page.goto(BASE + '/employee/', { waitUntil: 'load' });
+    await page.locator('[data-employee-app]').waitFor({ state: 'visible' });
+    const checkbox = page.locator('[data-employee-checklist-item="i1"]');
+    assert.equal(await checkbox.isChecked(), false);
+    await checkbox.check();
+    await page.waitForFunction(() => (document.querySelector('[data-employee-jobs-status]')?.textContent ?? '').includes('Checklist updated'));
+    assert.ok(jobPosts.some((entry) => entry.action === 'toggle_checklist_item' && entry.itemId === 'i1'));
+    await page.waitForFunction(() => document.querySelector('[data-employee-checklist-item="i1"]')?.checked === true);
+
+    await page.locator('.employee-issue summary').click();
+    await page.locator('[data-employee-issue-form] select[name="category"]').selectOption('damage');
+    await page.locator('[data-employee-issue-form] textarea[name="description"]').fill('Pre-existing scratch on the island.');
+    await page.locator('[data-employee-issue-form] button[type="submit"]').click();
+    await page.waitForFunction(() => (document.querySelector('[data-employee-jobs-status]')?.textContent ?? '').includes('Issue reported'));
+    const issuePost = jobPosts.find((entry) => entry.action === 'report_issue');
+    assert.equal(issuePost?.appointmentId, 'appt_1');
+    assert.equal(issuePost?.category, 'damage');
+    await page.locator('[data-employee-jobs]').getByText('Pre-existing scratch on the island.').waitFor();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert.ok(overflow <= 1, `no horizontal overflow at 390px (got ${overflow})`);
+    assert.equal(pageErrors.length, 0, pageErrors.join('\n'));
+  } finally {
+    await context.close();
+  }
+});
+
 test('the install page explains iPhone and Android home-screen steps', async () => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
