@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 import { pricingCatalog } from '../../src/lib/pricing/catalog.ts';
 import { pricingSnapshotVersion, sourcePricingSnapshot } from '../../src/lib/pricing/snapshot.ts';
@@ -140,7 +141,7 @@ test('the owner can open Pricing & Estimator Control, edit, save and simulate', 
 
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
     await page.locator('[data-admin-app]').waitFor({ state: 'visible' });
-    await page.locator('[data-admin-nav="pricing"]').click();
+    await openAdminView(page, 'pricing');
     await page.locator('details.pricing-category').first().waitFor({ state: 'attached' });
 
     const categories = page.locator('details.pricing-category');

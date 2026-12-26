@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 import { currentWeekDate, weekDateLabel, zonedIso } from '../helpers/admin-week.mjs';
 
 const WEEK_TUESDAY = currentWeekDate(2);
@@ -161,7 +162,7 @@ async function openAdmin() {
     });
   });
   await page.goto(BASE + '/admin/', { waitUntil: 'load' });
-  await page.locator('[data-admin-nav="calendar"]').click();
+  await openAdminView(page, 'calendar');
   await page.locator('.admin-week-grid').waitFor({ state: 'visible' });
   return { context, page, posts };
 }

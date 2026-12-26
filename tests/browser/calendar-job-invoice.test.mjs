@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 import { currentWeekDate, zonedIso } from '../helpers/admin-week.mjs';
 
 const COMPLETED_DAY = currentWeekDate(2);
@@ -150,7 +151,7 @@ test('a completed historical calendar job opens its detail and creates/opens one
   );
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
-    await page.locator('[data-admin-nav="calendar"]').click();
+    await openAdminView(page, 'calendar');
     await page.locator('.admin-week-grid').waitFor({ state: 'visible' });
     await page.locator('[data-week-appointment="appt_hc_1"] [data-admin-appointment-action="open"]').click();
     await page.locator('[data-admin-calendar-dialog] .admin-calendar-dialog-card').waitFor({ state: 'visible' });
@@ -166,7 +167,7 @@ test('a completed historical calendar job opens its detail and creates/opens one
     await page.waitForFunction(() => document.querySelector('[data-admin-invoice-detail]')?.textContent?.includes('INV-FRANCESCA'));
     assert.equal(invoicePosts, 1);
 
-    await page.locator('[data-admin-nav="calendar"]').click();
+    await openAdminView(page, 'calendar');
     await page.locator('.admin-week-grid').waitFor({ state: 'visible' });
     await page.locator('[data-week-appointment="appt_hc_1"] [data-admin-appointment-action="invoice"]').click();
     await page.waitForFunction(() => document.querySelector('[data-admin-invoice-detail]')?.textContent?.includes('INV-FRANCESCA'));

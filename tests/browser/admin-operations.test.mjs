@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4432;
 const BASE = `http://localhost:${PORT}`;
@@ -217,7 +218,7 @@ async function openAdmin() {
 test('the owner can open the timekeeping board and see hours and corrections', async () => {
   const { context, page } = await openAdmin();
   try {
-    await page.locator('[data-admin-nav="timekeeping"]').click();
+    await openAdminView(page, 'timekeeping');
     await page.locator('[data-admin-view="timekeeping"]').waitFor({ state: 'visible' });
     await page.waitForFunction(() =>
       document.querySelector('[data-admin-time-employees]')?.textContent?.includes('Test Cleaner'),
@@ -236,7 +237,7 @@ test('the owner can open the timekeeping board and see hours and corrections', a
 test('gift certificates expose purchaser, recipient, balance and redemption history', async () => {
   const { context, page } = await openAdmin();
   try {
-    await page.locator('[data-admin-nav="gift"]').click();
+    await openAdminView(page, 'gift');
     await page.locator('[data-admin-view="gift"]').waitFor({ state: 'visible' });
     await page.locator('[data-gift-action="details"]').click();
     const detail = page.locator('[data-admin-gift-detail]');
@@ -257,7 +258,7 @@ test('gift certificates expose purchaser, recipient, balance and redemption hist
 test('a legacy request can be opened, reviewed and confirmed from the admin', async () => {
   const { context, page, requestPosts } = await openAdmin();
   try {
-    await page.locator('[data-admin-nav="calendar"]').click();
+    await openAdminView(page, 'calendar');
     await page.locator('[data-admin-action="request-open"]').click();
     const detail = page.locator('[data-admin-request-detail]');
     await detail.waitFor({ state: 'visible' });
@@ -281,7 +282,7 @@ test('a legacy request can be opened, reviewed and confirmed from the admin', as
 test('an invoice can be downloaded as PDF and emailed from the admin', async () => {
   const { context, page, financePosts } = await openAdmin();
   try {
-    await page.locator('[data-admin-nav="finance"]').click();
+    await openAdminView(page, 'finance');
     await page.locator('[data-admin-action="invoice-open"]').first().click();
     await page.locator('[data-admin-invoice-controls]').waitFor({ state: 'visible' });
     const controls = page.locator('[data-admin-invoice-controls]');

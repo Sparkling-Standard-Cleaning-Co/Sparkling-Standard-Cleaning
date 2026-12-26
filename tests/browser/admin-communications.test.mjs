@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4576;
 const BASE = 'http://localhost:' + PORT;
@@ -109,7 +110,7 @@ test('the owner communications center renders routing, previews templates and ne
   page.on('dialog', (dialog) => dialog.accept());
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: 'Communications & Notifications' }).click();
+    await openAdminView(page, 'communications');
     await page.waitForSelector('[data-admin-view="communications"]:not([hidden])');
     assert.equal(await page.locator('[data-communication-route]').count(), 12);
     assert.equal(await page.locator('[data-communication-route][disabled]').count(), 6);

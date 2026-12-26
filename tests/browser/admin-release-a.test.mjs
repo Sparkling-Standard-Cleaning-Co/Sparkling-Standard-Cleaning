@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4602;
 const BASE = `http://localhost:${PORT}`;
@@ -169,13 +170,13 @@ test('Release A: alert navigation, review job selection and lead management work
     await docsAlert.getByRole('button', { name: 'Open', exact: true }).click();
     await page.locator('[data-document-request-detail]').getByText('Move-Out Packet').waitFor({ state: 'visible' });
 
-    await page.locator('[data-admin-nav="overview"]').click();
+    await openAdminView(page, 'overview');
     const invoiceAlert = page.locator('.admin-alert').filter({ hasText: 'Outstanding invoice balances' });
     await invoiceAlert.locator('summary').click();
     await invoiceAlert.getByRole('button', { name: 'Open', exact: true }).click();
     await page.locator('[data-admin-invoice-detail]').getByText('INV-1').waitFor({ state: 'visible' });
 
-    await page.locator('[data-admin-nav="leads"]').click();
+    await openAdminView(page, 'leads');
     await page.locator('[data-admin-leads]').getByText('INQ-1').waitFor({ state: 'visible' });
     await page.locator('[data-lead-select]').first().check();
     await page.locator('[data-admin-lead-bulk]').waitFor({ state: 'visible' });
@@ -187,7 +188,7 @@ test('Release A: alert navigation, review job selection and lead management work
     await page.locator('[data-admin-action="lead-open"]').first().click();
     await page.locator('[data-admin-lead-detail]').getByText('Synthetic lead').waitFor({ state: 'visible' });
 
-    await page.locator('[data-admin-nav="reviews"]').click();
+    await openAdminView(page, 'reviews');
     assert.equal(await page.locator('input[name="appointmentId"]').count(), 0, 'no manual appointment ID entry remains');
     await page.locator('[data-review-eligible-list]').getByText('Francesca Customer').waitFor({ state: 'visible' });
     await page.locator('[data-review-send-id="appt_review_1"]').click();

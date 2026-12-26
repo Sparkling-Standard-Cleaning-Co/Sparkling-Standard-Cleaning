@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4595;
 const BASE = `http://localhost:${PORT}`;
@@ -91,7 +92,7 @@ test('Google Reviews is usable at phone width and shows the owner controls', asy
   });
   await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
   await page.locator('[data-admin-menu-toggle]').click();
-  await page.locator('[data-admin-nav="reviews"]').click();
+  await openAdminView(page, 'reviews');
   await page.locator('[data-admin-view="reviews"]').waitFor({ state: 'visible' });
   await page.getByText('Google review requests').waitFor();
   await page.locator('[data-admin-review-list]').getByText('Review Customer').waitFor();

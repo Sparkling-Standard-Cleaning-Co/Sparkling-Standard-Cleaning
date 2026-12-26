@@ -123,31 +123,52 @@ import {
             <button type="button" data-admin-primary="settings" title="Settings"><svg class="admin-nav__icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06-2.83 2.83-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21h-4v-.08a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06-2.83-2.83.06-.06A1.7 1.7 0 0 0 4.6 15 1.7 1.7 0 0 0 3.08 14H3v-4h.08A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.34-1.87l-.06-.06 2.83-2.83.06.06A1.7 1.7 0 0 0 9 4.6h.01A1.7 1.7 0 0 0 10 3.08V3h4v.08a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06 2.83 2.83-.06.06A1.7 1.7 0 0 0 19.4 9v.01A1.7 1.7 0 0 0 20.92 10H21v4h-.08A1.7 1.7 0 0 0 19.4 15z"/></svg><span>Settings</span></button>
           </nav>
           <nav class="admin-subnav" data-admin-subnav aria-label="Workspace views">
-            <button type="button" data-admin-nav="overview">Today overview</button>
-            <button type="button" data-admin-nav="calendar">Calendar &amp; Requests</button>
-            <button type="button" data-admin-nav="customers">Customers</button>
-            <button type="button" data-admin-nav="restrictions">Restrictions</button>
-            <button type="button" data-admin-nav="commercial">Commercial Accounts</button>
-            <button type="button" data-admin-nav="new-booking">New Booking</button>
-            <button type="button" data-admin-nav="quick-estimate">Quick Estimate</button>
-            <button type="button" data-admin-nav="recurring">Recurring Plans</button>
-            <button type="button" data-admin-nav="jobs">Jobs &amp; Team</button>
-            <button type="button" data-admin-nav="timekeeping">Timekeeping</button>
-            <button type="button" data-admin-nav="employees">Employees &amp; Payroll</button>
-            <button type="button" data-admin-nav="careers">Applicants / Recruitment</button>
-            <button type="button" data-admin-nav="address-reviews">Address Reviews</button>
-            <button type="button" data-admin-nav="leads">Leads &amp; Inquiries</button>
-            <button type="button" data-admin-nav="reviews">Google Reviews</button>
-            <button type="button" data-admin-nav="promotions">Promotions &amp; Discounts</button>
-            <button type="button" data-admin-nav="finance">Invoices &amp; Payments</button>
-            <button type="button" data-admin-nav="gift">Gift Certificates</button>
-            <button type="button" data-admin-nav="reports">Reports</button>
-            <button type="button" data-admin-nav="documents">Documents &amp; Agreements</button>
-            <button type="button" data-admin-nav="communications">Communications &amp; Notifications</button>
-            <button type="button" data-admin-nav="storage">Data &amp; Storage</button>
-            <button type="button" data-admin-nav="pricing">Pricing &amp; Estimator Control</button>
-            <button type="button" data-admin-nav="branches">Branches &amp; Launch</button>
-            <button type="button" data-admin-nav="settings">Settings &amp; Audit</button>
+            <p class="admin-subnav__title" data-admin-context-title>Today</p>
+            <div class="admin-subnav__group" data-admin-nav-group="today">
+              <button type="button" data-admin-nav="overview">Today overview</button>
+            </div>
+            <div class="admin-subnav__group" data-admin-nav-group="customers" hidden>
+              <button type="button" data-admin-nav="customers">Customer directory</button>
+              <button type="button" data-admin-nav="restrictions">Restrictions</button>
+            </div>
+            <div class="admin-subnav__group" data-admin-nav-group="sales" hidden>
+              <button type="button" data-admin-nav="leads">Leads &amp; Inquiries</button>
+              <button type="button" data-admin-nav="quick-estimate">Quick Estimate</button>
+              <button type="button" data-admin-nav="commercial">Commercial Accounts</button>
+              <button type="button" data-admin-nav="reviews">Google Reviews</button>
+              <button type="button" data-admin-nav="promotions">Promotions &amp; Discounts</button>
+              <button type="button" data-admin-nav="address-reviews">Address Reviews</button>
+            </div>
+            <div class="admin-subnav__group" data-admin-nav-group="schedule" hidden>
+              <button type="button" data-admin-nav="calendar">Calendar &amp; Requests</button>
+              <button type="button" data-admin-nav="recurring">Recurring Plans</button>
+              <button type="button" data-admin-nav="new-booking">New Booking</button>
+            </div>
+            <div class="admin-subnav__group" data-admin-nav-group="work" hidden>
+              <button type="button" data-admin-nav="jobs">Jobs &amp; Team</button>
+            </div>
+            <div class="admin-subnav__group" data-admin-nav-group="finance" hidden>
+              <button type="button" data-admin-nav="finance">Invoices &amp; Payments</button>
+              <button type="button" data-admin-nav="gift">Gift Certificates</button>
+            </div>
+            <div class="admin-subnav__group" data-admin-nav-group="team" hidden>
+              <button type="button" data-admin-nav="employees">Employees &amp; Payroll</button>
+              <button type="button" data-admin-nav="timekeeping">Timekeeping</button>
+              <button type="button" data-admin-nav="careers">Applicants / Recruitment</button>
+            </div>
+            <div class="admin-subnav__group" data-admin-nav-group="documents" hidden>
+              <button type="button" data-admin-nav="documents">Documents &amp; Agreements</button>
+            </div>
+            <div class="admin-subnav__group" data-admin-nav-group="reports" hidden>
+              <button type="button" data-admin-nav="reports">Reports</button>
+            </div>
+            <div class="admin-subnav__group" data-admin-nav-group="settings" hidden>
+              <button type="button" data-admin-nav="pricing">Pricing &amp; Estimator Control</button>
+              <button type="button" data-admin-nav="branches">Branches &amp; Launch</button>
+              <button type="button" data-admin-nav="communications">Communications &amp; Notifications</button>
+              <button type="button" data-admin-nav="storage">Data &amp; Storage</button>
+              <button type="button" data-admin-nav="settings">Settings &amp; Audit</button>
+            </div>
           </nav>
           <div class="admin-sidebar__meta">
             <button class="btn btn--ghost btn--small admin-sidebar__collapse" type="button" data-admin-sidebar-collapse aria-pressed="false">Collapse menu</button>
@@ -166,6 +187,22 @@ import {
               <p class="admin-sub" data-admin-view-sub>Live cleaning-company operations.</p>
             </div>
             <div class="admin-topbar__actions">
+              <form class="admin-global-search" data-admin-global-search role="search" autocomplete="off">
+                <input type="search" id="admin-global-search-input" data-admin-global-search-input aria-label="Search customers, inquiries, jobs, invoices and documents" placeholder="Search records…" aria-controls="admin-global-search-results" aria-expanded="false" />
+                <div class="admin-search-results" id="admin-global-search-results" data-admin-global-search-results role="listbox" aria-label="Search results" hidden></div>
+              </form>
+              <div class="admin-create-menu" data-admin-create-menu-wrap>
+                <button class="btn btn--primary btn--small" type="button" data-admin-create-toggle aria-haspopup="menu" aria-expanded="false">+ Create</button>
+                <div class="admin-create-menu__panel" data-admin-create-panel role="menu" hidden>
+                  <button type="button" role="menuitem" data-admin-create="customer" data-create-permission="customer.write">New customer</button>
+                  <button type="button" role="menuitem" data-admin-create="booking" data-create-permission="booking.write">New booking</button>
+                  <button type="button" role="menuitem" data-admin-create="completed" data-create-permission="booking.write">Record completed cleaning</button>
+                  <button type="button" role="menuitem" data-admin-create="estimate" data-create-permission="booking.write">Quick estimate</button>
+                  <button type="button" role="menuitem" data-admin-create="invoice" data-create-permission="finance.write">New invoice</button>
+                  <button type="button" role="menuitem" data-admin-create="agreement" data-create-permission="job.write">Send agreement</button>
+                  <button type="button" role="menuitem" data-admin-create="task" data-create-permission="lead.write">New task</button>
+                </div>
+              </div>
               <label class="admin-branch-view" data-admin-branch-view-wrap hidden>Branch view
                 <select data-admin-branch-view>
                   <option value="all">All branches</option>
@@ -200,7 +237,65 @@ import {
 
           <section class="admin-view" data-admin-view="overview">
             <div class="admin-grid" data-admin-kpis></div>
+            <div class="admin-today-grid" style="margin-top:1rem;">
+              <div class="admin-card">
+                <div class="admin-detail-head">
+                  <div>
+                    <h2 class="admin-section-title">Today's schedule</h2>
+                    <p class="admin-muted" data-admin-today-date></p>
+                  </div>
+                  <button class="btn btn--ghost btn--small" type="button" data-admin-action="overview-open" data-view="calendar">Open schedule</button>
+                </div>
+                <div data-admin-today-schedule></div>
+              </div>
+              <div class="admin-card">
+                <div class="admin-detail-head">
+                  <div>
+                    <h2 class="admin-section-title">Tasks and follow-ups</h2>
+                    <p class="admin-muted" data-admin-today-task-summary>Human follow-ups, separate from system alerts.</p>
+                  </div>
+                  <button class="btn btn--ghost btn--small" type="button" data-admin-action="overview-open" data-view="leads">Sales workspace</button>
+                </div>
+                <form class="admin-inline-form admin-task-quick-form" data-task-quick-form="today">
+                  <label class="admin-task-quick-form__title">Quick task <input name="title" type="text" maxlength="200" placeholder="Follow up with…" required /></label>
+                  <label>Due <input name="dueDate" type="date" /></label>
+                  <button class="btn btn--secondary btn--small" type="submit">Add task</button>
+                </form>
+                <div data-admin-today-tasks style="margin-top:.75rem;"></div>
+              </div>
+            </div>
+            <div class="admin-today-grid" style="margin-top:1rem;">
+              <div class="admin-card">
+                <div class="admin-detail-head">
+                  <div>
+                    <h2 class="admin-section-title">Upcoming appointments</h2>
+                    <p class="admin-muted">Next seven days.</p>
+                  </div>
+                  <button class="btn btn--ghost btn--small" type="button" data-admin-action="overview-open" data-view="calendar">View calendar</button>
+                </div>
+                <div data-admin-upcoming></div>
+              </div>
+              <div class="admin-card" data-admin-finance-summary-card>
+                <div class="admin-detail-head">
+                  <div>
+                    <h2 class="admin-section-title">Financial snapshot</h2>
+                    <p class="admin-muted">Outstanding balances, overdue invoices and payment failures.</p>
+                  </div>
+                  <button class="btn btn--ghost btn--small" type="button" data-admin-action="overview-open" data-view="finance">Open finance</button>
+                </div>
+                <div data-admin-finance-summary></div>
+              </div>
+            </div>
             <div data-admin-alerts style="margin-top:1rem;"></div>
+            <div class="admin-card" style="margin-top:1rem;">
+              <div class="admin-detail-head">
+                <div>
+                  <h2 class="admin-section-title">Recent activity</h2>
+                  <p class="admin-muted">Latest payments, job updates and inquiries across the business.</p>
+                </div>
+              </div>
+              <div data-admin-recent-activity></div>
+            </div>
             <details class="admin-card admin-detail-toggle" style="margin-top:1rem;" data-admin-overview-health>
               <summary>Operational health and history</summary>
               <div data-admin-health-kpis style="margin-top:.75rem;"></div>
@@ -321,6 +416,25 @@ import {
               <div data-admin-leads-pagination style="margin-top:.75rem;"></div>
               <div class="admin-detail" data-admin-lead-detail style="margin-top:1rem;" hidden></div>
             </div>
+            <div class="admin-card" style="margin-top:1rem;">
+              <div class="admin-detail-head">
+                <div>
+                  <h2 class="admin-section-title">Sales tasks and follow-ups</h2>
+                  <p class="admin-muted">Human action items linked to leads, customers and appointments. System-generated alerts stay in Today.</p>
+                </div>
+              </div>
+              <form class="admin-inline-form admin-task-quick-form" data-task-quick-form="sales">
+                <label class="admin-task-quick-form__title">New task <input name="title" type="text" maxlength="200" placeholder="Call about estimate…" required /></label>
+                <label>Category <select name="category"><option value="follow_up">Follow-up</option><option value="sales">Sales</option><option value="customer">Customer</option><option value="scheduling">Scheduling</option><option value="billing">Billing</option><option value="documents">Documents</option><option value="operations">Operations</option></select></label>
+                <label>Priority <select name="priority"><option value="normal">Normal</option><option value="high">High</option><option value="urgent">Urgent</option><option value="low">Low</option></select></label>
+                <label>Due <input name="dueDate" type="date" /></label>
+                <button class="btn btn--secondary btn--small" type="submit">Add task</button>
+              </form>
+              <div class="admin-task-filters" data-sales-task-filters>
+                <label>Show <select data-sales-task-status aria-label="Task status filter"><option value="active" selected>Open tasks</option><option value="all">All tasks</option><option value="completed">Completed</option></select></label>
+              </div>
+              <div data-sales-tasks style="margin-top:.75rem;"></div>
+            </div>
           </section>
 
           <section class="admin-view" data-admin-view="customers" hidden>
@@ -328,7 +442,8 @@ import {
               <h2 class="admin-section-title">Customers</h2>
               <form class="admin-inline-form" data-admin-customer-search>
                 <label>View <select name="status" aria-label="Customer view"><option value="active" selected>Active customers</option><option value="archived">Archived customers</option><option value="deleted">Deleted / anonymized records</option><option value="">All customers</option></select></label>
-                <label>Search <input name="q" type="search" placeholder="Name, email or phone" /></label>
+                <label>Segment <select name="segment" aria-label="Customer segment"><option value="" selected>All customers</option><option value="recurring">Recurring service</option><option value="upcoming">Upcoming appointment</option><option value="balance">Outstanding balance</option></select></label>
+                <label>Search <input name="q" type="search" placeholder="Name, email, phone or address" /></label>
                 <label>Sort <select name="sort"><option value="created_at">Newest first</option><option value="name">Name</option><option value="status">Status</option></select></label>
                 <label>Page size <select name="pageSize"><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label>
                 <button class="btn btn--secondary btn--small" type="submit">Search</button>

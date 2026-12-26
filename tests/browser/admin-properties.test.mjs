@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4422;
 const BASE = `http://localhost:${PORT}`;
@@ -177,8 +178,9 @@ test('the owner can view, edit and add complete property profiles', async () => 
 
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
     await page.locator('[data-admin-app]').waitFor({ state: 'visible' });
-    await page.locator('[data-admin-nav="customers"]').click();
+    await openAdminView(page, 'customers');
     await page.locator('[data-admin-action="customer-open"]').first().click();
+    await page.locator('[data-customer-tab="properties"]').click();
     await page.locator('text=Home').first().waitFor({ state: 'visible' });
 
     const detailText = await page.locator('[data-admin-customer-detail]').innerText();
@@ -272,8 +274,9 @@ test('the property editor remains usable at phone width without horizontal overf
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
     await page.locator('[data-admin-app]').waitFor({ state: 'visible' });
     await page.locator('[data-admin-menu-toggle]').click();
-    await page.locator('[data-admin-nav="customers"]').click();
+    await openAdminView(page, 'customers');
     await page.locator('[data-admin-action="customer-open"]').first().click();
+    await page.locator('[data-customer-tab="properties"]').click();
     await page.locator('form[data-form="property-add"]').waitFor({ state: 'attached' });
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert.ok(overflow <= 1, `horizontal overflow ${overflow}px`);

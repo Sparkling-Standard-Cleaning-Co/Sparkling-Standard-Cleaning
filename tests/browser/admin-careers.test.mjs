@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4574;
 const BASE = 'http://localhost:' + PORT;
@@ -60,7 +61,7 @@ test('the owner can review and update a private career application', async () =>
   });
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: 'Applicants / Recruitment' }).click();
+    await openAdminView(page, 'careers');
     await page.waitForSelector('[data-admin-view="careers"]:not([hidden])');
     assert.match(await page.textContent('[data-careers-list]') ?? '', /Synthetic Applicant/);
     await page.getByRole('button', { name: 'Open' }).click();

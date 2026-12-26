@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4601;
 const BASE = `http://localhost:${PORT}`;
@@ -112,7 +113,7 @@ test('invoice sending uses a branded confirmation, not an email-code prompt, and
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
     await page.locator('[data-admin-menu-toggle]').click();
-    await page.getByRole('button', { name: 'Invoices & Payments' }).click();
+    await openAdminView(page, 'finance');
     await page.locator('[data-admin-invoices]').getByText(invoice.number).waitFor({ state: 'visible' });
     await page.locator('[data-admin-invoices] [data-admin-action="invoice-open"]').click();
     await page.locator('[data-admin-invoice-detail]').getByText(invoice.number).waitFor({ state: 'visible' });

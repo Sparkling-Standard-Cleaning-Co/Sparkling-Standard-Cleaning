@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4557;
 const BASE = `http://localhost:${PORT}`;
@@ -113,7 +114,7 @@ test('the owner can review a revision and prefill the existing composer', async 
 
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
-    await page.locator('[data-admin-nav="documents"]').click();
+    await openAdminView(page, 'documents');
     await page.locator('[data-document-tab="updates"]').first().click();
     const updatesCard = page.locator('[data-admin-document-updates]');
     await updatesCard.getByText('Residential Deep Cleaning Agreement').waitFor({ state: 'visible' });

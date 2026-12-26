@@ -15,6 +15,7 @@ import { claimPrimaryContact } from '../customers/identity.ts';
 import { suspectTestReasons } from './lead-classification.ts';
 import { loadAutomaticPaymentState } from './automatic-payments.ts';
 import { loadBillingWorkspace } from './billing-workspace.ts';
+import { listTasks } from './tasks.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -52,9 +53,29 @@ function customerBranch(actor: AdminActor, requested: unknown): string | null {
 export interface CustomerListInput {
   q?: string;
   status?: string;
+  segment?: string;
   limit?: number;
   offset?: number;
   sort?: string;
+}
+
+function canReadFinance(actor: AdminActor): boolean {
+  return actor.role === 'owner' || actor.permissions.includes('finance.read');
+}
+
+function canReadNotes(actor: AdminActor): boolean {
+  return actor.role === 'owner' || actor.role === 'manager';
+}
+
+function sanitizeProperties(
+  rows: Array<Record<string, unknown>>,
+  actor: AdminActor,
+): Array<Record<string, unknown>> {
+  const seeNotes = canReadNotes(actor);
+  return rows.map((property) => {
+    const safe = seeNotes ? property : { ...property, internal_notes: '' };
+    return actor.role === 'owner' ? safe : { ...safe, access_notes: '', parking_notes: '' };
+  });
 }
 
 const CUSTOMER_SORTS: Record<string, string> = {
@@ -69,6 +90,20 @@ function customerFilters(actor: AdminActor, input: CustomerListInput): { sql: st
   const deleted = requested === 'deleted';
   const status = deleted ? 'archived' : ['active', 'archived'].includes(requested) ? requested : '';
   const branch = scope(actor, 'c.primary_branch_id');
+  const segment = text(input.segment, 30);
+  const nowIso = new Date().toISOString();
+  let segmentSql = '';
+  const segmentBind: unknown[] = [];
+  if (segment === 'recurring') {
+    segmentSql = " AND EXISTS (SELECT 1 FROM recurring_plans rp WHERE rp.customer_id = c.id AND rp.status = 'active')";
+  } else if (segment === 'balance') {
+    segmentSql = canReadFinance(actor)
+      ? " AND EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id = c.id AND i.balance_cents > 0 AND i.status IN ('open','partially_paid','overdue'))"
+      : ' AND 1 = 0';
+  } else if (segment === 'upcoming') {
+    segmentSql = " AND EXISTS (SELECT 1 FROM appointments a WHERE a.customer_id = c.id AND a.status IN ('pending','confirmed','in_progress') AND a.start_at >= ?)";
+    segmentBind.push(nowIso);
+  }
   return {
     sql: `WHERE c.source <> 'financial_system'
          AND (? = '' OR c.status = ?)
@@ -79,8 +114,9 @@ function customerFilters(actor: AdminActor, input: CustomerListInput): { sql: st
              : ''}
          AND (? = '' OR c.first_name LIKE ? OR c.last_name LIKE ? OR c.company_name LIKE ?
               OR EXISTS (SELECT 1 FROM customer_contacts cc WHERE cc.customer_id = c.id AND cc.normalized_value LIKE ?))
+         ${segmentSql}
          ${branch.sql}`,
-    bind: [status, status, q, `%${q}%`, `%${q}%`, `%${q}%`, `%${q.toLowerCase()}%`, ...branch.bind],
+    bind: [status, status, q, `%${q}%`, `%${q}%`, `%${q}%`, `%${q.toLowerCase()}%`, ...segmentBind, ...branch.bind],
   };
 }
 
@@ -98,6 +134,10 @@ export async function listCustomers(
 ): Promise<Array<Record<string, unknown>>> {
   const bounds = customerPageBounds(input);
   const filter = customerFilters(actor, input);
+  const nowIso = new Date().toISOString();
+  const financeColumn = canReadFinance(actor)
+    ? `(SELECT COALESCE(SUM(i.balance_cents), 0) FROM invoices i WHERE i.customer_id = c.id AND i.balance_cents > 0 AND i.status IN ('open','partially_paid','overdue'))`
+    : 'NULL';
   const result = await db
     .prepare(
       `SELECT c.id, c.first_name, c.last_name, c.company_name, c.status, c.source,
@@ -105,12 +145,16 @@ export async function listCustomers(
               b.name AS branch_name,
               (SELECT value FROM customer_contacts cc WHERE cc.customer_id = c.id AND cc.kind = 'email' ORDER BY cc.is_primary DESC LIMIT 1) AS email,
               (SELECT value FROM customer_contacts cc WHERE cc.customer_id = c.id AND cc.kind = 'phone' ORDER BY cc.is_primary DESC LIMIT 1) AS phone,
-              (SELECT COUNT(*) FROM properties p WHERE p.customer_id = c.id AND p.status = 'active') AS property_count
+              (SELECT COUNT(*) FROM properties p WHERE p.customer_id = c.id AND p.status = 'active') AS property_count,
+              (SELECT MIN(a.start_at) FROM appointments a WHERE a.customer_id = c.id AND a.status IN ('pending','confirmed','in_progress') AND a.start_at >= ?) AS next_appointment_at,
+              (SELECT rp.frequency FROM recurring_plans rp WHERE rp.customer_id = c.id AND rp.status = 'active' ORDER BY rp.created_at DESC LIMIT 1) AS recurring_frequency,
+              (SELECT rp.next_visit_date FROM recurring_plans rp WHERE rp.customer_id = c.id AND rp.status = 'active' ORDER BY rp.created_at DESC LIMIT 1) AS recurring_next_visit_date,
+              ${financeColumn} AS balance_cents
        FROM customers c LEFT JOIN branches b ON b.id = c.primary_branch_id
        ${filter.sql}
        ORDER BY ${CUSTOMER_SORTS[bounds.sort]} LIMIT ? OFFSET ?`,
     )
-    .bind(...filter.bind, bounds.limit, bounds.offset)
+    .bind(nowIso, ...filter.bind, bounds.limit, bounds.offset)
     .all();
   return result.results ?? [];
 }
@@ -163,6 +207,7 @@ function buildCustomerTimeline(input: {
   jobMedia: Array<Record<string, unknown>>;
   notes: Array<Record<string, unknown>>;
   tipAllocations: Array<Record<string, unknown>>;
+  tasks?: Array<Record<string, unknown>>;
 }): CustomerTimelineEvent[] {
   const events: CustomerTimelineEvent[] = [];
   const add = (
@@ -303,6 +348,24 @@ function buildCustomerTimeline(input: {
         ...(row.appointment_id ? { appointmentId: String(row.appointment_id) } : {}),
       },
     );
+  }
+  for (const row of input.tasks ?? []) {
+    add(
+      row.created_at,
+      'task',
+      `Task: ${String(row.title ?? 'Follow-up')}`,
+      `${human(row.status)}${row.due_date ? ` · due ${String(row.due_date)}` : ''}${row.detail ? ` · ${String(row.detail).slice(0, 140)}` : ''}`,
+      {
+        entityType: 'task',
+        entityId: String(row.id ?? ''),
+      },
+    );
+    if (row.completed_at) {
+      add(row.completed_at, 'task', `Task completed: ${String(row.title ?? '')}`.trim(), 'Completed', {
+        entityType: 'task',
+        entityId: String(row.id ?? ''),
+      });
+    }
   }
   return events
     .sort((left, right) => right.at.localeCompare(left.at))
@@ -452,12 +515,10 @@ export async function getCustomer(
   return {
     customer,
     contacts: contacts.results ?? [],
-    properties: (properties.results ?? []).map((property) => {
-      const safe = canSeeNotes ? property : { ...property, internal_notes: '' };
-      return actor.role === 'owner'
-        ? safe
-        : { ...safe, access_notes: '', parking_notes: '' };
-    }),
+    properties: sanitizeProperties(
+      (properties.results ?? []) as Array<Record<string, unknown>>,
+      actor,
+    ),
     notes: noteRows,
     leads: leads.results ?? [],
     estimates: estimates.results ?? [],
@@ -492,6 +553,481 @@ export async function getCustomer(
       tipAllocations: tipAllocationRows,
     }),
   };
+}
+
+export const CUSTOMER_360_TABS = [
+  'overview',
+  'activity',
+  'schedule',
+  'jobs',
+  'billing',
+  'documents',
+  'properties',
+  'notes',
+] as const;
+export type Customer360Tab = (typeof CUSTOMER_360_TABS)[number];
+
+async function safeRows(
+  db: D1Database,
+  sql: string,
+  ...values: unknown[]
+): Promise<Array<Record<string, unknown>>> {
+  try {
+    const result = await db
+      .prepare(sql)
+      .bind(...values)
+      .all<Record<string, unknown>>();
+    return result.results ?? [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getCustomer360(
+  db: D1Database,
+  actor: AdminActor,
+  customerId: string,
+  requestedTab?: string,
+): Promise<Record<string, unknown> | null> {
+  const branch = scope(actor, 'c.primary_branch_id');
+  const customer = await db
+    .prepare(
+      `SELECT c.*, b.name AS branch_name FROM customers c
+       LEFT JOIN branches b ON b.id = c.primary_branch_id
+       WHERE c.id = ? AND c.source <> 'financial_system' ${branch.sql} LIMIT 1`,
+    )
+    .bind(customerId, ...branch.bind)
+    .first<Record<string, unknown>>();
+  if (!customer) return null;
+  const tab: Customer360Tab = (CUSTOMER_360_TABS as readonly string[]).includes(String(requestedTab ?? ''))
+    ? (requestedTab as Customer360Tab)
+    : 'overview';
+  const seeNotes = canReadNotes(actor);
+  const seeFinance = canReadFinance(actor);
+  const nowIso = new Date().toISOString();
+  const todayKey = nowIso.slice(0, 10);
+
+  const contactsQuery = db
+    .prepare('SELECT * FROM customer_contacts WHERE customer_id = ? ORDER BY is_primary DESC, created_at')
+    .bind(customerId)
+    .all<Record<string, unknown>>();
+  const plansQuery = db
+    .prepare('SELECT * FROM recurring_plans WHERE customer_id = ? ORDER BY created_at DESC')
+    .bind(customerId)
+    .all<Record<string, unknown>>()
+    .catch(() => ({ results: [] as Array<Record<string, unknown>> }));
+  const propertiesSummaryQuery = safeRows(
+    db,
+    `SELECT id, label, line1, line2, city, state, postal_code, is_primary, status
+     FROM properties WHERE customer_id = ? ORDER BY is_primary DESC, created_at`,
+    customerId,
+  );
+  const nextAppointmentQuery = db
+    .prepare(
+      `SELECT a.id, a.reference, a.status, a.start_at, a.end_at, a.property_id, a.branch_id,
+              COALESCE(s.name, 'Cleaning') AS service_name,
+              (SELECT GROUP_CONCAT(tm.display_name, ', ')
+                 FROM appointment_resources ar JOIN team_members tm ON tm.id = ar.team_member_id
+                WHERE ar.appointment_id = a.id) AS assigned_names
+       FROM appointments a
+       LEFT JOIN estimates e ON e.id = a.estimate_id
+       LEFT JOIN services s ON s.code = e.service_code
+       WHERE a.customer_id = ? AND a.status IN ('pending','confirmed','in_progress') AND a.start_at >= ?
+       ORDER BY a.start_at ASC LIMIT 1`,
+    )
+    .bind(customerId, nowIso)
+    .first<Record<string, unknown>>()
+    .catch(() => null);
+  const pendingDocumentsQuery = db
+    .prepare(
+      "SELECT COUNT(*) AS count FROM signing_requests WHERE customer_id = ? AND status IN ('pending','partially_signed')",
+    )
+    .bind(customerId)
+    .first<{ count: number }>()
+    .catch(() => null);
+  const financeQuery = seeFinance
+    ? db
+        .prepare(
+          `SELECT
+             (SELECT COUNT(*) FROM invoices WHERE customer_id = ? AND balance_cents > 0 AND status IN ('open','partially_paid','overdue')) AS open_count,
+             (SELECT COALESCE(SUM(balance_cents), 0) FROM invoices WHERE customer_id = ? AND balance_cents > 0 AND status IN ('open','partially_paid','overdue')) AS balance_cents,
+             (SELECT COUNT(*) FROM invoices WHERE customer_id = ? AND balance_cents > 0 AND status IN ('open','partially_paid','overdue') AND due_date IS NOT NULL AND due_date <> '' AND substr(due_date, 1, 10) < ?) AS overdue_count`,
+        )
+        .bind(customerId, customerId, customerId, todayKey)
+        .first<Record<string, unknown>>()
+        .catch(() => null)
+    : Promise.resolve(null);
+
+  const [contacts, planRowsRaw, propertiesSummary, nextAppointment, pendingDocuments, financeRow] =
+    await Promise.all([
+      contactsQuery,
+      plansQuery,
+      propertiesSummaryQuery,
+      nextAppointmentQuery,
+      pendingDocumentsQuery,
+      financeQuery,
+    ]);
+  const planRows = (planRowsRaw.results ?? []) as Array<Record<string, unknown>>;
+  const activePlans = planRows.filter((plan) => String(plan.status ?? '') === 'active');
+  const pausedPlans = planRows.filter((plan) => String(plan.status ?? '') === 'paused');
+  let paymentReadiness: Record<string, unknown> | null = null;
+  if (seeFinance) {
+    const auto = await loadAutomaticPaymentState(db, customerId).catch(() => null);
+    if (auto) {
+      paymentReadiness = {
+        enabled: auto.enabled === true,
+        authorizationStatus: auto.authorizationStatus,
+        paymentMethodStatus: auto.paymentMethodStatus,
+        ready: auto.ready === true,
+        collectionBlockedReason: auto.collectionBlockedReason ?? null,
+        prerequisites: auto.prerequisites ?? [],
+      };
+    }
+  }
+  const header = {
+    nextAppointment: nextAppointment ?? null,
+    recurring: {
+      activeCount: activePlans.length,
+      pausedCount: pausedPlans.length,
+      frequency: activePlans[0]?.frequency ?? null,
+      nextVisitDate: activePlans[0]?.next_visit_date ?? null,
+    },
+    pendingDocuments: Number(pendingDocuments?.count ?? 0),
+    finance: seeFinance
+      ? {
+          canView: true,
+          outstandingCount: Number(financeRow?.open_count ?? 0),
+          outstandingBalanceCents: Number(financeRow?.balance_cents ?? 0),
+          overdueCount: Number(financeRow?.overdue_count ?? 0),
+        }
+      : { canView: false },
+    paymentReadiness,
+  };
+
+  const loadTasks = (limit: number): Promise<Array<Record<string, unknown>>> =>
+    listTasks(db, actor, { customerId, status: 'all', limit }).catch(() => []);
+
+  const loadTimeline = async (large: boolean): Promise<Array<Record<string, unknown>>> => {
+    const cap = large ? 100 : 8;
+    const [leads, estimates, appointments, invoices, payments, signing, reviews, comms, media, notes, tips, tasks] =
+      await Promise.all([
+        safeRows(
+          db,
+          'SELECT id, request_type, status, quote_reference, delivery_status, created_at FROM leads WHERE customer_id = ? ORDER BY created_at DESC LIMIT ?',
+          customerId,
+          cap,
+        ),
+        safeRows(
+          db,
+          'SELECT id, quote_reference, status, total_cents, created_at FROM estimates WHERE customer_id = ? ORDER BY created_at DESC LIMIT ?',
+          customerId,
+          cap,
+        ),
+        safeRows(
+          db,
+          'SELECT id, reference, status, start_at, updated_at FROM appointments WHERE customer_id = ? ORDER BY start_at DESC LIMIT ?',
+          customerId,
+          large ? 50 : 8,
+        ),
+        safeRows(
+          db,
+          `SELECT id, number, status, total_cents, balance_cents, due_date, appointment_id,
+                  invoice_role, created_at
+           FROM invoices WHERE customer_id = ? ORDER BY created_at DESC LIMIT ?`,
+          customerId,
+          cap,
+        ),
+        seeFinance
+          ? safeRows(
+              db,
+              `SELECT id, invoice_id, appointment_id, provider, status, amount_cents, tip_cents,
+                      received_at, created_at
+               FROM payments WHERE customer_id = ?
+               ORDER BY COALESCE(received_at, created_at) DESC LIMIT ?`,
+              customerId,
+              large ? 100 : 8,
+            )
+          : Promise.resolve([]),
+        safeRows(
+          db,
+          `SELECT id, packet_name, bundle_code, status, booking_reference, appointment_id,
+                  signer_email, executed_at, created_at
+           FROM signing_requests WHERE customer_id = ? ORDER BY created_at DESC LIMIT ?`,
+          customerId,
+          large ? 50 : 8,
+        ),
+        safeRows(
+          db,
+          'SELECT id, status, channel, created_at, sent_at, suppressed_reason FROM review_requests WHERE customer_id = ? ORDER BY created_at DESC LIMIT ?',
+          customerId,
+          cap,
+        ),
+        safeRows(
+          db,
+          'SELECT id, appointment_id, channel, direction, template, status, subject, created_at FROM communications WHERE customer_id = ? ORDER BY created_at DESC LIMIT ?',
+          customerId,
+          cap,
+        ),
+        safeRows(
+          db,
+          `SELECT jm.id, jm.appointment_id, jm.kind, jm.content_type, jm.created_at
+           FROM job_media jm
+           WHERE jm.appointment_id IN (SELECT id FROM appointments WHERE customer_id = ?)
+           ORDER BY jm.created_at DESC LIMIT ?`,
+          customerId,
+          cap,
+        ),
+        seeNotes
+          ? safeRows(
+              db,
+              'SELECT id, body, created_at FROM customer_notes WHERE customer_id = ? ORDER BY created_at DESC LIMIT ?',
+              customerId,
+              cap,
+            )
+          : Promise.resolve([]),
+        seeFinance
+          ? safeRows(
+              db,
+              `SELECT ta.id, ta.payment_id, ta.invoice_id, ta.appointment_id, ta.team_member_id,
+                      ta.amount_cents, ta.refunded_cents, ta.status, ta.created_at,
+                      tm.display_name AS team_member_name
+               FROM tip_allocations ta LEFT JOIN team_members tm ON tm.id = ta.team_member_id
+               WHERE ta.customer_id = ? ORDER BY ta.created_at DESC LIMIT ?`,
+              customerId,
+              cap,
+            )
+          : Promise.resolve([]),
+        loadTasks(large ? 50 : 5),
+      ]);
+    return buildCustomerTimeline({
+      leads,
+      estimates,
+      appointments,
+      invoices,
+      payments,
+      signingRequests: signing,
+      reviewRequests: reviews,
+      communications: comms,
+      jobMedia: media,
+      notes,
+      tipAllocations: tips,
+      tasks,
+    }) as unknown as Array<Record<string, unknown>>;
+  };
+
+  const loadEnrichedAppointments = (limit: number, ascending = false): Promise<Array<Record<string, unknown>>> =>
+    safeRows(
+      db,
+      `SELECT a.id, a.reference, a.status, a.start_at, a.end_at, a.duration_minutes, a.crew_size,
+              a.staffing_pending, a.property_id, a.branch_id, a.created_at, a.updated_at,
+              COALESCE(s.name, 'Cleaning') AS service_name,
+              e.service_code AS service_code,
+              (SELECT GROUP_CONCAT(tm.display_name, ', ')
+                 FROM appointment_resources ar JOIN team_members tm ON tm.id = ar.team_member_id
+                WHERE ar.appointment_id = a.id) AS assigned_names,
+              i.id AS invoice_id, i.number AS invoice_number, i.status AS invoice_status,
+              i.total_cents AS invoice_total_cents, i.balance_cents AS invoice_balance_cents,
+              (SELECT COUNT(*) FROM job_media jm WHERE jm.appointment_id = a.id) AS photo_count
+       FROM appointments a
+       LEFT JOIN estimates e ON e.id = a.estimate_id
+       LEFT JOIN services s ON s.code = e.service_code
+       LEFT JOIN invoices i ON i.appointment_id = a.id AND i.invoice_role = 'primary'
+       WHERE a.customer_id = ?
+       ORDER BY a.start_at ${ascending ? 'ASC' : 'DESC'} LIMIT ?`,
+      customerId,
+      limit,
+    );
+
+  const loadPropertiesFull = async (): Promise<Array<Record<string, unknown>>> => {
+    const rows = await safeRows(
+      db,
+      'SELECT * FROM properties WHERE customer_id = ? ORDER BY is_primary DESC, created_at',
+      customerId,
+    );
+    return sanitizeProperties(rows, actor);
+  };
+
+  const loadSigningRequests = (): Promise<Array<Record<string, unknown>>> =>
+    safeRows(
+      db,
+      `SELECT sr.id, sr.packet_name, sr.bundle_code, sr.bundle_version, sr.status,
+              sr.booking_reference, sr.appointment_id, sr.signer_email, sr.executed_at,
+              sr.executed_sha256, sr.created_at,
+              (SELECT COUNT(*) FROM document_signatures ds
+                WHERE ds.signing_request_id = sr.id AND ds.status IN ('signed','verified')) AS signed_count,
+              (SELECT COUNT(*) FROM document_signatures ds
+                WHERE ds.signing_request_id = sr.id AND ds.status = 'awaiting_verification') AS awaiting_verification
+       FROM signing_requests sr
+       WHERE sr.customer_id = ? ORDER BY sr.created_at DESC LIMIT 50`,
+      customerId,
+    );
+
+  const base: Record<string, unknown> = {
+    customer,
+    contacts: contacts.results ?? [],
+    propertiesSummary,
+    header,
+    tab,
+  };
+
+  if (tab === 'overview') {
+    const [timeline, tasks, appointments, reviewState] = await Promise.all([
+      loadTimeline(false),
+      loadTasks(5),
+      loadEnrichedAppointments(5, true),
+      db
+        .prepare('SELECT * FROM customer_review_state WHERE customer_id = ? LIMIT 1')
+        .bind(customerId)
+        .first<Record<string, unknown>>()
+        .catch(() => null),
+    ]);
+    return {
+      ...base,
+      timeline,
+      tasks,
+      upcomingAppointments: appointments,
+      recurringPlans: planRows,
+      reviewState,
+    };
+  }
+
+  if (tab === 'activity') {
+    const [timeline, tasks, communications] = await Promise.all([
+      loadTimeline(true),
+      loadTasks(50),
+      safeRows(
+        db,
+        `SELECT id, appointment_id, channel, direction, template, status, subject, created_at
+         FROM communications WHERE customer_id = ? ORDER BY created_at DESC LIMIT 100`,
+        customerId,
+      ),
+    ]);
+    return { ...base, timeline, tasks, communications };
+  }
+
+  if (tab === 'schedule') {
+    const appointments = await loadEnrichedAppointments(100);
+    return { ...base, recurringPlans: planRows, appointments };
+  }
+
+  if (tab === 'jobs') {
+    const [appointments, jobMedia] = await Promise.all([
+      loadEnrichedAppointments(100),
+      safeRows(
+        db,
+        `SELECT jm.id, jm.appointment_id, jm.kind, jm.content_type, jm.created_at
+         FROM job_media jm
+         WHERE jm.appointment_id IN (SELECT id FROM appointments WHERE customer_id = ?)
+         ORDER BY jm.created_at DESC LIMIT 100`,
+        customerId,
+      ),
+    ]);
+    return { ...base, appointments, jobMedia };
+  }
+
+  if (tab === 'billing') {
+    const [
+      invoices,
+      payments,
+      paymentAuthorizations,
+      gifts,
+      signingRequests,
+      properties,
+      appointments,
+      auto,
+      workspace,
+    ] = await Promise.all([
+      safeRows(
+        db,
+        `SELECT id, number, status, total_cents, balance_cents, due_date, appointment_id,
+                invoice_role, related_invoice_id, created_at
+         FROM invoices WHERE customer_id = ? ORDER BY created_at DESC LIMIT 50`,
+        customerId,
+      ),
+      seeFinance
+        ? safeRows(
+            db,
+            `SELECT id, invoice_id, appointment_id, provider, status, amount_cents,
+                    service_cents, tip_cents, tip_refunded_cents, received_at, created_at
+             FROM payments WHERE customer_id = ?
+             ORDER BY COALESCE(received_at, created_at) DESC LIMIT 100`,
+            customerId,
+          )
+        : Promise.resolve([]),
+      seeFinance
+        ? safeRows(
+            db,
+            `SELECT pa.id, pa.service_code, pa.amount_cents, pa.max_amount_cents, pa.charge_after_service,
+                    pa.status, pa.signed_at, pa.used_at, a.signed_content_text, a.sha256, a.signature_json
+             FROM payment_authorizations pa JOIN agreements a ON a.id = pa.agreement_id
+             WHERE pa.customer_id = ? ORDER BY pa.created_at DESC LIMIT 25`,
+            customerId,
+          )
+        : Promise.resolve([]),
+      safeRows(
+        db,
+        `SELECT id, code, status, value_cents, balance_cents, valid_from_date, activates_at, created_at,
+                CASE WHEN purchaser_customer_id = ? THEN 'purchased' ELSE 'received' END AS role
+         FROM gift_certificates WHERE purchaser_customer_id = ? OR recipient_customer_id = ?
+         ORDER BY created_at DESC LIMIT 50`,
+        customerId,
+        customerId,
+        customerId,
+      ),
+      loadSigningRequests(),
+      loadPropertiesFull(),
+      loadEnrichedAppointments(50),
+      seeFinance ? loadAutomaticPaymentState(db, customerId).catch(() => null) : Promise.resolve(null),
+      seeFinance ? loadBillingWorkspace(db, customerId).catch(() => null) : Promise.resolve(null),
+    ]);
+    return {
+      ...base,
+      invoices,
+      payments,
+      paymentAuthorizations,
+      gifts,
+      signingRequests,
+      documentRequests: signingRequests,
+      properties,
+      appointments,
+      recurringPlans: planRows,
+      automaticPayments: auto,
+      billingWorkspace: workspace,
+    };
+  }
+
+  if (tab === 'documents') {
+    const signingRequests = await loadSigningRequests();
+    return { ...base, signingRequests };
+  }
+
+  if (tab === 'properties') {
+    const properties = await loadPropertiesFull();
+    return { ...base, properties };
+  }
+
+  if (tab === 'notes') {
+    const [notes, jobMedia] = await Promise.all([
+      seeNotes
+        ? safeRows(
+            db,
+            'SELECT * FROM customer_notes WHERE customer_id = ? ORDER BY created_at DESC LIMIT 50',
+            customerId,
+          )
+        : Promise.resolve([]),
+      safeRows(
+        db,
+        `SELECT jm.id, jm.appointment_id, jm.kind, jm.content_type, jm.created_at
+         FROM job_media jm
+         WHERE jm.appointment_id IN (SELECT id FROM appointments WHERE customer_id = ?)
+         ORDER BY jm.created_at DESC LIMIT 100`,
+        customerId,
+      ),
+    ]);
+    return { ...base, notes, jobMedia };
+  }
+
+  return base;
 }
 
 export async function createCustomer(

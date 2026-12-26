@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4580;
 const BASE = `http://localhost:${PORT}`;
@@ -104,7 +105,7 @@ test('the employee workspace opens files, training and payroll with permission-s
   page.on('dialog', (dialog) => dialog.accept());
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: 'Employees & Payroll' }).click();
+    await openAdminView(page, 'employees');
     await page.waitForSelector('[data-admin-view="employees"]:not([hidden])');
     await page.waitForFunction(() => document.querySelector('[data-employees-workspace]')?.textContent?.includes('Employee One'));
     assert.match((await page.textContent('[data-employees-workspace]')) ?? '', /Employee One/);

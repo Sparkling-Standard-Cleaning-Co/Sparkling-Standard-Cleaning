@@ -8,6 +8,7 @@ import {
   customerPageBounds,
   deleteCustomer,
   getCustomer,
+  getCustomer360,
   listCustomers,
   setCustomerStatus,
   setPrimaryContact,
@@ -34,7 +35,10 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     const url = new URL(context.request.url);
     const id = (url.searchParams.get('id') ?? '').trim();
     if (id) {
-      const detail = await getCustomer(db, actor, id);
+      const tab = (url.searchParams.get('tab') ?? '').trim();
+      const detail = tab
+        ? await getCustomer360(db, actor, id, tab)
+        : await getCustomer(db, actor, id);
       if (!detail) return json({ ok: false, error: 'customer_not_found' }, 404);
       const automaticPayments =
         detail.automaticPayments && typeof detail.automaticPayments === 'object'
@@ -63,6 +67,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     const input = {
       q: url.searchParams.get('q') ?? '',
       status: url.searchParams.get('status') ?? '',
+      segment: url.searchParams.get('segment') ?? '',
       limit: Number(url.searchParams.get('limit') ?? 25),
       offset: Number(url.searchParams.get('offset') ?? 0),
       sort: url.searchParams.get('sort') ?? 'created_at',

@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4439;
 const BASE = `http://localhost:${PORT}`;
@@ -139,7 +140,7 @@ async function openAdmin() {
   });
   await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
   await page.waitForSelector('[data-admin-app]:not([hidden])');
-  await page.click('[data-admin-nav="quick-estimate"]');
+  await openAdminView(page, 'quick-estimate');
   await page.waitForSelector('[data-admin-view="quick-estimate"]:not([hidden])');
   return { page, context };
 }

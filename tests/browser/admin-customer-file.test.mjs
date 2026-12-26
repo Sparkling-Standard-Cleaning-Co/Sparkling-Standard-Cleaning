@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4608;
 const BASE = `http://localhost:${PORT}`;
@@ -380,21 +381,28 @@ test('the customer file and job file render connected activity, payments and cha
 
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
-    await page.locator('[data-admin-nav="customers"]').click();
+    await openAdminView(page, 'customers');
     await page.locator('[data-admin-customers]').getByText('File Customer').first().waitFor();
     await page.locator('[data-admin-customers] button[data-admin-action="customer-open"]').first().click();
     const detail = page.locator('[data-admin-customer-detail]');
     await detail.getByText('Activity timeline').waitFor();
-    const detailText = (await detail.textContent()) ?? '';
-    assert.match(detailText, /HC-FILE-001/);
-    assert.match(detailText, /\$300\.00/);
-    assert.match(detailText, /\$25\.00 gratuity/);
-    assert.match(detailText, /Your cleaning receipt/);
-    assert.match(detailText, /Payment Succeeded/);
-    assert.match(detailText, /Photo added/);
+    const headerText = (await detail.locator('[data-customer-header]').textContent()) ?? '';
+    assert.match(headerText, /File Customer/);
+    await detail.locator('[data-customer-tab="activity"]').click();
+    const activity = detail.locator('[data-customer-tabpanel]');
+    await activity.getByText('Payment Succeeded').waitFor();
+    const activityText = (await activity.textContent()) ?? '';
+    assert.match(activityText, /\$300\.00/);
+    assert.match(activityText, /\$25\.00 gratuity/);
+    assert.match(activityText, /Your cleaning receipt/);
+    assert.match(activityText, /Photo added/);
+
+    await detail.locator('[data-customer-tab="jobs"]').click();
+    await detail.getByText('HC-FILE-001').waitFor();
+    await detail.locator('[data-customer-tab="billing"]').click();
     const billing = page.locator('[data-automatic-payments]');
     const workspaceCard = page.locator('[data-billing-workspace]');
-    await detail.getByText('Billing & Payments').waitFor();
+    await workspaceCard.getByText('Billing profile').waitFor();
     const workspaceText = (await workspaceCard.textContent()) ?? '';
     assert.match(workspaceText, /Billing profile/);
     assert.match(workspaceText, /Financial party/);
@@ -449,7 +457,7 @@ test('the customer file and job file render connected activity, payments and cha
     assert.ok(paymentPosts.some((post) => post.action === 'charge_card' && post.password === 'synthetic-password'));
     await chargeDialog.locator('[data-charge-close]').click();
     await page.waitForFunction(() => !document.querySelector('[data-admin-charge-dialog]')?.hasAttribute('open'));
-    await detail.getByText('Activity timeline').waitFor();
+    await detail.locator('[data-customer-tabpanel]').waitFor({ state: 'visible' });
 
     await page.setViewportSize({ width: 390, height: 844 });
     await billing.scrollIntoViewIfNeeded();
@@ -462,6 +470,7 @@ test('the customer file and job file render connected activity, payments and cha
     );
     await page.setViewportSize({ width: 1280, height: 1000 });
 
+    await detail.locator('[data-customer-tab="jobs"]').click();
     await detail.getByRole('button', { name: 'Open Job File' }).first().click();
     const dialog = page.locator('.admin-calendar-dialog-card');
     await dialog.getByText('Change orders').waitFor();

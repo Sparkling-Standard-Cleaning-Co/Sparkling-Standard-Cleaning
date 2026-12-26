@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4579;
 const BASE = `http://localhost:${PORT}`;
@@ -79,7 +80,7 @@ test('the commercial workspace builds a structured multi-location proposal and s
 
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
-    await page.getByRole('button', { name: 'Commercial Accounts' }).click();
+    await openAdminView(page, 'commercial');
     await page.waitForSelector('[data-admin-view="commercial"]:not([hidden])');
     assert.match((await page.textContent('[data-commercial-workspace]')) ?? '', /No commercial proposals yet/);
     await page.click('[data-commercial-action="new"]');

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4641;
 const BASE = `http://localhost:${PORT}`;
@@ -502,10 +503,11 @@ test('customer workspace signed documents open, preview and download; reconcilia
 
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
-    await page.locator('[data-admin-nav="customers"]').click();
+    await openAdminView(page, 'customers');
     await page.locator('[data-admin-customers]').getByText('Eva').first().waitFor();
     await page.locator('[data-admin-customers] button[data-admin-action="customer-open"]').first().click();
     const customerDetail = page.locator('[data-admin-customer-detail]');
+    await customerDetail.locator('[data-customer-tab="billing"]').click();
     await customerDetail.getByText('Executed signed documents').waitFor({ state: 'visible' });
 
     const reviewPanel = customerDetail.locator('[data-billing-reconciliation="cust_doc"]');

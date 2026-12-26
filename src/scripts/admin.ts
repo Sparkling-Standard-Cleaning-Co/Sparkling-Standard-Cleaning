@@ -64,23 +64,74 @@ const titleEl = document.querySelector<HTMLElement>('[data-admin-view-title]');
 const subEl = document.querySelector<HTMLElement>('[data-admin-view-sub]');
 const navButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-admin-nav]')];
 const primaryButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-admin-primary]')];
-const primaryGroups: Record<string, string[]> = {
-  today: ['overview'],
-  customers: ['customers', 'restrictions'],
-  sales: ['leads', 'quick-estimate', 'commercial', 'reviews', 'promotions', 'address-reviews'],
-  schedule: ['calendar', 'new-booking', 'recurring'],
-  work: ['jobs'],
-  finance: ['finance', 'gift'],
-  team: ['employees', 'timekeeping', 'careers'],
-  documents: ['documents'],
-  reports: ['reports'],
-  settings: ['pricing', 'branches', 'communications', 'storage', 'settings'],
-};
+interface PrimaryDestination {
+  id: string;
+  label: string;
+  views: string[];
+}
+const primaryDestinations: PrimaryDestination[] = [
+  { id: 'today', label: 'Today', views: ['overview'] },
+  { id: 'customers', label: 'Customers', views: ['customers', 'restrictions'] },
+  {
+    id: 'sales',
+    label: 'Sales & Marketing',
+    views: ['leads', 'quick-estimate', 'commercial', 'reviews', 'promotions', 'address-reviews'],
+  },
+  { id: 'schedule', label: 'Schedule', views: ['calendar', 'recurring', 'new-booking'] },
+  { id: 'work', label: 'Work', views: ['jobs'] },
+  { id: 'finance', label: 'Finance', views: ['finance', 'gift'] },
+  { id: 'team', label: 'Team', views: ['employees', 'timekeeping', 'careers'] },
+  { id: 'documents', label: 'Documents', views: ['documents'] },
+  { id: 'reports', label: 'Reports', views: ['reports'] },
+  {
+    id: 'settings',
+    label: 'Settings',
+    views: ['pricing', 'branches', 'communications', 'storage', 'settings'],
+  },
+];
+const primaryGroups: Record<string, string[]> = Object.fromEntries(
+  primaryDestinations.map((destination) => [destination.id, destination.views]),
+);
+const primaryLabels: Record<string, string> = Object.fromEntries(
+  primaryDestinations.map((destination) => [destination.id, destination.label]),
+);
+const viewOwner: Record<string, string> = Object.fromEntries(
+  primaryDestinations.flatMap((destination) =>
+    destination.views.map((view) => [view, destination.id] as [string, string]),
+  ),
+);
 const views = [...document.querySelectorAll<HTMLElement>('[data-admin-view]')];
 let suppressViewHistory = true;
+let preserveCustomerLocation = false;
+const CUSTOMER_360_TAB_IDS = [
+  'overview',
+  'activity',
+  'schedule',
+  'jobs',
+  'billing',
+  'documents',
+  'properties',
+  'notes',
+] as const;
+type Customer360TabId = (typeof CUSTOMER_360_TAB_IDS)[number];
+interface Customer360Location {
+  customerId: string;
+  tab: Customer360TabId;
+}
+let activeCustomer360: Customer360Location | null = null;
 function viewFromLocation(): string {
   const requested = new URLSearchParams(window.location.search).get('view') ?? '';
   return navButtons.some((button) => button.dataset.adminNav === requested) ? requested : '';
+}
+function normalizeCustomerTab(value: unknown): Customer360TabId {
+  const raw = String(value ?? '');
+  return (CUSTOMER_360_TAB_IDS as readonly string[]).includes(raw) ? (raw as Customer360TabId) : 'overview';
+}
+function customerFromLocation(): Customer360Location {
+  const params = new URLSearchParams(window.location.search);
+  const customerId = params.get('customer') ?? '';
+  const safeId = /^[A-Za-z0-9_-]{3,140}$/.test(customerId) ? customerId : '';
+  return { customerId: safeId, tab: normalizeCustomerTab(params.get('tab')) };
 }
 function syncViewUrl(view: string, mode: 'push' | 'replace'): void {
   const url = new URL(window.location.href);
@@ -88,9 +139,47 @@ function syncViewUrl(view: string, mode: 'push' | 'replace'): void {
   else url.searchParams.set('view', view);
   url.searchParams.delete('invite');
   url.searchParams.delete('reset');
+  if (view !== 'customers') {
+    url.searchParams.delete('customer');
+    url.searchParams.delete('tab');
+  }
   const target = `${url.pathname}${url.search}`;
   if (`${window.location.pathname}${window.location.search}` === target) return;
   window.history[mode === 'push' ? 'pushState' : 'replaceState']({ view }, '', target);
+}
+function syncCustomerUrl(
+  customerId: string,
+  tab: Customer360TabId,
+  mode: 'push' | 'replace' | 'none',
+): void {
+  if (mode === 'none') return;
+  const url = new URL(window.location.href);
+  url.searchParams.set('view', 'customers');
+  if (customerId) {
+    url.searchParams.set('customer', customerId);
+    if (tab !== 'overview') url.searchParams.set('tab', tab);
+    else url.searchParams.delete('tab');
+  } else {
+    url.searchParams.delete('customer');
+    url.searchParams.delete('tab');
+  }
+  url.searchParams.delete('invite');
+  url.searchParams.delete('reset');
+  const target = `${url.pathname}${url.search}`;
+  if (`${window.location.pathname}${window.location.search}` === target) return;
+  window.history[mode === 'push' ? 'pushState' : 'replaceState'](
+    { view: 'customers', customer: customerId || undefined, tab },
+    '',
+    target,
+  );
+}
+function applyContextNav(view: string): void {
+  const owner = viewOwner[view] ?? 'today';
+  for (const group of document.querySelectorAll<HTMLElement>('[data-admin-nav-group]')) {
+    group.hidden = group.dataset.adminNavGroup !== owner;
+  }
+  const label = document.querySelector<HTMLElement>('[data-admin-context-title]');
+  if (label) label.textContent = primaryLabels[owner] ?? 'Workspace';
 }
 const bell = document.querySelector<HTMLButtonElement>('[data-admin-bell]');
 const bellCount = document.querySelector<HTMLElement>('[data-admin-bell-count]');
@@ -173,6 +262,7 @@ const viewMeta: Record<string, [string, string]> = {
 };
 
 const navPermission: Record<string, string> = {
+  overview: 'lead.read',
   calendar: 'booking.read',
   leads: 'lead.read',
   customers: 'customer.read',
@@ -194,7 +284,20 @@ const navPermission: Record<string, string> = {
   pricing: 'settings.write',
   branches: 'settings.write',
   reviews: 'settings.write',
+  promotions: 'settings.write',
+  storage: 'settings.write',
+  settings: 'admin.manage',
 };
+
+function firstPermittedView(): string {
+  for (const destination of primaryDestinations) {
+    for (const view of destination.views) {
+      const permission = navPermission[view];
+      if (!permission || can(permission)) return view;
+    }
+  }
+  return 'overview';
+}
 
 function esc(value: unknown): string {
   return String(value ?? '')
@@ -234,6 +337,33 @@ function dateTime(value: unknown, branchId?: unknown): string {
     month: 'short', day: 'numeric', year: 'numeric',
     ...(raw.includes('T') ? { hour: 'numeric', minute: '2-digit' } : {}),
   }).format(parsed);
+}
+
+function timeOnly(value: unknown, branchId?: unknown): string {
+  const parsed = new Date(String(value ?? ''));
+  if (!Number.isFinite(parsed.getTime())) return '—';
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: BRANCH_TIME_ZONES[String(branchId ?? '')] ?? 'America/Chicago',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(parsed);
+}
+
+function shortDate(value: unknown, branchId?: unknown): string {
+  const raw = String(value ?? '');
+  if (!raw) return '—';
+  const parsed = new Date(raw.includes('T') ? raw : `${raw}T12:00:00`);
+  if (!Number.isFinite(parsed.getTime())) return raw;
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: BRANCH_TIME_ZONES[String(branchId ?? '')] ?? 'America/Chicago',
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+  }).format(parsed);
+}
+
+function taskWriteAllowed(): boolean {
+  return can('lead.write') || can('customer.write') || can('finance.write');
 }
 
 function titleCase(value: unknown): string {
@@ -831,17 +961,32 @@ function showApp(nextActor: AdminActor): void {
   for (const element of document.querySelectorAll<HTMLElement>('[data-admin-invite-create], [data-admin-owner-section]')) {
     element.hidden = !can('admin.manage');
   }
+  for (const element of document.querySelectorAll<HTMLElement>('[data-create-permission]')) {
+    element.hidden = !can(element.dataset.createPermission ?? '');
+  }
   const demoLaunch = document.querySelector<HTMLElement>('[data-admin-demo-launch]');
   if (demoLaunch) demoLaunch.hidden = actor?.role !== 'owner';
   const requestedView = viewFromLocation();
   const initialView =
     requestedView && (!navPermission[requestedView] || can(navPermission[requestedView]))
       ? requestedView
-      : 'overview';
+      : firstPermittedView();
   suppressViewHistory = true;
-  void loadView(initialView).finally(() => {
-    suppressViewHistory = false;
-  });
+  const initialCustomerLocation =
+    initialView === 'customers' ? customerFromLocation() : { customerId: '', tab: 'overview' as Customer360TabId };
+  preserveCustomerLocation = Boolean(initialCustomerLocation.customerId);
+  if (initialView === 'customers') initCustomerDirectoryFromLocation();
+  void loadView(initialView)
+    .then(async () => {
+      if (initialView === 'customers' && initialCustomerLocation.customerId) {
+        await openCustomer(initialCustomerLocation.customerId, initialCustomerLocation.tab, { history: 'none' });
+      }
+    })
+    .catch((error) => setAppError(friendly(error)))
+    .finally(() => {
+      suppressViewHistory = false;
+      preserveCustomerLocation = false;
+    });
 }
 
 function applySession(data: { actor?: AdminActor; csrf?: string }): boolean {
@@ -913,25 +1058,226 @@ function leadDetails(value: unknown): string {
     .join('');
 }
 
+interface OverviewData {
+  counts?: Record<string, number>;
+  alerts?: Array<Record<string, unknown>>;
+  alertHistory?: Array<Record<string, unknown>>;
+  recentLeads?: Array<Record<string, unknown>>;
+  today?: string;
+  canViewFinance?: boolean;
+  todaySchedule?: Array<Record<string, unknown>>;
+  upcomingSchedule?: Array<Record<string, unknown>>;
+  financeSummary?: {
+    canView?: boolean;
+    outstandingCount?: number;
+    outstandingBalanceCents?: number;
+    overdueCount?: number;
+    overdueBalanceCents?: number;
+    failedPaymentEvents?: number;
+    overdueInvoices?: Array<Record<string, unknown>>;
+  };
+  tasks?: Array<Record<string, unknown>>;
+  tasksSummary?: { open?: number; overdue?: number; dueToday?: number };
+  recentPayments?: Array<Record<string, unknown>>;
+  recentJobUpdates?: Array<Record<string, unknown>>;
+}
+
+function appointmentRowHtml(
+  appointment: Record<string, unknown>,
+  options: { showDate?: boolean } = {},
+): string {
+  const customer =
+    [appointment.first_name, appointment.last_name].filter(Boolean).join(' ') ||
+    String(appointment.company_name ?? '') ||
+    'Customer';
+  const status = String(appointment.status ?? '');
+  const customerId = String(appointment.customer_id ?? '');
+  const jobId = String(appointment.id ?? '');
+  const service = String(appointment.service_name || appointmentService(appointment));
+  return `<div class="admin-today-row">
+    <div class="admin-today-row__time"><strong>${esc(options.showDate ? shortDate(appointment.start_at, appointment.branch_id) : timeOnly(appointment.start_at, appointment.branch_id))}</strong><span class="admin-muted">${esc(options.showDate ? timeOnly(appointment.start_at, appointment.branch_id) : durationLabel(appointment.duration_minutes))}</span></div>
+    <div class="admin-today-row__main">
+      <p><strong>${esc(customer)}</strong> <span class="admin-status">${esc(titleCase(status))}</span>${Number(appointment.staffing_pending) === 1 ? ' <span class="admin-status admin-status--warn">Staffing needed</span>' : ''}</p>
+      <p class="admin-muted">${esc(service)} · ${esc(String(appointment.assigned_names || 'Unassigned'))}${appointment.reference ? ` · ${esc(String(appointment.reference))}` : ''}</p>
+    </div>
+    <div class="admin-actions">${jobId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="job-open" data-id="${esc(jobId)}">Open job</button>` : ''}${customerId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(customerId)}">Customer</button>` : ''}</div>
+  </div>`;
+}
+
+function taskDueStatus(task: Record<string, unknown>): { label: string; overdue: boolean } {
+  const due = String(task.due_date ?? '');
+  if (!due) return { label: 'No due date', overdue: false };
+  const today = centralTodayKey();
+  const status = String(task.status ?? '');
+  if (status === 'completed' || status === 'cancelled') return { label: `Due ${due}`, overdue: false };
+  if (due < today) return { label: `Overdue · ${due}`, overdue: true };
+  if (due === today) return { label: 'Due today', overdue: false };
+  return { label: `Due ${shortDate(due)}`, overdue: false };
+}
+
+function renderTaskCards(
+  container: HTMLElement,
+  tasks: Array<Record<string, unknown>>,
+  options: { canWrite: boolean; showCustomer?: boolean },
+): void {
+  if (tasks.length === 0) {
+    renderEmpty(container, 'No tasks in this view.');
+    return;
+  }
+  container.innerHTML = `<div class="admin-task-list">${tasks
+    .map((task) => {
+      const id = String(task.id ?? '');
+      const status = String(task.status ?? 'open');
+      const done = status === 'completed' || status === 'cancelled';
+      const customer =
+        [task.first_name, task.last_name].filter(Boolean).join(' ') || String(task.company_name ?? '');
+      const due = taskDueStatus(task);
+      const priority = String(task.priority ?? 'normal');
+      const customerId = String(task.customer_id ?? '');
+      const buttons = options.canWrite
+        ? [
+            done
+              ? `<button class="btn btn--ghost btn--small" type="button" data-task-action="reopen" data-task-id="${esc(id)}">Reopen</button>`
+              : `<button class="btn btn--secondary btn--small" type="button" data-task-action="complete" data-task-id="${esc(id)}">Complete</button>`,
+            status === 'open'
+              ? `<button class="btn btn--ghost btn--small" type="button" data-task-action="start" data-task-id="${esc(id)}">Start</button>`
+              : '',
+          ]
+            .filter(Boolean)
+            .join('')
+        : '';
+      return `<div class="admin-task${due.overdue ? ' is-overdue' : ''}${done ? ' is-done' : ''}" data-task-row="${esc(id)}">
+        <div class="admin-task__main">
+          <p><strong>${esc(task.title ?? 'Task')}</strong> <span class="admin-status">${esc(titleCase(status))}</span>${priority === 'high' || priority === 'urgent' ? ` <span class="admin-status admin-status--warn">${esc(titleCase(priority))}</span>` : ''}</p>
+          ${task.detail ? `<p class="admin-muted">${esc(String(task.detail))}</p>` : ''}
+          <p class="admin-muted">${esc(titleCase(task.category ?? 'follow_up'))}${customer ? ` · ${esc(customer)}` : ''}${task.assigned_name ? ` · ${esc(String(task.assigned_name))}` : ''}${task.quote_reference ? ` · ${esc(String(task.quote_reference))}` : ''}${options.showCustomer && customerId ? ` <button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(customerId)}">Open customer</button>` : ''}</p>
+        </div>
+        <div class="admin-task__side">
+          <span class="${due.overdue ? 'admin-error' : 'admin-muted'}">${esc(due.label)}</span>
+          ${buttons ? `<div class="admin-actions">${buttons}</div>` : ''}
+        </div>
+      </div>`;
+    })
+    .join('')}</div>`;
+}
+
+function renderTodayActivity(data: OverviewData): void {
+  const container = document.querySelector<HTMLElement>('[data-admin-recent-activity]');
+  if (!container) return;
+  const events: Array<{ at: string; html: string }> = [];
+  for (const lead of data.recentLeads ?? []) {
+    const name = [lead.first_name, lead.last_name].filter(Boolean).join(' ') || 'Unlinked inquiry';
+    events.push({
+      at: String(lead.created_at ?? ''),
+      html: `<div class="admin-record"><p><strong>Inquiry received</strong> <span class="admin-status">${esc(titleCase(lead.status))}</span></p><p class="admin-muted">${esc(name)} · ${esc(titleCase(String(lead.request_type ?? '').replaceAll('_', ' ')))} · ${esc(dateTime(lead.created_at))}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="lead-open" data-id="${esc(lead.id ?? '')}">Open inquiry</button></div></div>`,
+    });
+  }
+  for (const payment of data.recentPayments ?? []) {
+    const name = [payment.first_name, payment.last_name].filter(Boolean).join(' ') || 'Customer';
+    events.push({
+      at: String(payment.received_at || payment.created_at || ''),
+      html: `<div class="admin-record"><p><strong>Payment ${esc(titleCase(payment.status))}</strong> · ${esc(money(payment.amount_cents))}</p><p class="admin-muted">${esc(name)} · ${esc(titleCase(payment.provider))} · ${esc(dateTime(payment.received_at || payment.created_at))}</p><div class="admin-actions">${payment.invoice_id ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(payment.invoice_id)}">Open invoice</button>` : ''}${payment.customer_id ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(payment.customer_id)}">Customer</button>` : ''}</div></div>`,
+    });
+  }
+  for (const job of data.recentJobUpdates ?? []) {
+    const name = [job.first_name, job.last_name].filter(Boolean).join(' ') || 'Customer';
+    events.push({
+      at: String(job.updated_at || job.start_at || ''),
+      html: `<div class="admin-record"><p><strong>Service ${esc(titleCase(job.status))}</strong></p><p class="admin-muted">${esc(name)} · ${esc(String(job.reference ?? ''))} · ${esc(dateTime(job.start_at, job.branch_id))}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="job-open" data-id="${esc(job.id ?? '')}">Open job</button></div></div>`,
+    });
+  }
+  events.sort((left, right) => right.at.localeCompare(left.at));
+  if (events.length === 0) {
+    renderEmpty(container, 'No recent operational activity is recorded.');
+    return;
+  }
+  container.innerHTML = events.slice(0, 10).map((event) => event.html).join('');
+}
+
 async function loadOverview(): Promise<void> {
-  const data = await api<{
-    counts?: Record<string, number>;
-    alerts?: Array<Record<string, unknown>>;
-    alertHistory?: Array<Record<string, unknown>>;
-    recentLeads?: Array<Record<string, unknown>>;
-  }>('/api/admin/overview');
+  const data = await api<OverviewData>('/api/admin/overview');
   const counts = data.counts ?? {};
+  const finance = data.financeSummary;
+  const summarize = data.tasksSummary ?? {};
   const kpis = document.querySelector<HTMLElement>('[data-admin-kpis]');
   if (kpis) {
-    kpis.innerHTML = [
+    const cards: Array<[string, unknown, string, string]> = [
       ['Today\'s jobs', counts.todayJobs ?? 0, 'Scheduled today, including completed', 'calendar'],
       ['Tomorrow\'s jobs', counts.tomorrowJobs ?? 0, 'Scheduled tomorrow', 'calendar'],
       ['Pending reservations', counts.requests ?? 0, 'Excludes test and archived', 'calendar'],
       ['Unassigned jobs', counts.unassignedJobs ?? 0, 'Upcoming without crew', 'jobs'],
       ['Open leads', counts.leads ?? 0, 'Actionable non-reservation inquiries', 'leads'],
-      ['Outstanding invoices', counts.outstandingInvoices ?? 0, 'Open balance', 'finance'],
-    ].map(([label, value, detail, view]) => `<button type="button" class="admin-card admin-kpi admin-kpi--action" data-admin-action="overview-open" data-view="${esc(view)}"><span class="admin-kpi__label">${esc(label)}</span><span class="admin-kpi__value">${esc(value)}</span><span class="admin-muted admin-kpi__detail">${esc(detail)}</span></button>`).join('');
+      ['Unsigned agreements', counts.unsignedAgreements ?? 0, 'Awaiting customer signature', 'documents'],
+      ['Open tasks', summarize.open ?? 0, `${summarize.overdue ?? 0} overdue · ${summarize.dueToday ?? 0} due today`, 'leads'],
+    ];
+    if (data.canViewFinance && finance?.canView) {
+      cards.push([
+        'Outstanding invoices',
+        finance.outstandingCount ?? 0,
+        `${money(finance.outstandingBalanceCents ?? 0)} balance · ${finance.overdueCount ?? 0} overdue`,
+        'finance',
+      ]);
+    }
+    kpis.innerHTML = cards
+      .map(
+        ([label, value, detail, view]) =>
+          `<button type="button" class="admin-card admin-kpi admin-kpi--action" data-admin-action="overview-open" data-view="${esc(view)}"><span class="admin-kpi__label">${esc(label)}</span><span class="admin-kpi__value">${esc(value)}</span><span class="admin-muted admin-kpi__detail">${esc(detail)}</span></button>`,
+      )
+      .join('');
   }
+  const todayDate = document.querySelector<HTMLElement>('[data-admin-today-date]');
+  if (todayDate && data.today) {
+    const parsed = new Date(`${data.today}T12:00:00Z`);
+    todayDate.textContent = Number.isFinite(parsed.getTime())
+      ? new Intl.DateTimeFormat('en-US', {
+          weekday: 'long',
+          month: 'long',
+          day: 'numeric',
+          year: 'numeric',
+          timeZone: 'UTC',
+        }).format(parsed)
+      : data.today;
+  }
+  const todaySchedule = document.querySelector<HTMLElement>('[data-admin-today-schedule]');
+  if (todaySchedule) {
+    const rows = data.todaySchedule ?? [];
+    todaySchedule.innerHTML = rows.length
+      ? rows.map((appointment) => appointmentRowHtml(appointment)).join('')
+      : '<div class="admin-empty">No appointments are scheduled for today.</div>';
+  }
+  const upcoming = document.querySelector<HTMLElement>('[data-admin-upcoming]');
+  if (upcoming) {
+    const rows = (data.upcomingSchedule ?? []).slice(0, 8);
+    upcoming.innerHTML = rows.length
+      ? rows.map((appointment) => appointmentRowHtml(appointment, { showDate: true })).join('')
+      : '<div class="admin-empty">No upcoming appointments in the next seven days.</div>';
+  }
+  const taskSummaryEl = document.querySelector<HTMLElement>('[data-admin-today-task-summary]');
+  if (taskSummaryEl) {
+    taskSummaryEl.textContent = `${summarize.open ?? 0} open · ${summarize.overdue ?? 0} overdue · ${summarize.dueToday ?? 0} due today. Human follow-ups, separate from system alerts.`;
+  }
+  const todayTasks = document.querySelector<HTMLElement>('[data-admin-today-tasks]');
+  if (todayTasks) {
+    renderTaskCards(todayTasks, data.tasks ?? [], { canWrite: taskWriteAllowed(), showCustomer: true });
+  }
+  const financeCard = document.querySelector<HTMLElement>('[data-admin-finance-summary-card]');
+  const financeBox = document.querySelector<HTMLElement>('[data-admin-finance-summary]');
+  const canViewFinanceSummary = data.canViewFinance === true && finance?.canView === true;
+  if (financeCard) financeCard.hidden = !canViewFinanceSummary;
+  if (financeBox) {
+    if (!canViewFinanceSummary || !finance) {
+      financeBox.innerHTML = '';
+    } else {
+      const overdueRows = finance.overdueInvoices ?? [];
+      financeBox.innerHTML = `<div class="admin-finance-snapshot">
+        <div><span class="admin-muted">Outstanding</span><strong>${esc(money(finance.outstandingBalanceCents ?? 0))}</strong><span class="admin-muted">${esc(String(finance.outstandingCount ?? 0))} invoice(s)</span></div>
+        <div><span class="admin-muted">Overdue</span><strong>${esc(money(finance.overdueBalanceCents ?? 0))}</strong><span class="admin-muted">${esc(String(finance.overdueCount ?? 0))} invoice(s)</span></div>
+        <div><span class="admin-muted">Payment failures</span><strong>${esc(String(finance.failedPaymentEvents ?? 0))}</strong><span class="admin-muted">Need review</span></div>
+      </div>
+      ${overdueRows.length ? `<h4 style="margin:.75rem 0 .25rem;">Overdue invoices</h4>${overdueRows.slice(0, 5).map((invoice) => `<div class="admin-record"><p><strong>${esc(invoice.number ?? 'Invoice')}</strong> · ${esc(money(invoice.balance_cents ?? 0))}</p><p class="admin-muted">${esc([invoice.first_name, invoice.last_name].filter(Boolean).join(' ') || 'Customer')} · due ${esc(String(invoice.due_date ?? ''))}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(invoice.id ?? '')}">Open invoice</button></div></div>`).join('')}` : '<p class="admin-muted" style="margin-top:.75rem;">No overdue invoices.</p>'}`;
+    }
+  }
+  renderTodayActivity(data);
   const health = document.querySelector<HTMLElement>('[data-admin-health-kpis]');
   if (health) {
     health.innerHTML = [
@@ -956,7 +1302,7 @@ async function loadOverview(): Promise<void> {
     const rows = data.alerts ?? [];
     const history = data.alertHistory ?? [];
     alerts.innerHTML = rows.length
-      ? `<div class="admin-card"><h2 class="admin-section-title">Requires attention</h2><p class="admin-muted">Reading a notification does not resolve an unpaid invoice, failed booking or staffing conflict. Each action opens the affected record.</p><div class="admin-attention-list">${rows
+      ? `<div class="admin-card"><h2 class="admin-section-title">Operational alerts</h2><p class="admin-muted">System-generated exceptions. Tasks and follow-ups are human action items tracked separately above. Reading a notification does not resolve an unpaid invoice, failed booking or staffing conflict; each action opens the affected record.</p><div class="admin-attention-list">${rows
           .map((alert) => {
             const key = String(alert.key ?? alert.kind ?? '');
             const severity = String(alert.severity ?? 'medium');
@@ -988,7 +1334,7 @@ async function loadOverview(): Promise<void> {
               </div>
             </details>`;
           })}</div></div>`
-      : '<div class="admin-card"><h2 class="admin-section-title">Requires attention</h2><p class="admin-muted">No operational exceptions need action.</p></div>';
+      : '<div class="admin-card"><h2 class="admin-section-title">Operational alerts</h2><p class="admin-muted">No system-generated operational exceptions need action.</p></div>';
     if (history.length) {
       alerts.insertAdjacentHTML(
         'beforeend',
@@ -2377,7 +2723,61 @@ interface PageState {
 }
 
 const leadPage: PageState & { status: string; q: string } = { status: 'active', q: '', limit: 25, offset: 0, sort: 'created_at' };
-const customerPage: PageState & { q: string; status: string } = { q: '', status: 'active', limit: 25, offset: 0, sort: 'created_at' };
+const customerPage: PageState & { q: string; status: string; segment: string } = {
+  q: '',
+  status: 'active',
+  segment: '',
+  limit: 25,
+  offset: 0,
+  sort: 'created_at',
+};
+
+function initCustomerDirectoryFromLocation(): void {
+  const params = new URLSearchParams(window.location.search);
+  customerPage.status = 'active';
+  customerPage.segment = '';
+  customerPage.sort = 'created_at';
+  customerPage.limit = 25;
+  customerPage.offset = 0;
+  const status = params.get('status');
+  if (status !== null && ['active', 'archived', 'deleted', 'all'].includes(status)) {
+    customerPage.status = status === 'all' ? '' : status;
+  }
+  const segment = params.get('segment');
+  customerPage.segment = ['recurring', 'upcoming', 'balance'].includes(segment ?? '') ? String(segment) : '';
+  const sort = params.get('sort');
+  if (['created_at', 'name', 'status'].includes(sort ?? '')) customerPage.sort = String(sort);
+  const limit = Number(params.get('pageSize') ?? 25);
+  if ([25, 50, 100].includes(limit)) customerPage.limit = limit;
+  const offset = Number(params.get('offset') ?? 0);
+  customerPage.offset = Number.isFinite(offset) && offset > 0 ? Math.floor(offset) : 0;
+}
+
+function syncCustomerDirectoryUrl(): void {
+  if (currentView !== 'customers' || activeCustomer360 || openCustomerId) return;
+  const url = new URL(window.location.href);
+  url.searchParams.set('view', 'customers');
+  if (customerPage.status && customerPage.status !== 'active') {
+    url.searchParams.set('status', customerPage.status);
+  } else {
+    url.searchParams.delete('status');
+  }
+  if (customerPage.segment) url.searchParams.set('segment', customerPage.segment);
+  else url.searchParams.delete('segment');
+  if (customerPage.sort !== 'created_at') url.searchParams.set('sort', customerPage.sort);
+  else url.searchParams.delete('sort');
+  if (customerPage.limit !== 25) url.searchParams.set('pageSize', String(customerPage.limit));
+  else url.searchParams.delete('pageSize');
+  if (customerPage.offset > 0) url.searchParams.set('offset', String(customerPage.offset));
+  else url.searchParams.delete('offset');
+  url.searchParams.delete('customer');
+  url.searchParams.delete('tab');
+  url.searchParams.delete('invite');
+  url.searchParams.delete('reset');
+  const target = `${url.pathname}${url.search}`;
+  if (`${window.location.pathname}${window.location.search}` === target) return;
+  window.history.replaceState({ view: 'customers' }, '', target);
+}
 const careerPage: PageState & { status: string; branch: string; position: string; availability: string; q: string } = { status: '', branch: '', position: '', availability: '', q: '', limit: 25, offset: 0, sort: 'created_at' };
 const financePage: PageState & { status: string; q: string } = { status: '', q: '', limit: 25, offset: 0, sort: 'created_at' };
 let checkoutSessions: Array<Record<string, unknown>> = [];
@@ -2590,9 +2990,15 @@ async function loadCustomers(query = customerPage.q): Promise<void> {
     customerPage.q = query;
     customerPage.offset = 0;
   }
+  if (!preserveCustomerLocation) {
+    openCustomerId = '';
+    activeCustomer360 = null;
+    customer360State = null;
+  }
   const params = new URLSearchParams({
     q: customerPage.q,
     status: customerPage.status,
+    segment: customerPage.segment,
     limit: String(customerPage.limit),
     offset: String(customerPage.offset),
     sort: customerPage.sort,
@@ -2603,21 +3009,31 @@ async function loadCustomers(query = customerPage.q): Promise<void> {
   if (!list) return;
   if (detail) { detail.hidden = true; detail.innerHTML = ''; }
   renderPager(document.querySelector<HTMLElement>('[data-admin-customers-pagination]'), data, 'customers-page');
+  syncCustomerDirectoryUrl();
   if ((data.customers ?? []).length === 0) {
     const label =
       customerPage.status === 'deleted'
         ? 'No deleted or anonymized customer records match this view.'
         : customerPage.status === 'archived'
           ? 'No archived customers match this view.'
-          : customerPage.status === 'active'
-            ? 'No active customers match this search.'
-            : 'No customers match this search.';
+          : customerPage.segment
+            ? 'No customers match this filter and search.'
+            : customerPage.status === 'active'
+              ? 'No active customers match this search.'
+              : 'No customers match this search.';
     return renderEmpty(list, query ? 'No matching customers.' : label);
   }
-  list.innerHTML = `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Name</th><th>Status</th><th>Email</th><th>Phone</th><th>Properties</th><th>Branch</th><th></th></tr></thead><tbody>${(data.customers ?? []).map((customer) => {
+  const seeFinance = can('finance.read');
+  list.innerHTML = `<div class="admin-table-scroll"><table class="admin-table admin-customer-directory"><thead><tr><th>Customer</th><th>Status</th><th>Contact</th><th>Recurring</th><th>Next appointment</th>${seeFinance ? '<th>Balance</th>' : ''}<th>Branch</th><th></th></tr></thead><tbody>${(data.customers ?? []).map((customer) => {
     const name = [customer.first_name, customer.last_name].filter(Boolean).join(' ') || customer.company_name || 'Customer';
     const anonymized = name === 'Deleted Customer';
-    return `<tr><td>${esc(anonymized ? 'Anonymized customer record' : name)}</td><td><span class="admin-status">${esc(anonymized ? 'Deleted' : titleCase(String(customer.status ?? 'active')))}</span></td><td>${esc(anonymized ? 'Removed for privacy' : customer.email)}</td><td>${esc(anonymized ? 'Removed for privacy' : customer.phone)}</td><td>${esc(customer.property_count)}</td><td>${esc(customer.branch_name)}</td><td><button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(customer.id)}">Open</button></td></tr>`;
+    const recurring = String(customer.recurring_frequency ?? '');
+    const balance = Number(customer.balance_cents ?? 0);
+    const nextAppointment = String(customer.next_appointment_at ?? '');
+    const contact = anonymized
+      ? 'Removed for privacy'
+      : [String(customer.email ?? ''), String(customer.phone ?? '')].filter(Boolean).join(' · ') || 'Not recorded';
+    return `<tr><td><strong>${esc(anonymized ? 'Anonymized customer record' : name)}</strong></td><td><span class="admin-status">${esc(anonymized ? 'Deleted' : titleCase(String(customer.status ?? 'active')))}</span></td><td>${esc(contact)}</td><td>${recurring ? `<span class="admin-status">${esc(titleCase(recurring))}</span>` : '<span class="admin-muted">—</span>'}</td><td>${nextAppointment ? `${esc(dateTime(nextAppointment))}` : '<span class="admin-muted">—</span>'}</td>${seeFinance ? `<td>${balance > 0 ? `<span class="admin-error">${esc(money(balance))}</span>` : '<span class="admin-muted">$0.00</span>'}</td>` : ''}<td>${esc(customer.branch_name)}</td><td><button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(customer.id)}">Open</button></td></tr>`;
   }).join('')}</tbody></table></div>`;
   void loadCustomerOptions();
 }
@@ -3556,200 +3972,710 @@ async function reconcileChargeFromDialog(): Promise<void> {
   }
 }
 
-async function openCustomer(customerId: string): Promise<void> {
-  if (currentView !== 'customers') await loadView('customers');
-  const data = await api<Record<string, unknown>>(`/api/admin/customers?id=${encodeURIComponent(customerId)}`);
-  openCustomerId = customerId;
-  const detail = document.querySelector<HTMLElement>('[data-admin-customer-detail]');
-  if (!detail) {
-    setAppError('The customer file viewer is not available in this admin view. Open Customers and try again.');
-    return;
-  }
-  const customer = (data.customer ?? {}) as Record<string, unknown>;
-  const contacts = (data.contacts as Array<Record<string, unknown>>) ?? [];
-  const properties = (data.properties as Array<Record<string, unknown>>) ?? [];
-  const notes = (data.notes as Array<Record<string, unknown>>) ?? [];
-  const leads = (data.leads as Array<Record<string, unknown>>) ?? [];
-  const estimates = (data.estimates as Array<Record<string, unknown>>) ?? [];
-  const appointments = (data.appointments as Array<Record<string, unknown>>) ?? [];
-  const invoices = (data.invoices as Array<Record<string, unknown>>) ?? [];
-  const recurringPlans = (data.recurringPlans as Array<Record<string, unknown>>) ?? [];
-  const quickEstimates = (data.quickEstimates as Array<Record<string, unknown>>) ?? [];
-  const gifts = (data.gifts as Array<Record<string, unknown>>) ?? [];
-  const reviewState = (data.reviewState as Record<string, unknown> | null) ?? null;
-  const payments = (data.payments as Array<Record<string, unknown>>) ?? [];
-  const communications = (data.communications as Array<Record<string, unknown>>) ?? [];
-  const jobMedia = (data.jobMedia as Array<Record<string, unknown>>) ?? [];
-  const timeline = (data.timeline as Array<Record<string, unknown>>) ?? [];
-  const commercialProposals = (data.commercialProposals as Array<Record<string, unknown>>) ?? [];
-  const commercialContracts = (data.commercialContracts as Array<Record<string, unknown>>) ?? [];
-  const documentRequests = (data.signingRequests as Array<Record<string, unknown>> | undefined)?.length
-    ? (data.signingRequests as Array<Record<string, unknown>>)
-    : await api<{ requests?: Array<Record<string, unknown>> }>(
-        `/api/admin/documents?view=requests&customerId=${encodeURIComponent(customerId)}`,
-      ).then((result) => result.requests ?? []).catch(() => []);
-  const billingWorkspaceRaw =
-    data.billingWorkspace && typeof data.billingWorkspace === 'object'
-      ? (data.billingWorkspace as Record<string, unknown>)
-      : null;
-  const billingCustomerName =
-    [customer.first_name, customer.last_name].filter(Boolean).join(' ').trim() ||
-    String(customer.company_name ?? '') ||
-    'Customer';
-  openBillingContext = {
-    customerId,
-    customerName: billingCustomerName,
-    methods: Array.isArray(billingWorkspaceRaw?.paymentMethods)
-      ? (billingWorkspaceRaw?.paymentMethods as Array<Record<string, unknown>>)
-      : [],
-    authorizations: Array.isArray(billingWorkspaceRaw?.authorizations)
-      ? (billingWorkspaceRaw?.authorizations as Array<Record<string, unknown>>)
-      : [],
-    openInvoices: Array.isArray(billingWorkspaceRaw?.outstandingInvoices)
-      ? (billingWorkspaceRaw?.outstandingInvoices as Array<Record<string, unknown>>)
-      : [],
-    services: Array.isArray(billingWorkspaceRaw?.services)
-      ? (billingWorkspaceRaw?.services as Array<Record<string, unknown>>)
-      : [],
-    properties,
-    appointments,
+interface Customer360State {
+  customerId: string;
+  tab: Customer360TabId;
+  data: Partial<Record<Customer360TabId, Record<string, unknown>>>;
+  legacy?: Record<string, unknown>;
+}
+let customer360State: Customer360State | null = null;
+let customerActivityFilter = 'all';
+
+const CUSTOMER_360_TABS_UI: Array<{ id: Customer360TabId; label: string }> = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'activity', label: 'Activity' },
+  { id: 'schedule', label: 'Schedule & Plans' },
+  { id: 'jobs', label: 'Jobs' },
+  { id: 'billing', label: 'Billing & Payments' },
+  { id: 'documents', label: 'Documents' },
+  { id: 'properties', label: 'Properties' },
+  { id: 'notes', label: 'Notes & Files' },
+];
+
+function recordArray(value: unknown): Array<Record<string, unknown>> {
+  return Array.isArray(value) ? (value as Array<Record<string, unknown>>) : [];
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+}
+
+function isAnonymizedCustomer(customer: Record<string, unknown>): boolean {
+  return (
+    String(customer.first_name ?? '').trim().toLowerCase() === 'deleted' &&
+    String(customer.last_name ?? '').trim().toLowerCase() === 'customer'
+  );
+}
+
+function legacyCustomer360(legacy: Record<string, unknown>, tab: Customer360TabId): Record<string, unknown> {
+  const customer = asRecord(legacy.customer);
+  const contacts = recordArray(legacy.contacts);
+  const properties = recordArray(legacy.properties);
+  const appointments = recordArray(legacy.appointments);
+  const invoices = recordArray(legacy.invoices);
+  const payments = recordArray(legacy.payments);
+  const signingRequests = recordArray(legacy.signingRequests);
+  const recurringPlans = recordArray(legacy.recurringPlans);
+  const now = Date.now();
+  const nextAppointment =
+    appointments
+      .filter(
+        (appointment) =>
+          ['pending', 'confirmed', 'in_progress'].includes(String(appointment.status ?? '')) &&
+          Date.parse(String(appointment.start_at ?? '')) >= now,
+      )
+      .sort((left, right) => String(left.start_at ?? '').localeCompare(String(right.start_at ?? '')))[0] ??
+    null;
+  const activePlans = recurringPlans.filter((plan) => String(plan.status ?? '') === 'active');
+  const outstanding = invoices.filter(
+    (invoice) =>
+      Number(invoice.balance_cents ?? 0) > 0 &&
+      !['paid', 'void'].includes(String(invoice.status ?? '')),
+  );
+  const balanceCents = outstanding.reduce((sum, invoice) => sum + Number(invoice.balance_cents ?? 0), 0);
+  const pendingDocuments = signingRequests.filter((request) =>
+    ['pending', 'partially_signed', 'prepared', 'sent', 'viewed'].includes(String(request.status ?? '')),
+  ).length;
+  const auto = legacy.automaticPayments ? asRecord(legacy.automaticPayments) : null;
+  const canViewFinance = can('finance.read');
+  const header = {
+    nextAppointment,
+    recurring: {
+      activeCount: activePlans.length,
+      pausedCount: recurringPlans.filter((plan) => String(plan.status ?? '') === 'paused').length,
+      frequency: activePlans[0]?.frequency ?? null,
+      nextVisitDate: activePlans[0]?.next_visit_date ?? null,
+    },
+    pendingDocuments,
+    finance: canViewFinance
+      ? {
+          canView: true,
+          outstandingCount: outstanding.length,
+          outstandingBalanceCents: balanceCents,
+          overdueCount: outstanding.filter((invoice) => {
+            const due = String(invoice.due_date ?? '');
+            return due && Date.parse(due) < now;
+          }).length,
+        }
+      : { canView: false },
+    paymentReadiness: canViewFinance && auto
+      ? {
+          enabled: auto.enabled === true,
+          authorizationStatus: auto.authorizationStatus ?? 'unverified',
+          paymentMethodStatus: auto.paymentMethodStatus ?? 'missing',
+          ready: auto.ready === true,
+          collectionBlockedReason: auto.collectionBlockedReason ?? null,
+          prerequisites: Array.isArray(auto.prerequisites) ? auto.prerequisites : [],
+        }
+      : null,
   };
-  const automaticPaymentsHtml = billingWorkspaceCard(
-    customerId,
-    data.automaticPayments,
-    billingWorkspaceRaw,
-    {
-      customer,
-      contacts,
-      properties,
-      appointments,
+  const base: Record<string, unknown> = {
+    customer,
+    contacts,
+    propertiesSummary: properties,
+    header,
+    tab,
+  };
+  if (tab === 'overview') {
+    return {
+      ...base,
+      timeline: recordArray(legacy.timeline),
+      tasks: recordArray(legacy.tasks),
+      upcomingAppointments: appointments,
+      recurringPlans,
+      reviewState: legacy.reviewState ?? null,
+    };
+  }
+  if (tab === 'activity') {
+    return {
+      ...base,
+      timeline: recordArray(legacy.timeline),
+      tasks: recordArray(legacy.tasks),
+      communications: recordArray(legacy.communications),
+    };
+  }
+  if (tab === 'schedule') {
+    return { ...base, recurringPlans, appointments };
+  }
+  if (tab === 'jobs') {
+    return { ...base, appointments, jobMedia: recordArray(legacy.jobMedia) };
+  }
+  if (tab === 'billing') {
+    return {
+      ...base,
       invoices,
       payments,
-      documentRequests,
+      paymentAuthorizations: recordArray(legacy.paymentAuthorizations),
+      gifts: recordArray(legacy.gifts),
+      signingRequests,
+      documentRequests: signingRequests,
+      properties,
+      appointments,
       recurringPlans,
-    },
-  );
-  const benefitData = actor?.role === 'owner'
-    ? await api<{ entitlements?: Array<Record<string, unknown>>; history?: Array<Record<string, unknown>> }>(
-        `/api/admin/entitlements?customerId=${encodeURIComponent(customerId)}`,
-      ).catch(() => ({ entitlements: [], history: [] }))
-    : { entitlements: [], history: [] };
-  const activeBenefit = (benefitData.entitlements ?? []).find((entry) => entry.status === 'active');
-  const benefitsHtml = actor?.role === 'owner'
-    ? `<div class="admin-card" style="margin-top:1rem"><div class="admin-detail-head"><h3>Discounts &amp; Benefits</h3>${activeBenefit ? `<span class="admin-status">${esc(activeBenefit.code)} active · ${esc(activeBenefit.percent)}%</span>` : '<span class="admin-muted">No persistent benefit</span>'}</div><p class="admin-muted">Persistent benefits survive rebooking and recurring-plan regeneration. They never stack with Community Care.</p>${activeBenefit ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="benefit-remove" data-id="${esc(customerId)}" data-benefit-id="${esc(activeBenefit.id)}">Remove ${esc(activeBenefit.code)}</button></div>` : `<button class="btn btn--secondary btn--small" type="button" data-admin-action="benefit-preview" data-id="${esc(customerId)}" data-code="FRIENDS15">Preview FRIENDS15</button>`}<div data-customer-benefit-preview></div><h4>Benefit history</h4>${(benefitData.history ?? []).length ? (benefitData.history ?? []).slice(0, 10).map((entry) => `<div class="admin-record">${esc(entry.code)} · ${esc(titleCase(entry.action))} · ${esc(dateTime(entry.created_at))}</div>`).join('') : '<p class="admin-muted">No benefit history.</p>'}</div>`
-    : '';
-  const email = contacts.find((contact) => contact.kind === 'email')?.value ?? customer.email ?? '';
-  const phone = contacts.find((contact) => contact.kind === 'phone')?.value ?? customer.phone ?? '';
-  const anonymized =
-    String(customer.first_name ?? '').trim().toLowerCase() === 'deleted' &&
-    String(customer.last_name ?? '').trim().toLowerCase() === 'customer';
-  const obligationNow = Date.now();
-  customerObligations.set(customerId, {
-    appointments: appointments.filter((appointment) => {
-      const status = String(appointment.status ?? '');
-      const start = Date.parse(String(appointment.start_at ?? ''));
-      return ['pending', 'confirmed', 'in_progress'].includes(status) && Number.isFinite(start) && start >= obligationNow - 86_400_000;
-    }).length,
-    plans: recurringPlans.filter((plan) => ['active', 'paused'].includes(String(plan.status ?? ''))).length,
-    invoices: invoices.filter((invoice) => Number(invoice.balance_cents ?? 0) > 0 && !['paid', 'void'].includes(String(invoice.status ?? ''))).length,
-    documents: documentRequests.filter((request) =>
-      ['prepared', 'sent', 'viewed', 'partially_signed'].includes(String(request.status ?? '')),
-    ).length,
-  });
-  const reviewStatusLabels: Record<string, string> = {
-    never_invited: 'Never invited',
-    queued: 'Invitation queued',
-    sent: 'Invitation sent',
-    failed: 'Delivery failed',
-    unknown: 'Review status unknown',
-    reviewed: 'Confirmed reviewed',
-    do_not_ask: 'Do not ask again',
-    opted_out: 'Customer opted out',
+      automaticPayments: legacy.automaticPayments ?? null,
+      billingWorkspace: legacy.billingWorkspace ?? null,
+    };
+  }
+  if (tab === 'documents') {
+    return { ...base, signingRequests };
+  }
+  if (tab === 'properties') {
+    return { ...base, properties };
+  }
+  return {
+    ...base,
+    notes: recordArray(legacy.notes),
+    jobMedia: recordArray(legacy.jobMedia),
   };
-  const reviewStatus = String(reviewState?.status ?? 'never_invited');
-  const reviewLabel = reviewStatusLabels[reviewStatus] ?? 'Never invited';
-  const reviewInvitations = Number(reviewState?.invitation_count ?? 0);
-  const reviewCard = `<div class="admin-card" style="margin-top:1rem;">
-    <div class="admin-detail-head"><div><h3 style="margin:0;">Review relationship</h3><p class="admin-muted" style="margin:.25rem 0 0;">Tracked per customer so repeat cleanings do not generate repetitive review requests.</p></div><span class="admin-status">${esc(reviewLabel)}</span></div>
-    <dl class="admin-definition"><dt>Invitations sent</dt><dd>${esc(String(reviewInvitations))}</dd><dt>Last invited</dt><dd>${esc(reviewState?.last_invited_at ? dateTime(reviewState.last_invited_at) : '—')}</dd><dt>Marked reviewed</dt><dd>${esc(reviewState?.marked_reviewed_at ? dateTime(reviewState.marked_reviewed_at) : '—')}</dd></dl>
-    <div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-customer-quick="reviews">Manage review status</button></div>
-  </div>`;
+}
+
+const CUSTOMER_REVIEW_STATUS_LABELS: Record<string, string> = {
+  never_invited: 'Never invited',
+  queued: 'Invitation queued',
+  sent: 'Invitation sent',
+  failed: 'Delivery failed',
+  unknown: 'Review status unknown',
+  reviewed: 'Confirmed reviewed',
+  do_not_ask: 'Do not ask again',
+  opted_out: 'Customer opted out',
+};
+
+function customer360HeaderHtml(customerId: string, data: Record<string, unknown>): string {
+  const customer = asRecord(data.customer);
+  const contacts = recordArray(data.contacts);
+  const header = asRecord(data.header);
+  const anonymized = isAnonymizedCustomer(customer);
+  const name = anonymized
+    ? 'Anonymized customer record'
+    : [customer.first_name, customer.last_name].filter(Boolean).join(' ') ||
+      String(customer.company_name ?? '') ||
+      'Customer';
+  const email = String(contacts.find((contact) => contact.kind === 'email')?.value ?? customer.email ?? '');
+  const phone = String(contacts.find((contact) => contact.kind === 'phone')?.value ?? customer.phone ?? '');
+  const next = header.nextAppointment ? asRecord(header.nextAppointment) : null;
+  const recurring = asRecord(header.recurring);
+  const finance = asRecord(header.finance);
+  const readiness = header.paymentReadiness ? asRecord(header.paymentReadiness) : null;
+  const paymentReadyLabel = readiness
+    ? readiness.enabled === true
+      ? readiness.ready === true
+        ? 'Automatic payments on'
+        : 'Automatic payments on · action needed'
+      : readiness.authorizationStatus === 'verified'
+        ? 'Authorized · automatic off'
+        : 'Not ready'
+    : '';
+  const hasPendingDocs = Number(header.pendingDocuments ?? 0) > 0;
+  const actions = anonymized
+    ? ''
+    : `<button class="btn btn--ghost btn--small" type="button" data-customer-edit-btn>Edit customer</button>
+      <form class="admin-inline-form" data-form="customer-archive"><input type="hidden" name="customerId" value="${esc(customerId)}" /><input type="hidden" name="targetStatus" value="${customer.status === 'archived' ? 'active' : 'archived'}" /><button class="btn btn--ghost btn--small" type="submit">${customer.status === 'archived' ? 'Restore archived customer' : 'Archive customer'}</button></form>
+      ${actor?.role === 'owner' ? `<form class="admin-inline-form" data-form="customer-delete"><input type="hidden" name="customerId" value="${esc(customerId)}" /><button class="btn btn--danger btn--small" type="submit">Delete customer</button></form>` : ''}`;
   const quickActions = anonymized
     ? ''
-    : `<div class="admin-actions" style="flex-wrap:wrap;margin:.6rem 0 1rem;" data-customer-quick-actions>
+    : `<div class="admin-actions admin-customer-quick-actions" data-customer-quick-actions>
         <button class="btn btn--secondary btn--small" type="button" data-customer-quick="booking">New Booking</button>
         <button class="btn btn--ghost btn--small" type="button" data-customer-quick="completed">Record Completed Cleaning</button>
         <button class="btn btn--ghost btn--small" type="button" data-customer-quick="estimate">New Estimate</button>
         <button class="btn btn--ghost btn--small" type="button" data-customer-quick="invoice">Create Invoice</button>
         <button class="btn btn--ghost btn--small" type="button" data-customer-quick="agreement">Send Agreement</button>
+        <button class="btn btn--ghost btn--small" type="button" data-customer-quick="task">Add Task</button>
         <button class="btn btn--ghost btn--small" type="button" data-customer-quick="commercial-packet">Send Commercial Sales Packet</button>
         ${email ? `<a class="btn btn--ghost btn--small" href="mailto:${esc(email)}">Email Customer</a>` : ''}
         ${phone ? `<a class="btn btn--ghost btn--small" href="tel:${esc(String(phone).replace(/[^0-9+]/g, ''))}">Call Customer</a>` : ''}
       </div>`;
-  detail.hidden = false;
-  detail.innerHTML = `<div class="admin-card">
-    <div class="admin-detail-head"><h2 class="admin-section-title">${esc(anonymized ? 'Anonymized customer record' : [customer.first_name, customer.last_name].filter(Boolean).join(' ') || customer.company_name || 'Customer')}</h2><div class="admin-actions">${anonymized ? '' : `<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-edit">Edit Customer</button><form class="admin-inline-form" data-form="customer-archive"><input type="hidden" name="customerId" value="${esc(customerId)}" /><input type="hidden" name="targetStatus" value="${customer.status === 'archived' ? 'active' : 'archived'}" /><button class="btn btn--ghost btn--small" type="submit">${customer.status === 'archived' ? 'Restore Archived Customer' : 'Archive Customer'}</button></form>`}${actor?.role === 'owner' && !anonymized ? `<form class="admin-inline-form" data-form="customer-delete"><input type="hidden" name="customerId" value="${esc(customerId)}" /><button class="btn btn--danger btn--small" type="submit">Delete Customer</button></form>` : ''}<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-close">Close</button></div></div>
-    ${quickActions}
-    <dl class="admin-definition"><dt>Status</dt><dd>${esc(anonymized ? 'Deleted and anonymized' : customer.status)}</dd>${customer.archived_at ? `<dt>Archived / deleted</dt><dd>${esc(dateTime(customer.archived_at))}</dd>` : ''}<dt>Branch</dt><dd>${esc(customer.branch_name)}</dd><dt>Source</dt><dd>${esc(customer.source)}</dd><dt>Contacts</dt><dd>${anonymized ? 'Removed for privacy' : contacts.map((contact) => `${esc(titleCase(contact.kind))}: ${esc(contact.value)}`).join('<br />') || '—'}</dd></dl>
-    <h3>Contact management</h3>
-    <div class="admin-record">
-      <p class="admin-muted">View the stored values privately. Select one primary email and one primary telephone; the other contacts remain secondary. Correct malformed values without selecting a new primary.</p>
-      ${contacts.map((contact) => `<div class="admin-record"><strong>${esc(titleCase(contact.kind))}</strong>: ${esc(contact.value)}${Number(contact.is_primary) === 1 ? ' <span class="admin-status">Primary</span>' : ''}${can('customer.write') ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="contact-primary" data-id="${esc(customerId)}" data-contact-id="${esc(contact.id)}">Select as primary</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="contact-correct" data-id="${esc(customerId)}" data-contact-id="${esc(contact.id)}" data-contact-kind="${esc(contact.kind)}" data-contact-value="${esc(contact.value)}">Correct value</button></div>` : ''}</div>`).join('') || '<p class="admin-muted">No contacts recorded.</p>'}
+  return `<div class="admin-card admin-customer-header" data-customer-header>
+    <div class="admin-detail-head">
+      <div>
+        <h2 class="admin-section-title">${esc(name)}</h2>
+        <p class="admin-customer-header__meta"><span class="admin-status">${esc(anonymized ? 'Deleted' : titleCase(String(customer.status ?? 'active')))}</span>${customer.branch_name ? ` <span class="admin-status">${esc(String(customer.branch_name))}</span>` : ''}${customer.archived_at ? ` <span class="admin-muted">Archived ${esc(dateTime(customer.archived_at))}</span>` : ''}</p>
+        <p class="admin-muted">${anonymized ? 'Identifiers removed for privacy.' : `${email ? `Email: ${esc(email)}` : ''}${email && phone ? ' · ' : ''}${phone ? `Phone: ${esc(String(phone))}` : ''}${!email && !phone ? 'No contact details recorded.' : ''}`}</p>
+      </div>
+      <div class="admin-actions">${actions}<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-close">Close</button></div>
     </div>
-    <h3>Properties</h3>
-    ${properties.map((property) => `<div class="admin-record"><strong>${esc(property.label)}${Number(property.is_primary) === 1 ? ' · Primary' : ''}</strong>${propertyProfileSummary(property)}<details class="admin-detail-toggle"><summary>Edit property</summary><form class="admin-form" style="max-width:none" data-form="property-update"><input type="hidden" name="customerId" value="${esc(customerId)}" /><input type="hidden" name="propertyId" value="${esc(property.id)}" />${propertyFields(property)}<label>Status <select name="status"><option value="active"${property.status !== 'archived' ? ' selected' : ''}>Active</option><option value="archived"${property.status === 'archived' ? ' selected' : ''}>Archived</option></select></label><button class="btn btn--secondary btn--small" type="submit">Save property</button></form></details></div>`).join('') || '<p class="admin-muted">No properties.</p>'}
-    <details class="admin-detail-toggle"><summary>Add a property</summary><form class="admin-form" style="max-width:none" data-form="property-add"><input type="hidden" name="customerId" value="${esc(customerId)}" />${propertyFields({})}<button class="btn btn--secondary btn--small" type="submit">Add property</button></form></details>
-    <h3>Commercial proposals and contracts</h3>
-    ${
-      commercialProposals.length
-        ? commercialProposals
-            .map(
-              (proposal) => `<div class="admin-record"><p><strong>${esc(proposal.proposal_number)}</strong> · ${esc(proposal.title)} · ${esc(titleCase(String(proposal.status ?? '')))}</p><p class="admin-muted">Recurring ${esc(money(proposal.recurring_total_cents))} · first invoice ${esc(money(proposal.first_invoice_total_cents))}${proposal.expiration_date ? ` · expires ${esc(proposal.expiration_date)}` : ''}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="commercial-proposal-open" data-id="${esc(proposal.id)}">Open proposal</button></div></div>`,
-            )
-            .join('')
-        : '<p class="admin-muted">No commercial proposals.</p>'
-    }
-    ${
-      commercialContracts.length
-        ? `<p class="admin-muted">Contracts: ${commercialContracts
-            .map(
-              (contract) => `${esc(titleCase(String(contract.status ?? '')))} ${esc(contract.billing_frequency)} (${esc(money(contract.recurring_total_cents))}, next ${esc(contract.next_invoice_date || '—')})`,
-            )
-            .join('; ')}</p>`
-        : ''
-    }
-    <h3>Jobs</h3>
-    ${appointments.length ? appointments.map((appointment) => `<div class="admin-record"><p><strong>${esc(appointment.reference)}</strong> · ${esc(titleCase(String(appointment.status ?? '')))} · ${esc(dateTime(appointment.start_at))}</p><p class="admin-muted">${esc(jobMedia.filter((media) => String(media.appointment_id) === String(appointment.id)).length)} photo(s) linked</p><div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-admin-action="job-open" data-id="${esc(appointment.id)}">Open Job File</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="job-invoice-open" data-id="${esc(appointment.id)}">${invoices.some((invoice) => String(invoice.appointment_id) === String(appointment.id)) ? 'Open Invoice' : 'Create Invoice'}</button></div></div>`).join('') : '<p class="admin-muted">No jobs are recorded.</p>'}
-    <h3 data-billing-see-history>Payments</h3>
-    ${payments.length ? payments.map((payment) => `<div class="admin-record"><p><strong>${esc(money(payment.amount_cents))}</strong> · ${esc(titleCase(String(payment.status ?? '')))} · ${esc(titleCase(String(payment.provider ?? '')))}${Number(payment.tip_cents ?? 0) > 0 ? ` · ${esc(money(payment.tip_cents))} gratuity` : ''}</p><p class="admin-muted">${esc(dateTime(payment.received_at || payment.created_at))}${payment.invoice_id ? ` · invoice ${esc(payment.invoice_id)}` : ''}</p>${payment.invoice_id ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(payment.invoice_id)}">Open Invoice</button></div>` : ''}</div>`).join('') : '<p class="admin-muted">No payments are recorded.</p>'}
-    ${automaticPaymentsHtml}
-    <h3>Communications</h3>
-    ${communications.length ? communications.map((message) => `<div class="admin-record"><p><strong>${esc(titleCase(String(message.channel ?? '')))} ${esc(titleCase(String(message.direction ?? '')))}</strong> · ${esc(titleCase(String(message.status ?? '')))}</p><p class="admin-muted">${esc(message.subject || message.template || '')} · ${esc(dateTime(message.created_at))}</p></div>`).join('') : '<p class="admin-muted">No customer communications are recorded.</p>'}
-    ${benefitsHtml}
-    ${anonymized ? '' : reviewCard}
-    <h3>Activity timeline</h3>
-    ${timeline.length ? `<div class="admin-history">${timeline.map((event) => {
-      const actions = [
-        event.appointmentId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="job-open" data-id="${esc(event.appointmentId)}">Job</button>` : '',
-        event.invoiceId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(event.invoiceId)}">Invoice</button>` : '',
-        event.requestId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(event.requestId)}">Agreement</button>` : '',
-        event.leadId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="lead-open" data-id="${esc(event.leadId)}">Inquiry</button>` : '',
-      ].filter(Boolean).join('');
-      return `<div class="admin-record"><p><strong>${esc(event.title)}</strong> <span class="admin-muted">· ${esc(dateTime(event.at))}</span></p><p class="admin-muted">${esc(event.detail)}</p>${actions ? `<div class="admin-actions">${actions}</div>` : ''}</div>`;
-    }).join('')}</div>` : '<p class="admin-muted">No activity is recorded yet.</p>'}
-    <h3>History</h3><div class="admin-history">${leads.length ? `<p><strong>Requests:</strong> ${leads.map((lead) => `${esc(lead.request_type)} (${esc(lead.status)})`).join(', ')}</p>` : ''}${estimates.length ? `<p><strong>Estimates:</strong> ${estimates.map((estimate) => `${esc(estimate.quote_reference)} (${money(estimate.total_cents)})`).join(', ')}</p>` : ''}${appointments.length ? `<p><strong>Appointments:</strong> ${appointments.map((appointment) => `${esc(appointment.reference)} (${esc(appointment.status)})`).join(', ')}</p>` : ''}${recurringPlans.length ? `<p><strong>Recurring plans:</strong> ${recurringPlans.map((plan) => `${esc(titleCase(plan.frequency))} (${esc(plan.status)})`).join(', ')}</p>` : ''}${invoices.length ? `<p><strong>Invoices:</strong> ${invoices.map((invoice) => `${esc(invoice.number)} (${money(invoice.balance_cents)} balance)`).join(', ')}</p>` : ''}</div>
-    <h3>Quick Estimates</h3>${quickEstimates.length ? quickEstimates.map((estimate) => `<div class="admin-record"><p><strong>${esc(titleCase(estimate.engine))}</strong> · ${money(estimate.total_cents)} · ${esc(titleCase(estimate.status))}</p><p class="admin-muted">${esc(estimate.address_text || 'Address not recorded')} · ${esc(dateTime(estimate.created_at))}${estimate.converted_request_id ? ` · Converted to ${esc(estimate.converted_request_id)}` : ''}</p></div>`).join('') : '<p class="admin-muted">No Quick Estimates recorded.</p>'}
-    <h3>Gift certificates</h3>${gifts.length ? gifts.map((gift) => `<div class="admin-record"><p><strong>${esc(gift.code)}</strong> · ${esc(titleCase(gift.status))} · ${money(gift.balance_cents)} remaining</p><p class="admin-muted">${esc(titleCase(gift.role))} · ${money(gift.value_cents)} original value · ${esc(dateTime(gift.created_at))}</p></div>`).join('') : '<p class="admin-muted">No gift certificates for this customer.</p>'}
-    <h3>Documents &amp; agreements</h3>${documentRequests.length ? documentRequests.map((request) => `<div class="admin-record"><p><strong>${esc(request.packet_name || request.bundle_code || 'Agreement')}</strong> — ${esc(titleCase(request.status))}</p><p class="admin-muted">Signed ${esc(request.signed_count)} · Awaiting verification ${esc(request.awaiting_verification)} · ${esc(dateTime(request.created_at))}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(request.id)}">Open agreement</button></div></div>`).join('') : '<p class="admin-muted">No signing requests recorded.</p>'}
-    <h3>Notes</h3>${notes.map((note) => `<div class="admin-record"><p>${esc(note.body)}</p><p class="admin-muted">${esc(dateTime(note.created_at))}</p></div>`).join('') || '<p class="admin-muted">No notes.</p>'}
-    <form class="admin-form" data-form="note-add" style="max-width:none;"><input type="hidden" name="customerId" value="${esc(customerId)}" /><label>Add note <textarea name="body" rows="3" required></textarea></label><button class="btn btn--secondary btn--small" type="submit">Add note</button></form>
-    <details class="admin-detail-toggle" data-customer-edit><summary>Edit customer</summary>${customerForm({ ...customer, email, phone })}</details>
-    ${actor?.role === 'owner' && !anonymized ? `<details class="admin-detail-toggle"><summary>Privacy erasure (irreversible)</summary><p class="admin-muted">Use only for a verified legal or privacy erasure request. Ordinary removal from active operations is the Delete action, which archives the customer and preserves their history.</p><form class="admin-form" data-form="customer-erase" style="max-width:none"><input type="hidden" name="customerId" value="${esc(customerId)}" /><p class="admin-error">This permanently deletes identifiers or anonymizes retained financial and signed history. It cannot be undone.</p><button class="btn btn--danger btn--small" type="submit">Permanently erase identifiers</button></form></details>` : ''}
+    ${quickActions}
+    <div class="admin-customer-facts">
+      <div><span class="admin-muted">Next appointment</span><strong>${next ? `${esc(shortDate(next.start_at, next.branch_id))} · ${esc(timeOnly(next.start_at, next.branch_id))}` : 'None scheduled'}</strong></div>
+      <div><span class="admin-muted">Recurring service</span><strong>${Number(recurring.activeCount ?? 0) > 0 ? `${esc(titleCase(recurring.frequency))}${recurring.nextVisitDate ? ` · next ${esc(shortDate(recurring.nextVisitDate))}` : ''}` : Number(recurring.pausedCount ?? 0) > 0 ? 'Paused plan' : 'None'}</strong></div>
+      ${finance.canView ? `<div><span class="admin-muted">Outstanding balance</span><strong>${esc(money(finance.outstandingBalanceCents ?? 0))}</strong>${Number(finance.overdueCount ?? 0) > 0 ? `<span class="admin-error">${esc(String(finance.overdueCount))} overdue</span>` : ''}</div>` : ''}
+      ${readiness ? `<div><span class="admin-muted">Payment readiness</span><strong>${esc(paymentReadyLabel)}</strong><span class="admin-muted">Authorization ${esc(titleCase(readiness.authorizationStatus ?? 'unverified'))}</span></div>` : ''}
+      <div><span class="admin-muted">Pending documents</span><strong>${hasPendingDocs ? `${esc(String(header.pendingDocuments))} awaiting` : '0'}</strong></div>
+    </div>
   </div>`;
-  if (!can('customer.write')) {
-    for (const form of detail.querySelectorAll<HTMLElement>('[data-form]')) form.hidden = true;
+}
+
+function customer360TabsHtml(tab: Customer360TabId): string {
+  return `<div class="admin-customer-tabs" role="tablist" aria-label="Customer workspace">
+    ${CUSTOMER_360_TABS_UI.map(
+      (entry) =>
+        `<button type="button" role="tab" id="customer-tab-${entry.id}" aria-selected="${String(entry.id === tab)}" aria-controls="customer-tabpanel" tabindex="${entry.id === tab ? '0' : '-1'}" data-customer-tab="${entry.id}">${esc(entry.label)}</button>`,
+    ).join('')}
+  </div>`;
+}
+
+function customerTimelineHtml(events: Array<Record<string, unknown>>, emptyText = 'No activity is recorded yet.'): string {
+  if (events.length === 0) return `<p class="admin-muted">${esc(emptyText)}</p>`;
+  return `<div class="admin-history">${events
+    .map((event) => {
+      const actions = [
+        event.appointmentId
+          ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="job-open" data-id="${esc(event.appointmentId)}">Job</button>`
+          : '',
+        event.invoiceId
+          ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(event.invoiceId)}">Invoice</button>`
+          : '',
+        event.requestId
+          ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(event.requestId)}">Agreement</button>`
+          : '',
+        event.leadId
+          ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="lead-open" data-id="${esc(event.leadId)}">Inquiry</button>`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('');
+      return `<div class="admin-record admin-activity-event" data-activity-kind="${esc(event.kind)}"><p><strong>${esc(event.title)}</strong> <span class="admin-muted">· ${esc(dateTime(event.at))}</span></p><p class="admin-muted">${esc(event.detail)}</p>${actions ? `<div class="admin-actions">${actions}</div>` : ''}</div>`;
+    })
+    .join('')}</div>`;
+}
+
+const CUSTOMER_ACTIVITY_FILTERS: Array<{ id: string; label: string; kinds: string[] }> = [
+  { id: 'all', label: 'All', kinds: [] },
+  { id: 'communication', label: 'Communications', kinds: ['communication'] },
+  { id: 'financial', label: 'Financial', kinds: ['invoice', 'payment', 'tip'] },
+  { id: 'documents', label: 'Documents', kinds: ['agreement', 'review'] },
+  { id: 'jobs', label: 'Jobs', kinds: ['job', 'photo'] },
+  { id: 'tasks', label: 'Tasks', kinds: ['task'] },
+];
+
+function renderCustomerActivityList(events: Array<Record<string, unknown>>): void {
+  const target = document.querySelector<HTMLElement>('[data-customer-activity-list]');
+  if (!target) return;
+  const filter = CUSTOMER_ACTIVITY_FILTERS.find((entry) => entry.id === customerActivityFilter);
+  const filtered =
+    !filter || filter.kinds.length === 0
+      ? events
+      : events.filter((event) => filter.kinds.includes(String(event.kind ?? '')));
+  target.innerHTML = customerTimelineHtml(filtered, 'No activity matches this filter.');
+}
+
+function customerOverviewTabHtml(customerId: string, data: Record<string, unknown>): string {
+  const customer = asRecord(data.customer);
+  const contacts = recordArray(data.contacts);
+  const properties = recordArray(data.propertiesSummary);
+  const timeline = recordArray(data.timeline);
+  const tasks = recordArray(data.tasks);
+  const recurringPlans = recordArray(data.recurringPlans).filter((plan) =>
+    ['active', 'paused'].includes(String(plan.status ?? '')),
+  );
+  const upcoming = recordArray(data.upcomingAppointments).slice(0, 3);
+  const reviewState = data.reviewState ? asRecord(data.reviewState) : null;
+  const anonymized = isAnonymizedCustomer(customer);
+  const canWrite = can('customer.write');
+  const email = String(contacts.find((contact) => contact.kind === 'email')?.value ?? customer.email ?? '');
+  const phone = String(contacts.find((contact) => contact.kind === 'phone')?.value ?? customer.phone ?? '');
+  const reviewStatus = String(reviewState?.status ?? 'never_invited');
+  const reviewCard =
+    !anonymized && reviewState
+      ? `<div class="admin-card"><h3>Review relationship</h3><p class="admin-muted">Tracked per customer so repeat cleanings do not generate repetitive review requests.</p><p><span class="admin-status">${esc(CUSTOMER_REVIEW_STATUS_LABELS[reviewStatus] ?? 'Never invited')}</span> <span class="admin-muted">${esc(String(reviewState.invitation_count ?? 0))} invitation(s)</span></p><p class="admin-muted">Last invited: ${esc(reviewState.last_invited_at ? dateTime(reviewState.last_invited_at) : '—')} · Marked reviewed: ${esc(reviewState.marked_reviewed_at ? dateTime(reviewState.marked_reviewed_at) : '—')}</p><div class="admin-actions"><button class="btn btn--secondary btn--small" type="button" data-customer-quick="reviews">Manage review status</button></div></div>`
+      : '';
+  const contactCard = anonymized
+    ? ''
+    : `<div class="admin-card"><h3>Contacts</h3><p class="admin-muted">View stored values privately. Select one primary email and one primary telephone; the other contacts remain secondary.</p>${contacts
+        .map(
+          (contact) =>
+            `<div class="admin-record"><strong>${esc(titleCase(contact.kind))}</strong>: ${esc(contact.value)}${Number(contact.is_primary) === 1 ? ' <span class="admin-status">Primary</span>' : ''}${canWrite ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="contact-primary" data-id="${esc(customerId)}" data-contact-id="${esc(contact.id)}">Select as primary</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="contact-correct" data-id="${esc(customerId)}" data-contact-id="${esc(contact.id)}" data-contact-kind="${esc(contact.kind)}" data-contact-value="${esc(contact.value)}">Correct value</button></div>` : ''}</div>`,
+        )
+        .join('') || '<p class="admin-muted">No contacts recorded.</p>'}</div>`;
+  return `<div class="admin-customer-overview-grid">
+      <div class="admin-customer-overview-column">
+        <div class="admin-card">
+          <div class="admin-detail-head"><h3>Service snapshot</h3><button class="btn btn--ghost btn--small" type="button" data-customer-tab-jump="properties">View properties</button></div>
+          ${properties.length ? properties.map((property) => `<div class="admin-record"><p><strong>${esc(property.label || 'Service property')}${Number(property.is_primary) === 1 ? ' · Primary' : ''}</strong></p><p class="admin-muted">${esc([property.line1, property.line2, property.city, property.state, property.postal_code].filter(Boolean).join(', '))}</p></div>`).join('') : '<p class="admin-muted">No properties are recorded.</p>'}
+          <h4>Recurring plans</h4>
+          ${recurringPlans.length ? recurringPlans.map((plan) => `<div class="admin-record"><p><strong>${esc(titleCase(plan.frequency))}</strong> <span class="admin-status">${esc(titleCase(plan.status))}</span></p><p class="admin-muted">${esc(money(plan.ongoing_price_cents ?? 0))} per visit${plan.next_visit_date ? ` · next ${esc(shortDate(plan.next_visit_date))}` : ''}</p></div>`).join('') : '<p class="admin-muted">No active recurring plan.</p>'}
+          <h4>Upcoming</h4>
+          ${upcoming.length ? upcoming.map((appointment) => appointmentRowHtml(appointment, { showDate: true })).join('') : '<p class="admin-muted">No upcoming appointments.</p>'}
+        </div>
+        ${contactCard}
+        ${reviewCard}
+      </div>
+      <div class="admin-customer-overview-column">
+        <div class="admin-card">
+          <div class="admin-detail-head"><h3>Tasks</h3><span class="admin-muted">${tasks.length} recorded</span></div>
+          ${!anonymized && canWrite ? `<form class="admin-inline-form admin-task-quick-form" data-task-customer-form="${esc(customerId)}"><input type="hidden" name="customerId" value="${esc(customerId)}" /><label class="admin-task-quick-form__title">New task <input name="title" type="text" maxlength="200" placeholder="Follow up with customer…" required /></label><label>Due <input name="dueDate" type="date" /></label><button class="btn btn--secondary btn--small" type="submit">Add task</button></form>` : ''}
+          <div data-customer-tasks style="margin-top:.75rem;"></div>
+        </div>
+      </div>
+    </div>
+    <div class="admin-card" style="margin-top:1rem;">
+      <div class="admin-detail-head"><h3>Activity timeline</h3><button class="btn btn--ghost btn--small" type="button" data-customer-tab-jump="activity">Open full activity</button></div>
+      ${customerTimelineHtml(timeline.slice(0, 8))}
+    </div>
+    ${canWrite && !anonymized ? `<details class="admin-detail-toggle" data-customer-edit><summary>Edit customer</summary>${customerForm({ ...customer, email, phone })}</details>` : ''}
+    ${actor?.role === 'owner' && !anonymized ? `<details class="admin-detail-toggle"><summary>Privacy erasure (irreversible)</summary><p class="admin-muted">Use only for a verified legal or privacy erasure request. Ordinary removal from active operations is the Archive action, which preserves history.</p><form class="admin-form" data-form="customer-erase" style="max-width:none"><input type="hidden" name="customerId" value="${esc(customerId)}" /><p class="admin-error">This permanently deletes identifiers or anonymizes retained financial and signed history. It cannot be undone.</p><button class="btn btn--danger btn--small" type="submit">Permanently erase identifiers</button></form></details>` : ''}`;
+}
+
+function customerActivityTabHtml(data: Record<string, unknown>): string {
+  const timeline = recordArray(data.timeline);
+  const communications = recordArray(data.communications);
+  return `<div class="admin-card">
+      <div class="admin-detail-head"><h3>Activity timeline</h3><span class="admin-muted">${timeline.length} event(s)</span></div>
+      <div class="admin-activity-filters" role="group" aria-label="Filter activity">${CUSTOMER_ACTIVITY_FILTERS.map((entry) => `<button type="button" class="btn btn--${customerActivityFilter === entry.id ? 'secondary' : 'ghost'} btn--small" data-activity-filter="${entry.id}">${esc(entry.label)}</button>`).join('')}</div>
+      <div data-customer-activity-list></div>
+    </div>
+    <div class="admin-card" style="margin-top:1rem;">
+      <h3>Communications</h3>
+      <p class="admin-muted">Provider acceptance and delivery records. Provider acceptance is not proof the customer opened or received the message.</p>
+      ${communications.length ? communications.map((message) => `<div class="admin-record"><p><strong>${esc(titleCase(message.channel))} ${esc(titleCase(message.direction))}</strong> <span class="admin-status">${esc(titleCase(message.status))}</span></p><p class="admin-muted">${esc(message.subject || message.template || 'No subject recorded')} · ${esc(dateTime(message.created_at))}</p>${message.appointment_id ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="job-open" data-id="${esc(message.appointment_id)}">Open job</button></div>` : ''}</div>`).join('') : '<p class="admin-muted">No customer communications are recorded.</p>'}
+    </div>`;
+}
+
+function customerScheduleTabHtml(data: Record<string, unknown>): string {
+  const plans = recordArray(data.recurringPlans);
+  const appointments = recordArray(data.appointments);
+  const now = Date.now();
+  const upcoming = appointments
+    .filter(
+      (appointment) =>
+        ['pending', 'confirmed', 'in_progress'].includes(String(appointment.status ?? '')) &&
+        Date.parse(String(appointment.start_at ?? '')) >= now,
+    )
+    .sort((left, right) => String(left.start_at ?? '').localeCompare(String(right.start_at ?? '')));
+  const history = appointments
+    .filter((appointment) => !upcoming.includes(appointment))
+    .sort((left, right) => String(right.start_at ?? '').localeCompare(String(left.start_at ?? '')));
+  return `<div class="admin-card">
+      <div class="admin-detail-head"><h3>Recurring plans</h3><button class="btn btn--ghost btn--small" type="button" data-admin-action="overview-open" data-view="recurring">Manage recurring plans</button></div>
+      ${plans.length ? plans.map((plan) => `<div class="admin-record"><p><strong>${esc(titleCase(plan.frequency))}</strong> <span class="admin-status">${esc(titleCase(plan.status))}</span></p><p class="admin-muted">${esc(money(plan.ongoing_price_cents ?? 0))} per visit${plan.next_visit_date ? ` · next ${esc(shortDate(plan.next_visit_date))}` : ''}${plan.start_date ? ` · started ${esc(shortDate(plan.start_date))}` : ''}</p></div>`).join('') : '<p class="admin-muted">No recurring service plans recorded.</p>'}
+    </div>
+    <div class="admin-card" style="margin-top:1rem;">
+      <div class="admin-detail-head"><h3>Upcoming appointments</h3><button class="btn btn--ghost btn--small" type="button" data-admin-action="overview-open" data-view="calendar">Open calendar</button></div>
+      ${upcoming.length ? upcoming.map((appointment) => appointmentRowHtml(appointment, { showDate: true })).join('') : '<p class="admin-muted">No upcoming appointments.</p>'}
+    </div>
+    <div class="admin-card" style="margin-top:1rem;">
+      <h3>Appointment history</h3>
+      ${history.length ? history.slice(0, 30).map((appointment) => appointmentRowHtml(appointment, { showDate: true })).join('') : '<p class="admin-muted">No past appointments recorded.</p>'}
+    </div>`;
+}
+
+function customerJobsTabHtml(data: Record<string, unknown>): string {
+  const appointments = recordArray(data.appointments);
+  const media = recordArray(data.jobMedia);
+  const photoCountFor = (appointment: Record<string, unknown>): number => {
+    if (appointment.photo_count !== undefined && appointment.photo_count !== null) {
+      return Number(appointment.photo_count) || 0;
+    }
+    return media.filter((item) => String(item.appointment_id ?? '') === String(appointment.id ?? '')).length;
+  };
+  return `<div class="admin-card">
+      <div class="admin-detail-head"><h3>Jobs</h3><span class="admin-muted">${appointments.length} recorded</span></div>
+      ${appointments.length ? appointments.map((appointment) => {
+        const photos = photoCountFor(appointment);
+        const customer = [appointment.first_name, appointment.last_name].filter(Boolean).join(' ');
+        return `<div class="admin-record">
+          <p><strong>${esc(appointment.reference ?? 'Job')}</strong> <span class="admin-status">${esc(titleCase(appointment.status ?? ''))}</span>${Number(appointment.staffing_pending) === 1 ? ' <span class="admin-status admin-status--warn">Staffing needed</span>' : ''}</p>
+          <p class="admin-muted">${esc(dateTime(appointment.start_at, appointment.branch_id))}${customer ? ` · ${esc(customer)}` : ''} · ${esc(String(appointment.service_name || 'Cleaning'))} · ${esc(String(appointment.assigned_names || 'Unassigned'))} · ${esc(String(photos))} photo(s)</p>
+          <div class="admin-actions">
+            <button class="btn btn--secondary btn--small" type="button" data-admin-action="job-open" data-id="${esc(appointment.id ?? '')}">Open Job File</button>
+            <button class="btn btn--ghost btn--small" type="button" data-admin-action="job-invoice-open" data-id="${esc(appointment.id ?? '')}">${appointment.invoice_id || appointment.invoice_number ? 'Open Invoice' : 'Create Invoice'}</button>
+          </div>
+        </div>`;
+      }).join('') : '<p class="admin-muted">No jobs are recorded.</p>'}
+    </div>
+    <div class="admin-card" style="margin-top:1rem;">
+      <h3>Photos and files</h3>
+      ${media.length ? media.map((item) => `<div class="admin-record"><p><strong>Photo added</strong> · ${esc(titleCase(item.kind ?? 'photo'))}</p><p class="admin-muted">${esc(dateTime(item.created_at))}</p>${item.appointment_id ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="job-open" data-id="${esc(item.appointment_id)}">Open job</button></div>` : ''}</div>`).join('') : '<p class="admin-muted">No photos or files are linked yet.</p>'}
+    </div>`;
+}
+
+async function loadCustomerBenefits(customerId: string): Promise<void> {
+  const container = document.querySelector<HTMLElement>('[data-customer-benefits]');
+  if (!container || actor?.role !== 'owner') return;
+  try {
+    const benefitData = await api<{ entitlements?: Array<Record<string, unknown>>; history?: Array<Record<string, unknown>> }>(
+      `/api/admin/entitlements?customerId=${encodeURIComponent(customerId)}`,
+    );
+    const activeBenefit = (benefitData.entitlements ?? []).find((entry) => entry.status === 'active');
+    container.innerHTML = `<div class="admin-card"><div class="admin-detail-head"><h3>Discounts &amp; Benefits</h3>${activeBenefit ? `<span class="admin-status">${esc(activeBenefit.code)} active · ${esc(activeBenefit.percent)}%</span>` : '<span class="admin-muted">No persistent benefit</span>'}</div><p class="admin-muted">Persistent benefits survive rebooking and recurring-plan regeneration. They never stack with Community Care.</p>${activeBenefit ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="benefit-remove" data-id="${esc(customerId)}" data-benefit-id="${esc(activeBenefit.id)}">Remove ${esc(activeBenefit.code)}</button></div>` : `<button class="btn btn--secondary btn--small" type="button" data-admin-action="benefit-preview" data-id="${esc(customerId)}" data-code="FRIENDS15">Preview FRIENDS15</button>`}<div data-customer-benefit-preview></div><h4>Benefit history</h4>${(benefitData.history ?? []).length ? (benefitData.history ?? []).slice(0, 10).map((entry) => `<div class="admin-record">${esc(entry.code)} · ${esc(titleCase(entry.action))} · ${esc(dateTime(entry.created_at))}</div>`).join('') : '<p class="admin-muted">No benefit history.</p>'}</div>`;
+  } catch {
+    container.innerHTML = '';
   }
 }
+
+function customerBillingTabHtml(customerId: string, data: Record<string, unknown>): string {
+  const customer = asRecord(data.customer);
+  const contacts = recordArray(data.contacts);
+  const properties = recordArray(data.properties);
+  const appointments = recordArray(data.appointments);
+  const invoices = recordArray(data.invoices);
+  const payments = recordArray(data.payments);
+  const documentRequests = recordArray(data.documentRequests ?? data.signingRequests);
+  const recurringPlans = recordArray(data.recurringPlans);
+  const gifts = recordArray(data.gifts);
+  openBillingContext = {
+    customerId,
+    customerName:
+      [customer.first_name, customer.last_name].filter(Boolean).join(' ').trim() ||
+      String(customer.company_name ?? '') ||
+      'Customer',
+    methods: recordArray(asRecord(data.billingWorkspace).paymentMethods),
+    authorizations: recordArray(asRecord(data.billingWorkspace).authorizations),
+    openInvoices: recordArray(asRecord(data.billingWorkspace).outstandingInvoices),
+    services: recordArray(asRecord(data.billingWorkspace).services),
+    properties,
+    appointments,
+  };
+  const workspaceHtml = billingWorkspaceCard(customerId, data.automaticPayments, data.billingWorkspace, {
+    customer,
+    contacts,
+    properties,
+    appointments,
+    invoices,
+    payments,
+    documentRequests,
+    recurringPlans,
+  });
+  return `${workspaceHtml}
+    <div class="admin-card" style="margin-top:1rem;">
+      <h3>Invoices &amp; receipts</h3>
+      ${invoices.length ? invoices.map((invoice) => `<div class="admin-record"><p><strong>${esc(invoice.number)}</strong> · ${esc(titleCase(invoice.status ?? ''))} · ${esc(money(invoice.total_cents ?? 0))} · ${esc(money(invoice.balance_cents ?? 0))} balance${invoice.due_date ? ` · due ${esc(dateTime(invoice.due_date))}` : ''}</p><div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(invoice.id ?? '')}">Open Invoice</button></div></div>`).join('') : '<p class="admin-muted">No invoices recorded.</p>'}
+    </div>
+    <div class="admin-card" style="margin-top:1rem;">
+      <h3 data-billing-see-history>Payments</h3>
+      ${payments.length ? payments.map((payment) => `<div class="admin-record"><p><strong>${esc(money(payment.amount_cents))}</strong> · ${esc(titleCase(payment.status ?? ''))} · ${esc(titleCase(payment.provider ?? ''))}${Number(payment.tip_cents ?? 0) > 0 ? ` · ${esc(money(payment.tip_cents))} gratuity` : ''}</p><p class="admin-muted">${esc(dateTime(payment.received_at || payment.created_at))}${payment.invoice_id ? ` · invoice ${esc(payment.invoice_id)}` : ''}</p>${payment.invoice_id ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="invoice-open" data-id="${esc(payment.invoice_id)}">Open Invoice</button></div>` : ''}</div>`).join('') : '<p class="admin-muted">No payments are recorded.</p>'}
+    </div>
+    <div class="admin-card" style="margin-top:1rem;">
+      <h3>Gift certificates</h3>
+      ${gifts.length ? gifts.map((gift) => `<div class="admin-record"><p><strong>${esc(gift.code)}</strong> · ${esc(titleCase(gift.status))} · ${esc(money(gift.balance_cents ?? 0))} remaining</p><p class="admin-muted">${esc(titleCase(gift.role))} · ${esc(money(gift.value_cents ?? 0))} original value · ${esc(dateTime(gift.created_at))}</p></div>`).join('') : '<p class="admin-muted">No gift certificates for this customer.</p>'}
+    </div>
+    <div data-customer-benefits style="margin-top:1rem;"></div>`;
+}
+
+function customerDocumentsTabHtml(data: Record<string, unknown>): string {
+  const requests = recordArray(data.signingRequests);
+  const anonymized = isAnonymizedCustomer(asRecord(data.customer));
+  return `<div class="admin-card">
+      <div class="admin-detail-head"><h3>Documents &amp; agreements</h3>${!anonymized ? `<button class="btn btn--secondary btn--small" type="button" data-customer-quick="agreement">Send new agreement</button>` : ''}</div>
+      ${requests.length ? requests.map((request) => `<div class="admin-record">
+        <p><strong>${esc(request.packet_name || request.bundle_code || 'Agreement')}</strong> — <span class="admin-status">${esc(titleCase(request.status))}</span></p>
+        <p class="admin-muted">Signed ${esc(String(request.signed_count ?? 0))} · Awaiting verification ${esc(String(request.awaiting_verification ?? 0))} · Created ${esc(dateTime(request.created_at))}${request.executed_at ? ` · Executed ${esc(dateTime(request.executed_at))}` : ''}</p>
+        <div class="admin-actions">
+          <button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(request.id)}">Open agreement</button>
+          ${request.executed_at ? `<a class="btn btn--ghost btn--small" href="/api/admin/documents?view=executed&id=${encodeURIComponent(String(request.id ?? ''))}&disposition=attachment">Download signed PDF</a>` : ''}
+        </div>
+      </div>`).join('') : '<p class="admin-muted">No signing requests recorded.</p>'}
+    </div>`;
+}
+
+function customerPropertiesTabHtml(customerId: string, data: Record<string, unknown>): string {
+  const properties = recordArray(data.properties);
+  const canWrite = can('customer.write');
+  return `<div class="admin-card" data-customer-properties>
+      <h3>Properties</h3>
+      ${properties.length ? properties.map((property) => `<div class="admin-record"><strong>${esc(property.label)}${Number(property.is_primary) === 1 ? ' · Primary' : ''}</strong>${propertyProfileSummary(property)}${canWrite ? `<details class="admin-detail-toggle"><summary>Edit property</summary><form class="admin-form" style="max-width:none" data-form="property-update"><input type="hidden" name="customerId" value="${esc(customerId)}" /><input type="hidden" name="propertyId" value="${esc(property.id)}" />${propertyFields(property)}<label>Status <select name="status"><option value="active"${property.status !== 'archived' ? ' selected' : ''}>Active</option><option value="archived"${property.status === 'archived' ? ' selected' : ''}>Archived</option></select></label><button class="btn btn--secondary btn--small" type="submit">Save property</button></form></details>` : ''}</div>`).join('') : '<p class="admin-muted">No properties.</p>'}
+      ${canWrite ? `<details class="admin-detail-toggle"><summary>Add a property</summary><form class="admin-form" style="max-width:none" data-form="property-add"><input type="hidden" name="customerId" value="${esc(customerId)}" />${propertyFields({})}<button class="btn btn--secondary btn--small" type="submit">Add property</button></form></details>` : ''}
+    </div>`;
+}
+
+function customerNotesTabHtml(customerId: string, data: Record<string, unknown>): string {
+  const notes = recordArray(data.notes);
+  const media = recordArray(data.jobMedia);
+  const canWrite = can('customer.write');
+  return `<div class="admin-card">
+      <h3>Notes</h3>
+      ${notes.length ? notes.map((note) => `<div class="admin-record"><p>${esc(note.body)}</p><p class="admin-muted">${esc(dateTime(note.created_at))}</p></div>`).join('') : '<p class="admin-muted">No notes are recorded.</p>'}
+      ${canWrite ? `<form class="admin-form" data-form="note-add" style="max-width:none;"><input type="hidden" name="customerId" value="${esc(customerId)}" /><label>Add note <textarea name="body" rows="3" required></textarea></label><button class="btn btn--secondary btn--small" type="submit">Add note</button></form>` : ''}
+    </div>
+    <div class="admin-card" style="margin-top:1rem;">
+      <h3>Files and photos</h3>
+      ${media.length ? media.map((item) => `<div class="admin-record"><p><strong>Photo added</strong> · ${esc(titleCase(item.kind ?? 'photo'))}</p><p class="admin-muted">${esc(dateTime(item.created_at))}</p>${item.appointment_id ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="job-open" data-id="${esc(item.appointment_id)}">Open job</button></div>` : ''}</div>`).join('') : '<p class="admin-muted">No photos or files are linked to this customer yet.</p>'}
+    </div>`;
+}
+
+async function fetchCustomer360Tab(customerId: string, tab: Customer360TabId): Promise<Record<string, unknown>> {
+  if (!customer360State || customer360State.customerId !== customerId) {
+    customer360State = { customerId, tab, data: {} };
+  }
+  const state = customer360State;
+  const cached = state.data[tab];
+  if (cached) return cached;
+  if (state.legacy) {
+    const derived = legacyCustomer360(state.legacy, tab);
+    state.data[tab] = derived;
+    return derived;
+  }
+  const raw = await api<Record<string, unknown>>(
+    `/api/admin/customers?id=${encodeURIComponent(customerId)}&tab=${tab}`,
+  );
+  if (!raw.header) {
+    state.legacy = raw;
+    const derived = legacyCustomer360(raw, tab);
+    state.data[tab] = derived;
+    return derived;
+  }
+  state.data[tab] = raw;
+  return raw;
+}
+
+function updateCustomer360Obligations(customerId: string, data: Record<string, unknown>): void {
+  const header = asRecord(data.header);
+  const finance = asRecord(header.finance);
+  const recurring = asRecord(header.recurring);
+  const upcoming = recordArray(data.upcomingAppointments);
+  customerObligations.set(customerId, {
+    appointments: upcoming.filter((appointment) => {
+      const status = String(appointment.status ?? '');
+      const start = Date.parse(String(appointment.start_at ?? ''));
+      return ['pending', 'confirmed', 'in_progress'].includes(status) && Number.isFinite(start) && start >= Date.now() - 86_400_000;
+    }).length,
+    plans: Number(recurring.activeCount ?? 0) + Number(recurring.pausedCount ?? 0),
+    invoices: finance.canView ? Number(finance.outstandingCount ?? 0) : 0,
+    documents: Number(header.pendingDocuments ?? 0),
+  });
+}
+
+function renderCustomer360TabContent(customerId: string, data: Record<string, unknown>, tab: Customer360TabId): void {
+  const panel = document.querySelector<HTMLElement>('[data-customer-tabpanel]');
+  if (!panel) return;
+  panel.setAttribute('aria-labelledby', `customer-tab-${tab}`);
+  for (const button of document.querySelectorAll<HTMLElement>('[data-customer-tab]')) {
+    const selected = button.dataset.customerTab === tab;
+    button.setAttribute('aria-selected', String(selected));
+    button.setAttribute('tabindex', selected ? '0' : '-1');
+  }
+  customerActivityFilter = 'all';
+  if (tab === 'overview') panel.innerHTML = customerOverviewTabHtml(customerId, data);
+  else if (tab === 'activity') panel.innerHTML = customerActivityTabHtml(data);
+  else if (tab === 'schedule') panel.innerHTML = customerScheduleTabHtml(data);
+  else if (tab === 'jobs') panel.innerHTML = customerJobsTabHtml(data);
+  else if (tab === 'billing') panel.innerHTML = customerBillingTabHtml(customerId, data);
+  else if (tab === 'documents') panel.innerHTML = customerDocumentsTabHtml(data);
+  else if (tab === 'properties') panel.innerHTML = customerPropertiesTabHtml(customerId, data);
+  else panel.innerHTML = customerNotesTabHtml(customerId, data);
+  if (tab === 'overview') {
+    const tasksContainer = panel.querySelector<HTMLElement>('[data-customer-tasks]');
+    if (tasksContainer) {
+      renderTaskCards(tasksContainer, recordArray(data.tasks), {
+        canWrite: taskWriteAllowed(),
+        showCustomer: false,
+      });
+    }
+  }
+  if (tab === 'activity') renderCustomerActivityList(recordArray(data.timeline));
+  if (tab === 'billing') void loadCustomerBenefits(customerId);
+  if (!can('customer.write')) {
+    for (const form of panel.querySelectorAll<HTMLElement>('[data-form]')) form.hidden = true;
+  }
+}
+
+function renderCustomer360(customerId: string, data: Record<string, unknown>, tab: Customer360TabId): void {
+  const detail = document.querySelector<HTMLElement>('[data-admin-customer-detail]');
+  if (!detail) return;
+  detail.hidden = false;
+  const existing = detail.querySelector<HTMLElement>('[data-customer-workspace]');
+  if (existing && existing.dataset.customerId === customerId) {
+    renderCustomer360TabContent(customerId, data, tab);
+  } else {
+    detail.innerHTML = `<div data-customer-workspace="${esc(customerId)}">
+      ${customer360HeaderHtml(customerId, data)}
+      ${customer360TabsHtml(tab)}
+      <div class="admin-customer-tabpanel" id="customer-tabpanel" role="tabpanel" aria-labelledby="customer-tab-${tab}" data-customer-tabpanel></div>
+    </div>`;
+    renderCustomer360TabContent(customerId, data, tab);
+  }
+  updateCustomer360Obligations(customerId, data);
+  decorateResponsiveTables();
+}
+
+async function switchCustomerTab(
+  tab: Customer360TabId,
+  options: { history?: 'push' | 'replace' | 'none' } = {},
+): Promise<void> {
+  const state = customer360State;
+  if (!state) return;
+  const data = await fetchCustomer360Tab(state.customerId, tab);
+  state.tab = tab;
+  activeCustomer360 = { customerId: state.customerId, tab };
+  renderCustomer360(state.customerId, data, tab);
+  syncCustomerUrl(state.customerId, tab, options.history ?? 'push');
+}
+
+async function openCustomer(
+  customerId: string,
+  requestedTab?: string,
+  options: { history?: 'push' | 'replace' | 'none' } = {},
+): Promise<void> {
+  if (!customerId) return;
+  if (currentView !== 'customers') await loadView('customers');
+  const detail = document.querySelector<HTMLElement>('[data-admin-customer-detail]');
+  if (!detail) {
+    setAppError('The customer file viewer is not available in this admin view. Open Customers and try again.');
+    return;
+  }
+  const sameCustomer = openCustomerId === customerId || customer360State?.customerId === customerId;
+  const fallbackTab = sameCustomer && customer360State ? customer360State.tab : 'overview';
+  const tab = normalizeCustomerTab(requestedTab ?? fallbackTab);
+  customer360State = { customerId, tab, data: {} };
+  if (!detail.querySelector('[data-customer-workspace]') || !sameCustomer) {
+    detail.hidden = false;
+    detail.innerHTML = '<div class="admin-empty">Loading customer…</div>';
+  }
+  openCustomerId = customerId;
+  try {
+    const data = await fetchCustomer360Tab(customerId, tab);
+    activeCustomer360 = { customerId, tab };
+    renderCustomer360(customerId, data, tab);
+    syncCustomerUrl(customerId, tab, options.history ?? 'push');
+  } catch (error) {
+    detail.innerHTML = `<div class="admin-card"><p class="admin-error">${esc(friendly(error))}</p></div>`;
+    setAppError(friendly(error));
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const target = event.target as HTMLElement;
+  const tabButton = target.closest<HTMLElement>('[data-customer-tab], [data-customer-tab-jump]');
+  if (tabButton) {
+    const tab = normalizeCustomerTab(tabButton.dataset.customerTab ?? tabButton.dataset.customerTabJump);
+    void switchCustomerTab(tab).catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  const filterButton = target.closest<HTMLElement>('[data-activity-filter]');
+  if (filterButton) {
+    customerActivityFilter = filterButton.dataset.activityFilter ?? 'all';
+    for (const button of document.querySelectorAll<HTMLElement>('[data-activity-filter]')) {
+      const active = button.dataset.activityFilter === customerActivityFilter;
+      button.classList.toggle('btn--secondary', active);
+      button.classList.toggle('btn--ghost', !active);
+    }
+    const state = customer360State;
+    const data = state?.data.activity;
+    if (state && data) renderCustomerActivityList(recordArray(asRecord(data).timeline));
+    return;
+  }
+  const editButton = target.closest<HTMLElement>('[data-customer-edit-btn]');
+  if (editButton) {
+    void switchCustomerTab('overview')
+      .then(() => {
+        const details = document.querySelector<HTMLDetailsElement>('[data-customer-edit]');
+        details?.setAttribute('open', '');
+        details?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      })
+      .catch((error) => setAppError(friendly(error)));
+  }
+});
+document.addEventListener('keydown', (event) => {
+  const target = event.target as HTMLElement;
+  if (!target.matches('[data-customer-tab]')) return;
+  if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+  const buttons = [...document.querySelectorAll<HTMLElement>('[data-customer-tab]')];
+  const index = buttons.indexOf(target);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = buttons[(index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length];
+  next?.focus();
+  if (next) void switchCustomerTab(normalizeCustomerTab(next.dataset.customerTab)).catch((error) => setAppError(friendly(error)));
+});
 
 async function ensureCustomerSelectOption(
   select: HTMLSelectElement,
@@ -3835,6 +4761,29 @@ async function runCustomerQuickAction(customerId: string, action: string): Promi
     }
     document.querySelector<HTMLElement>('[data-review-eligible-list]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+  if (action === 'task') {
+    const title = await adminPrompt({
+      title: 'Add a task',
+      body: '<p>Create a human follow-up task linked to this customer.</p>',
+      label: 'Task title',
+      maxLength: 200,
+      confirmLabel: 'Create task',
+    });
+    const trimmed = (title ?? '').trim();
+    if (!trimmed) return;
+    await api('/api/admin/tasks', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'create',
+        title: trimmed,
+        customerId,
+        category: 'follow_up',
+        dueDate: centralTodayKey(),
+      }),
+    });
+    if (openCustomerId) await openCustomer(openCustomerId);
+    return;
+  }
 }
 
 document.addEventListener('click', (event) => {
@@ -3844,6 +4793,276 @@ document.addEventListener('click', (event) => {
   void runCustomerQuickAction(openCustomerId, button.dataset.customerQuick ?? '').catch((error) =>
     setAppError(friendly(error)),
   );
+});
+
+let salesTaskStatus = 'active';
+async function loadSalesTasks(): Promise<void> {
+  const container = document.querySelector<HTMLElement>('[data-sales-tasks]');
+  if (!container) return;
+  const data = await api<{ tasks?: Array<Record<string, unknown>>; canWrite?: boolean }>(
+    `/api/admin/tasks?status=${encodeURIComponent(salesTaskStatus)}&limit=50`,
+  );
+  renderTaskCards(container, data.tasks ?? [], {
+    canWrite: data.canWrite === true,
+    showCustomer: true,
+  });
+}
+
+document.querySelector<HTMLSelectElement>('[data-sales-task-status]')?.addEventListener('change', (event) => {
+  salesTaskStatus = (event.target as HTMLSelectElement).value || 'active';
+  void loadSalesTasks().catch((error) => setAppError(friendly(error)));
+});
+
+async function refreshTaskSurfaces(): Promise<void> {
+  if (currentView === 'overview') await loadOverview();
+  else if (currentView === 'leads') await loadSalesTasks();
+  else if (currentView === 'customers' && openCustomerId) await openCustomer(openCustomerId);
+}
+
+document.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLElement>('[data-task-action]');
+  if (!button) return;
+  event.preventDefault();
+  const taskId = button.dataset.taskId ?? '';
+  const action = button.dataset.taskAction ?? '';
+  if (!taskId || !action) return;
+  void api('/api/admin/tasks', { method: 'POST', body: JSON.stringify({ action, taskId }) })
+    .then(() => refreshTaskSurfaces())
+    .catch((error) => setAppError(friendly(error)));
+});
+
+document.addEventListener('submit', (event) => {
+  const form = (event.target as HTMLElement).closest<HTMLFormElement>(
+    '[data-task-quick-form], [data-task-customer-form]',
+  );
+  if (!form) return;
+  event.preventDefault();
+  const data = new FormData(form);
+  const title = String(data.get('title') ?? '').trim();
+  if (!title) return;
+  const customerId = String(data.get('customerId') ?? form.dataset.taskCustomerForm ?? '');
+  const body: Record<string, unknown> = {
+    action: 'create',
+    title,
+    category: String(data.get('category') ?? 'follow_up'),
+    priority: String(data.get('priority') ?? 'normal'),
+    dueDate: String(data.get('dueDate') ?? ''),
+  };
+  if (customerId) body.customerId = customerId;
+  void api('/api/admin/tasks', { method: 'POST', body: JSON.stringify(body) })
+    .then(() => {
+      form.reset();
+      return refreshTaskSurfaces();
+    })
+    .catch((error) => setAppError(friendly(error)));
+});
+
+interface GlobalSearchItem {
+  type: string;
+  id: string;
+  title: string;
+  subtitle?: string;
+  view?: string;
+  at?: string;
+  amountCents?: number;
+}
+
+const globalSearchInput = document.querySelector<HTMLInputElement>('[data-admin-global-search-input]');
+const globalSearchForm = document.querySelector<HTMLFormElement>('[data-admin-global-search]');
+const globalSearchResults = document.querySelector<HTMLElement>('[data-admin-global-search-results]');
+const createToggle = document.querySelector<HTMLButtonElement>('[data-admin-create-toggle]');
+const createPanel = document.querySelector<HTMLElement>('[data-admin-create-panel]');
+let globalSearchItems: GlobalSearchItem[] = [];
+let globalSearchTimer: number | undefined;
+let globalSearchRequest = 0;
+
+function closeSearchResults(): void {
+  if (!globalSearchResults || !globalSearchInput) return;
+  globalSearchResults.hidden = true;
+  globalSearchInput.setAttribute('aria-expanded', 'false');
+}
+
+function closeCreateMenu(): void {
+  if (createPanel) createPanel.hidden = true;
+  if (createToggle) createToggle.setAttribute('aria-expanded', 'false');
+}
+
+async function openGlobalSearchResult(item: GlobalSearchItem): Promise<void> {
+  closeSearchResults();
+  if (globalSearchInput) globalSearchInput.value = '';
+  globalSearchItems = [];
+  if (item.type === 'customer') {
+    if (currentView !== 'customers') await loadView('customers');
+    await openCustomer(item.id);
+  } else if (item.type === 'lead') {
+    await loadView('leads');
+    await openLead(item.id);
+  } else if (item.type === 'job') {
+    await openCalendarJob(item.id);
+  } else if (item.type === 'invoice') {
+    await loadView('finance');
+    await openInvoice(item.id);
+  } else if (item.type === 'document') {
+    await loadView('documents');
+    await openDocumentRequest(item.id);
+  }
+}
+
+function renderGlobalSearchResults(items: GlobalSearchItem[], query: string): void {
+  if (!globalSearchResults || !globalSearchInput) return;
+  globalSearchItems = items;
+  const typeLabels: Record<string, string> = {
+    customer: 'Customer',
+    lead: 'Inquiry',
+    job: 'Job',
+    invoice: 'Invoice',
+    document: 'Agreement',
+  };
+  if (items.length === 0) {
+    globalSearchResults.innerHTML = `<div class="admin-search-empty">No records match “${esc(query)}”.</div>`;
+  } else {
+    globalSearchResults.innerHTML = items
+      .map(
+        (item, index) =>
+          `<button type="button" class="admin-search-result" role="option" data-search-index="${index}"><span class="admin-search-result__type">${esc(typeLabels[item.type] ?? 'Record')}</span><span class="admin-search-result__body"><strong>${esc(item.title)}</strong><span class="admin-muted">${esc(item.subtitle ?? '')}${typeof item.amountCents === 'number' && item.amountCents > 0 ? ` · ${esc(money(item.amountCents))}` : ''}${item.at ? ` · ${esc(dateTime(item.at))}` : ''}</span></span></button>`,
+      )
+      .join('');
+  }
+  globalSearchResults.hidden = false;
+  globalSearchInput.setAttribute('aria-expanded', 'true');
+}
+
+async function performGlobalSearch(query: string): Promise<void> {
+  const requestId = ++globalSearchRequest;
+  const data = await api<{ results?: GlobalSearchItem[] }>(
+    `/api/admin/search?q=${encodeURIComponent(query)}`,
+  );
+  if (requestId !== globalSearchRequest) return;
+  renderGlobalSearchResults(data.results ?? [], query);
+}
+
+globalSearchInput?.addEventListener('input', () => {
+  const query = globalSearchInput.value.trim();
+  if (globalSearchTimer) window.clearTimeout(globalSearchTimer);
+  if (query.length < 2) {
+    globalSearchItems = [];
+    globalSearchRequest += 1;
+    closeSearchResults();
+    return;
+  }
+  globalSearchTimer = window.setTimeout(() => {
+    void performGlobalSearch(query).catch(() => closeSearchResults());
+  }, 220);
+});
+globalSearchInput?.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    closeSearchResults();
+    globalSearchInput.blur();
+  }
+  if (event.key === 'Enter' && globalSearchItems.length > 0) {
+    event.preventDefault();
+    const first = globalSearchItems[0];
+    if (first) void openGlobalSearchResult(first).catch((error) => setAppError(friendly(error)));
+  }
+});
+globalSearchForm?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const query = globalSearchInput?.value.trim() ?? '';
+  if (globalSearchItems.length > 0) {
+    const first = globalSearchItems[0];
+    if (first) void openGlobalSearchResult(first).catch((error) => setAppError(friendly(error)));
+  } else if (query.length >= 2) {
+    void performGlobalSearch(query).catch((error) => setAppError(friendly(error)));
+  }
+});
+globalSearchResults?.addEventListener('click', (event) => {
+  const target = (event.target as HTMLElement).closest<HTMLElement>('[data-search-index]');
+  if (!target) return;
+  const item = globalSearchItems[Number(target.dataset.searchIndex ?? 0)];
+  if (item) void openGlobalSearchResult(item).catch((error) => setAppError(friendly(error)));
+});
+
+createToggle?.addEventListener('click', () => {
+  if (!createPanel) return;
+  const open = createPanel.hidden;
+  createPanel.hidden = !open;
+  createToggle.setAttribute('aria-expanded', String(open));
+});
+
+async function runCreateAction(action: string): Promise<void> {
+  closeCreateMenu();
+  if (action === 'customer') {
+    await loadView('customers');
+    renderCustomerCreate();
+    const detail = document.querySelector<HTMLElement>('[data-admin-customer-detail]');
+    detail?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    detail?.querySelector<HTMLInputElement>('input[name="firstName"]')?.focus();
+    return;
+  }
+  if (action === 'booking' || action === 'completed') {
+    await loadView('new-booking');
+    if (action === 'completed') {
+      const type = manualField<HTMLSelectElement>('appointmentType');
+      if (type) {
+        type.value = 'completed';
+        type.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
+    manualForm()?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (action === 'estimate') {
+    await loadView('quick-estimate');
+    quickForm()?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (action === 'invoice') {
+    await loadView('finance');
+    document.querySelector<HTMLElement>('[data-admin-invoice-create]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.querySelector<HTMLInputElement>('[data-admin-invoice-create] input[name="customerId"]')?.focus();
+    return;
+  }
+  if (action === 'agreement') {
+    await loadView('documents');
+    showDocumentTab('send');
+    document.querySelector<HTMLElement>('[data-document-send]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+  if (action === 'task') {
+    const title = await adminPrompt({
+      title: 'New task',
+      body: '<p>Create a human follow-up task. It appears in Today and the Sales workspace.</p>',
+      label: 'Task title',
+      maxLength: 200,
+      confirmLabel: 'Create task',
+    });
+    const trimmed = (title ?? '').trim();
+    if (!trimmed) return;
+    const customerId = currentView === 'customers' && openCustomerId ? openCustomerId : '';
+    await api('/api/admin/tasks', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'create',
+        title: trimmed,
+        category: customerId ? 'customer' : 'follow_up',
+        dueDate: centralTodayKey(),
+        ...(customerId ? { customerId } : {}),
+      }),
+    });
+    await refreshTaskSurfaces();
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const target = event.target as HTMLElement;
+  const createButton = target.closest<HTMLElement>('[data-admin-create]');
+  if (createButton) {
+    event.preventDefault();
+    void runCreateAction(createButton.dataset.adminCreate ?? '').catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  if (!target.closest('.admin-global-search')) closeSearchResults();
+  if (!target.closest('[data-admin-create-menu-wrap]')) closeCreateMenu();
 });
 
 async function previewCustomerBenefit(customerId: string, code: string): Promise<void> {
@@ -10329,7 +11548,7 @@ window.addEventListener('ss-admin-navigate', (event) => {
   void loadView(view).catch((error) => setAppError(friendly(error)));
 });
 
-async function loadView(view: string): Promise<void> {
+async function loadView(view: string, options: { fromHistory?: boolean } = {}): Promise<void> {
   const permission = navPermission[view];
   if (permission && !can(permission)) {
     setAppError('You do not have permission for that section.');
@@ -10338,6 +11557,12 @@ async function loadView(view: string): Promise<void> {
   const previousView = currentView;
   currentView = view;
   if (!suppressViewHistory) syncViewUrl(view, previousView === view ? 'replace' : 'push');
+  applyContextNav(view);
+  if (view !== 'customers') {
+    openCustomerId = '';
+    activeCustomer360 = null;
+    customer360State = null;
+  }
   for (const button of navButtons) {
     if (button.dataset.adminNav === view) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
@@ -10352,11 +11577,14 @@ async function loadView(view: string): Promise<void> {
   for (const section of views) section.hidden = section.dataset.adminView !== view;
   if (titleEl) titleEl.textContent = viewMeta[view]?.[0] ?? 'Operations';
   if (subEl) subEl.textContent = viewMeta[view]?.[1] ?? '';
-  setAppError();
+  if (!options.fromHistory) setAppError();
   try {
     if (view === 'overview') await loadOverview();
     if (view === 'calendar') await loadCalendar();
-    if (view === 'leads') await loadLeads();
+    if (view === 'leads') {
+      await loadLeads();
+      await loadSalesTasks().catch(() => undefined);
+    }
     if (view === 'customers') await loadCustomers();
     if (view === 'restrictions') await loadRestrictions();
     if (view === 'commercial') await loadCommercial();
@@ -10626,14 +11854,33 @@ window.addEventListener('popstate', () => {
   if (!actor) return;
   const requested = viewFromLocation() || 'overview';
   if (navPermission[requested] && !can(navPermission[requested])) return;
+  const location =
+    requested === 'customers'
+      ? customerFromLocation()
+      : { customerId: '', tab: 'overview' as Customer360TabId };
   suppressViewHistory = true;
-  void loadView(requested).finally(() => {
-    suppressViewHistory = false;
-  });
+  preserveCustomerLocation = Boolean(location.customerId);
+  if (requested === 'customers') initCustomerDirectoryFromLocation();
+  void loadView(requested, { fromHistory: true })
+    .then(async () => {
+      if (requested === 'customers' && location.customerId) {
+        await openCustomer(location.customerId, location.tab, { history: 'none' });
+      }
+    })
+    .catch((error) => setAppError(friendly(error)))
+    .finally(() => {
+      suppressViewHistory = false;
+      preserveCustomerLocation = false;
+    });
 });
 for (const button of primaryButtons) button.addEventListener('click', () => {
   setMobileMenu(false);
-  const target = (primaryGroups[button.dataset.adminPrimary ?? ''] ?? [])[0];
+  const group = primaryGroups[button.dataset.adminPrimary ?? ''] ?? [];
+  const target =
+    group.find((view) => {
+      const child = navButtons.find((item) => item.dataset.adminNav === view);
+      return Boolean(child && !child.hidden);
+    }) ?? group[0];
   if (target) void loadView(target);
 });
 document.querySelector<HTMLButtonElement>('[data-admin-sidebar-collapse]')?.addEventListener('click', (event) => {
@@ -10680,9 +11927,17 @@ document.addEventListener('click', (event) => {
   }
 });
 document.addEventListener('keydown', (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    globalSearchInput?.focus();
+    globalSearchInput?.select();
+    return;
+  }
   if (event.key === 'Escape') {
     closeNotificationPanel();
     setMobileMenu(false);
+    closeSearchResults();
+    closeCreateMenu();
   }
 });
 for (const button of document.querySelectorAll<HTMLButtonElement>('[data-job-view]')) {
@@ -10755,6 +12010,7 @@ document.querySelector<HTMLFormElement>('[data-admin-customer-search]')?.addEven
   const data = new FormData(event.currentTarget as HTMLFormElement);
   customerPage.q = String(data.get('q') ?? '');
   customerPage.status = String(data.get('status') ?? 'active');
+  customerPage.segment = String(data.get('segment') ?? '');
   customerPage.sort = String(data.get('sort') ?? 'created_at');
   customerPage.limit = Number(data.get('pageSize') ?? 25) || 25;
   customerPage.offset = 0;
@@ -11086,16 +12342,34 @@ document.addEventListener('submit', (event) => {
   if (kind === 'customer-archive') {
     const customerId = value('customerId');
     const targetStatus = value('targetStatus') === 'active' ? 'active' : 'archived';
-    void api('/api/admin/customers', {
-      method: 'POST',
-      body: JSON.stringify({ action: targetStatus === 'active' ? 'restore' : 'archive', customerId }),
-    })
-      .then(async () => {
+    void (async () => {
+      if (targetStatus === 'archived') {
+        const obligations = customerObligations.get(customerId);
+        const notes = [
+          obligations?.appointments ? `${obligations.appointments} upcoming appointment(s)` : '',
+          obligations?.plans ? `${obligations.plans} recurring plan(s)` : '',
+          obligations?.invoices ? `${obligations.invoices} invoice(s) with a balance` : '',
+          obligations?.documents ? `${obligations.documents} unsigned agreement(s)` : '',
+        ].filter(Boolean);
+        const confirmed = await adminConfirm({
+          title: 'Archive this customer?',
+          body: `<p>The customer is removed from the active directory. All history, invoices, documents and appointments are preserved and the record can be restored at any time.</p>${notes.length ? `<p>Active obligations remain in place: ${esc(notes.join(', '))}. Archiving does not cancel them.</p>` : ''}`,
+          confirmLabel: 'Archive customer',
+        });
+        if (!confirmed) return;
+      }
+      try {
+        await api('/api/admin/customers', {
+          method: 'POST',
+          body: JSON.stringify({ action: targetStatus === 'active' ? 'restore' : 'archive', customerId }),
+        });
         setSuccess(targetStatus === 'active' ? 'Customer restored to active operations.' : 'Customer moved to the archive.');
         await loadCustomers();
         await openCustomer(customerId);
-      })
-      .catch((error) => setAppError(friendly(error)));
+      } catch (error) {
+        setAppError(friendly(error));
+      }
+    })();
   }
   if (kind === 'customer-delete') {
     const customerId = value('customerId');
@@ -11129,6 +12403,9 @@ document.addEventListener('submit', (event) => {
         setSuccess('Customer moved to the archive. Historical records were preserved and can be restored.');
         const detail = document.querySelector<HTMLElement>('[data-admin-customer-detail]');
         if (detail) { detail.hidden = true; detail.innerHTML = ''; }
+        openCustomerId = '';
+        activeCustomer360 = null;
+        customer360State = null;
         await loadCustomers();
       } catch (error) {
         setAppError(friendly(error));
@@ -11194,7 +12471,15 @@ document.addEventListener('submit', (event) => {
       })
       .catch((error) => setAppError(friendly(error)));
   }
-  if (kind === 'note-add') void action('/api/admin/customers', { action: 'add_note', customerId: value('customerId'), body: value('body') });
+  if (kind === 'note-add') {
+    const customerId = value('customerId') || openCustomerId;
+    void api('/api/admin/customers', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'add_note', customerId, body: value('body') }),
+    })
+      .then(() => openCustomer(customerId))
+      .catch((error) => setAppError(friendly(error)));
+  }
   if (kind === 'payment') void action('/api/admin/finance', { action: 'record_payment', invoiceId: value('invoiceId'), provider: value('provider'), amount: value('amount'), reference: value('reference'), idempotencyKey: value('idempotencyKey') });
   if (kind === 'refund') void action('/api/admin/finance', { action: 'record_refund', paymentId: value('paymentId'), amount: value('amount'), reason: value('reason'), idempotencyKey: value('idempotencyKey') });
   if (kind === 'credit') void action('/api/admin/finance', { action: 'create_credit', customerId: value('customerId'), amount: value('amount'), source: value('source') });
@@ -12334,7 +13619,11 @@ document.addEventListener('click', (event) => {
   if (actionName === 'request-open') void openRequest(id).catch((error) => setAppError(friendly(error)));
   if (actionName === 'customer-edit') { document.querySelector<HTMLDetailsElement>('[data-customer-edit]')?.setAttribute('open', ''); }
   if (actionName === 'request-close') { const detail = document.querySelector<HTMLElement>('[data-admin-request-detail]'); if (detail) { detail.hidden = true; detail.innerHTML = ''; } }
-  if (actionName === 'customer-open') void loadView('customers').then(() => openCustomer(id)).catch((error) => setAppError(friendly(error)));
+  if (actionName === 'customer-open') {
+    void (currentView === 'customers' ? Promise.resolve() : loadView('customers'))
+      .then(() => openCustomer(id))
+      .catch((error) => setAppError(friendly(error)));
+  }
   if (actionName === 'automatic-payments-toggle') {
     setAppError();
     const enabled = target.dataset.enabled === 'true';
@@ -12539,6 +13828,9 @@ document.addEventListener('click', (event) => {
       detail.innerHTML = '';
     }
     openCustomerId = '';
+    activeCustomer360 = null;
+    customer360State = null;
+    syncCustomerUrl('', 'overview', 'replace');
   }
   if (actionName === 'lead-save') {
     const select = document.querySelector<HTMLSelectElement>(`[data-lead-status="${CSS.escape(id)}"]`);

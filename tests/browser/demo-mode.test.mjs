@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4590;
 const BASE = `http://localhost:${PORT}`;
@@ -54,7 +55,7 @@ test('authenticated owner launch, active banner and exit are functional and isol
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
     assert.equal(await page.locator('.admin-sidebar [data-admin-demo-launch]').count(), 0);
-    await page.locator('[data-admin-nav="settings"]').click();
+    await openAdminView(page, 'settings');
     const launch = page.locator('[data-admin-demo-launch]');
     await launch.waitFor({ state: 'visible' });
     const popupPromise = page.waitForEvent('popup');

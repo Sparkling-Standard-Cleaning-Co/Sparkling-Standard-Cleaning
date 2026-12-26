@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4611;
 const BASE = `http://localhost:${PORT}`;
@@ -339,7 +340,7 @@ test('notification bell, jobs views and recurring presentation are usable', asyn
     await page.waitForFunction(() => Boolean(document.querySelector('[data-admin-bell-count]')?.hidden));
     assert.ok(posts.some((post) => post.action === 'acknowledge_all'));
 
-    await page.click('[data-admin-nav="jobs"]');
+    await openAdminView(page, 'jobs');
     await page.locator('[data-admin-view="jobs"]:not([hidden])').waitFor();
     await page.waitForFunction(() => /Upcoming Customer/.test(document.querySelector('[data-admin-jobs]')?.textContent ?? ''));
     assert.match((await page.textContent('[data-admin-jobs]')) ?? '', /Upcoming Customer/);
@@ -348,7 +349,7 @@ test('notification bell, jobs views and recurring presentation are usable', asyn
     await page.waitForFunction(() => /Completed Customer/.test(document.querySelector('[data-admin-jobs]')?.textContent ?? ''));
     assert.match((await page.textContent('[data-admin-jobs]')) ?? '', /Completed Customer/);
 
-    await page.click('[data-admin-nav="recurring"]');
+    await openAdminView(page, 'recurring');
     await page.locator('[data-admin-view="recurring"]:not([hidden])').waitFor();
     await page.waitForFunction(() => document.querySelector('[data-admin-recurring]')?.textContent?.includes('4 hr 30 min'));
     const plan = (await page.textContent('[data-admin-recurring]')) ?? '';
@@ -357,7 +358,7 @@ test('notification bell, jobs views and recurring presentation are usable', asyn
     assert.match(plan, /Hayli/);
     assert.match(plan, /Fully scheduled/);
 
-    await page.click('[data-admin-nav="commercial"]');
+    await openAdminView(page, 'commercial');
     await page.locator('[data-admin-view="commercial"]:not([hidden])').waitFor();
     await page
       .locator('[data-commercial-workspace]')
@@ -368,14 +369,14 @@ test('notification bell, jobs views and recurring presentation are usable', asyn
     assert.match(commercial, /Acme Facilities/);
     assert.match(commercial, /Facility accounts/);
 
-    await page.click('[data-admin-nav="leads"]');
+    await openAdminView(page, 'leads');
     await page.locator('[data-admin-view="leads"]:not([hidden])').waitFor();
     await page.locator('[data-admin-test-preview-wrap] summary').click();
     await page.click('[data-admin-action="lead-test-preview"]');
     await page.locator('[data-admin-test-preview-result]').getByText('Your Name Here').waitFor({ state: 'visible' });
     assert.match((await page.textContent('[data-admin-test-preview-result]')) ?? '', /Placeholder customer name/);
 
-    await page.click('[data-admin-nav="branches"]');
+    await openAdminView(page, 'branches');
     await page.locator('[data-admin-view="branches"]:not([hidden])').waitFor();
     await page.locator('[data-branch-area-inventory]').getByText('Cross-county ZIP codes').waitFor({ state: 'visible' });
     const branch = (await page.textContent('[data-admin-view="branches"]')) ?? '';
@@ -392,7 +393,7 @@ test('mobile navigation drawer and compact calendar agenda are usable', async ()
   try {
     await page.click('[data-admin-menu-toggle]');
     await page.locator('.admin-sidebar.is-open').waitFor({ state: 'visible' });
-    await page.click('[data-admin-nav="calendar"]');
+    await openAdminView(page, 'calendar');
     await page.locator('.admin-week-mobile-days').waitFor({ state: 'visible' });
     assert.ok((await page.locator('.admin-week-mobile-days button').count()) === 7);
     assert.match((await page.textContent('.admin-week-mobile-agenda')) ?? '', /Morning First|Morning Second/);

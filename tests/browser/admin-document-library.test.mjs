@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4598;
 const BASE = `http://localhost:${PORT}`;
@@ -215,7 +216,7 @@ test('the owner sees current documents by default with drafts and history separa
 
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
-    await page.locator('[data-admin-nav="documents"]').click();
+    await openAdminView(page, 'documents');
     await page.locator('[data-document-tab="library"]').first().click();
 
     const activePanel = page.locator('[data-document-library-panel="active"]');

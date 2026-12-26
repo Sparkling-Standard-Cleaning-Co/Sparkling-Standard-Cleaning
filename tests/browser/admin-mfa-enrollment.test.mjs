@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4599;
 const BASE = `http://localhost:${PORT}`;
@@ -121,7 +122,7 @@ async function openAdmin() {
   });
   await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
   await page.waitForSelector('[data-admin-app]:not([hidden])');
-  await page.getByRole('button', { name: 'Settings & Audit' }).click();
+  await openAdminView(page, 'settings');
   await page.waitForSelector('[data-admin-view="settings"]:not([hidden])');
   return { context, page };
 }

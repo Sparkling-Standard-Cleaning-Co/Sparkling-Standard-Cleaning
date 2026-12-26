@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 import { currentWeekDate, zonedIso } from '../helpers/admin-week.mjs';
 
 const WEEK_TUESDAY = currentWeekDate(2);
@@ -235,7 +236,7 @@ test('alerts, calendar, bulk requests and customer views are actionable', async 
     await alerts.locator('details').first().locator('summary').click();
     assert.ok(await alerts.getByRole('button', { name: 'Resolve' }).first().isVisible());
 
-    await page.locator('[data-admin-nav="calendar"]').click();
+    await openAdminView(page, 'calendar');
     await page.locator('.admin-week-grid').waitFor({ state: 'visible' });
     assert.equal(await page.locator('.admin-week-day').count(), 7);
     await page.getByText('Christina Sherwin').first().waitFor({ state: 'visible' });
@@ -258,7 +259,7 @@ test('alerts, calendar, bulk requests and customer views are actionable', async 
     assert.deepEqual(bulkBody.requestIds, ['req_pending']);
     assert.equal(bulkBody.confirm, true);
 
-    await page.locator('[data-admin-nav="customers"]').click();
+    await openAdminView(page, 'customers');
     await page.locator('[data-admin-customers]').getByText('Christina Sherwin').waitFor({ state: 'visible' });
     assert.ok(customerQueries.includes('active'));
     await page.locator('[data-admin-customer-search] select[name="status"]').selectOption('deleted');
@@ -268,14 +269,14 @@ test('alerts, calendar, bulk requests and customer views are actionable', async 
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('[data-admin-menu-toggle]').click();
-    await page.locator('[data-admin-nav="calendar"]').click();
+    await openAdminView(page, 'calendar');
     await page.locator('.admin-week-mobile-days').waitFor({ state: 'visible' });
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
     );
     assert.ok(overflow <= 1, `admin calendar has no page-level horizontal overflow at 390px (got ${overflow})`);
     await page.locator('[data-admin-menu-toggle]').click();
-    await page.locator('[data-admin-nav="overview"]').click();
+    await openAdminView(page, 'overview');
     await page.locator('[data-admin-alerts]').waitFor({ state: 'visible' });
     const overviewOverflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

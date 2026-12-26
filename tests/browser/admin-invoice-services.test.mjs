@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4612;
 const BASE = `http://localhost:${PORT}`;
@@ -101,7 +102,7 @@ test('the admin invoice form uses the canonical service catalog and records a co
   });
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
-    await page.getByRole('button', { name: 'Invoices & Payments' }).click();
+    await openAdminView(page, 'finance');
     await page.waitForFunction(() => {
       const select = document.querySelector('[data-admin-invoice-services]');
       return select instanceof HTMLSelectElement && select.options.length > 3;

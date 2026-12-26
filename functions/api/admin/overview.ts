@@ -281,6 +281,167 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       db,
       "SELECT COUNT(*) AS count FROM admin_users WHERE role_id = 'owner' AND status = 'active' AND mfa_enabled = 0",
     );
+    const canViewFinance = actor.role === 'owner' || actor.permissions.includes('finance.read');
+    const scheduleScope = scope(actor, 'a.branch_id');
+    const upcomingEndKey = new Date(Date.parse(`${today}T12:00:00Z`) + 7 * 86_400_000).toISOString().slice(0, 10);
+    const upcomingEnd = zonedTimeToUtc(upcomingEndKey, '00:00', bookingConfig.timeZone);
+    const invoiceScope = scope(actor, 'i.branch_id');
+    const taskScope = scope(actor, 't.branch_id');
+    const scheduleSelect = `SELECT a.id, a.reference, a.status, a.start_at, a.end_at, a.branch_id,
+              a.customer_id, a.crew_size, a.staffing_pending,
+              c.first_name, c.last_name,
+              COALESCE(s.name, 'Cleaning') AS service_name,
+              (SELECT GROUP_CONCAT(tm.display_name, ', ')
+                 FROM appointment_resources ar JOIN team_members tm ON tm.id = ar.team_member_id
+                WHERE ar.appointment_id = a.id) AS assigned_names,
+              (SELECT i.id FROM invoices i WHERE i.appointment_id = a.id AND i.invoice_role = 'primary' LIMIT 1) AS invoice_id
+       FROM appointments a
+       JOIN customers c ON c.id = a.customer_id
+       LEFT JOIN estimates e ON e.id = a.estimate_id
+       LEFT JOIN services s ON s.code = e.service_code`;
+    const scheduleTestExclusion = `AND (a.booking_request_id IS NULL OR NOT EXISTS (
+              SELECT 1 FROM booking_requests br WHERE br.id = a.booking_request_id AND br.is_test = 1
+            ))`;
+    const [
+      todayScheduleRows,
+      upcomingScheduleRows,
+      financeOpenRow,
+      overdueSummaryRow,
+      overdueInvoiceRows,
+      taskRows,
+      taskCounts,
+      recentPaymentsRows,
+      recentJobRows,
+    ] = await Promise.all([
+      db
+        .prepare(
+          `${scheduleSelect}
+           WHERE a.status IN ('pending','confirmed','in_progress','completed')
+             AND a.start_at >= ? AND a.start_at < ?
+             ${scheduleTestExclusion}${scheduleScope.where}
+           ORDER BY a.start_at ASC LIMIT 40`,
+        )
+        .bind(todayStart.toISOString(), tomorrowStart.toISOString(), ...scheduleScope.bind)
+        .all<Record<string, unknown>>()
+        .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
+      db
+        .prepare(
+          `${scheduleSelect}
+           WHERE a.status IN ('pending','confirmed','in_progress')
+             AND a.start_at >= ? AND a.start_at < ?
+             ${scheduleTestExclusion}${scheduleScope.where}
+           ORDER BY a.start_at ASC LIMIT 20`,
+        )
+        .bind(tomorrowStart.toISOString(), upcomingEnd.toISOString(), ...scheduleScope.bind)
+        .all<Record<string, unknown>>()
+        .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
+      canViewFinance
+        ? db
+            .prepare(
+              `SELECT COUNT(*) AS open_count, COALESCE(SUM(balance_cents), 0) AS balance_cents
+               FROM invoices i
+               WHERE i.balance_cents > 0 AND i.status IN ('open','partially_paid','overdue')${invoiceScope.where}`,
+            )
+            .bind(...invoiceScope.bind)
+            .first<{ open_count: number; balance_cents: number }>()
+            .catch(() => null)
+        : Promise.resolve(null),
+      canViewFinance
+        ? db
+            .prepare(
+              `SELECT COUNT(*) AS overdue_count, COALESCE(SUM(i.balance_cents), 0) AS overdue_balance_cents
+               FROM invoices i
+               WHERE i.balance_cents > 0 AND i.status IN ('open','partially_paid','overdue')
+                 AND i.due_date IS NOT NULL AND i.due_date <> ''
+                 AND substr(i.due_date, 1, 10) < ?${invoiceScope.where}`,
+            )
+            .bind(today, ...invoiceScope.bind)
+            .first<{ overdue_count: number; overdue_balance_cents: number }>()
+            .catch(() => null)
+        : Promise.resolve(null),
+      canViewFinance
+        ? db
+            .prepare(
+              `SELECT i.id, i.number, i.status, i.balance_cents, i.due_date, i.branch_id,
+                      c.first_name, c.last_name
+               FROM invoices i LEFT JOIN customers c ON c.id = i.customer_id
+               WHERE i.balance_cents > 0 AND i.status IN ('open','partially_paid','overdue')
+                 AND i.due_date IS NOT NULL AND i.due_date <> ''
+                 AND substr(i.due_date, 1, 10) < ?${invoiceScope.where}
+               ORDER BY i.due_date ASC LIMIT 8`,
+            )
+            .bind(today, ...invoiceScope.bind)
+            .all<Record<string, unknown>>()
+            .catch(() => ({ results: [] as Array<Record<string, unknown>> }))
+        : Promise.resolve({ results: [] as Array<Record<string, unknown>> }),
+      db
+        .prepare(
+          `SELECT t.*, c.first_name, c.last_name, l.quote_reference, u.display_name AS assigned_name
+           FROM admin_tasks t
+           LEFT JOIN customers c ON c.id = t.customer_id
+           LEFT JOIN leads l ON l.id = t.lead_id
+           LEFT JOIN admin_users u ON u.id = t.assigned_admin_user_id
+           WHERE t.status IN ('open','in_progress')${taskScope.where}
+           ORDER BY
+             CASE WHEN t.due_date IS NULL OR t.due_date = '' THEN 1 ELSE 0 END,
+             t.due_date ASC,
+             CASE t.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+             t.created_at DESC
+           LIMIT 12`,
+        )
+        .bind(...taskScope.bind)
+        .all<Record<string, unknown>>()
+        .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
+      db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN t.status IN ('open','in_progress') THEN 1 ELSE 0 END), 0) AS open,
+             COALESCE(SUM(CASE WHEN t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date <> '' AND t.due_date < ? THEN 1 ELSE 0 END), 0) AS overdue,
+             COALESCE(SUM(CASE WHEN t.status IN ('open','in_progress') AND t.due_date = ? THEN 1 ELSE 0 END), 0) AS due_today
+           FROM admin_tasks t WHERE 1 = 1${taskScope.where}`,
+        )
+        .bind(today, today, ...taskScope.bind)
+        .first<{ open: number; overdue: number; due_today: number }>()
+        .catch(() => null),
+      canViewFinance
+        ? db
+            .prepare(
+              `SELECT p.id, p.invoice_id, p.amount_cents, p.status, p.provider, p.received_at, p.created_at,
+                      c.first_name, c.last_name, c.id AS customer_id
+               FROM payments p LEFT JOIN customers c ON c.id = p.customer_id
+               ORDER BY COALESCE(p.received_at, p.created_at) DESC LIMIT 6`,
+            )
+            .all<Record<string, unknown>>()
+            .catch(() => ({ results: [] as Array<Record<string, unknown>> }))
+        : Promise.resolve({ results: [] as Array<Record<string, unknown>> }),
+      db
+        .prepare(
+          `SELECT a.id, a.reference, a.status, a.start_at, a.updated_at, a.branch_id,
+                  c.first_name, c.last_name
+           FROM appointments a JOIN customers c ON c.id = a.customer_id
+           WHERE a.status IN ('completed','cancelled','no_show','in_progress')${scheduleScope.where}
+           ORDER BY a.updated_at DESC LIMIT 6`,
+        )
+        .bind(...scheduleScope.bind)
+        .all<Record<string, unknown>>()
+        .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
+    ]);
+    const financeSummary = canViewFinance
+      ? {
+          canView: true,
+          outstandingCount: Number(financeOpenRow?.open_count ?? 0),
+          outstandingBalanceCents: Number(financeOpenRow?.balance_cents ?? 0),
+          overdueCount: Number(overdueSummaryRow?.overdue_count ?? 0),
+          overdueBalanceCents: Number(overdueSummaryRow?.overdue_balance_cents ?? 0),
+          failedPaymentEvents: Number(failedPaymentEvents ?? 0),
+          overdueInvoices: overdueInvoiceRows.results ?? [],
+        }
+      : { canView: false };
+    const tasksSummary = {
+      open: Number(taskCounts?.open ?? 0),
+      overdue: Number(taskCounts?.overdue ?? 0),
+      dueToday: Number(taskCounts?.due_today ?? 0),
+    };
     const alertKeys = [
       'requests.pending',
       'documents.unsigned',
@@ -509,8 +670,15 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         Date.parse(now) - latestWorkerStarted > 36 * 60 * 60 * 1000);
 
     const alerts: AlertRecord[] = [];
+    const financeAlertKeys = new Set([
+      'finance.outstanding_invoices',
+      'checkout.sessions',
+      'finance.reconciliation',
+      'payments.events',
+    ]);
     const addAlert = (input: Omit<AlertRecord, 'status'>): void => {
       if (input.count <= 0) return;
+      if (!canViewFinance && financeAlertKeys.has(input.key)) return;
       const state = alertStates.get(input.key);
       if (alertResolutionSuppresses(state, input.lastSeen)) return;
       const previousClosed = state?.status === 'resolved' || state?.status === 'dismissed';
@@ -910,6 +1078,14 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       alerts,
       alertHistory,
       today,
+      canViewFinance,
+      todaySchedule: todayScheduleRows.results ?? [],
+      upcomingSchedule: upcomingScheduleRows.results ?? [],
+      financeSummary,
+      tasks: taskRows.results ?? [],
+      tasksSummary,
+      recentPayments: recentPaymentsRows.results ?? [],
+      recentJobUpdates: recentJobRows.results ?? [],
       recentLeads: recent.results ?? [],
     });
   } catch (error) {

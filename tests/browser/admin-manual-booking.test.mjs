@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4436;
 const BASE = `http://localhost:${PORT}`;
@@ -258,7 +259,7 @@ async function openAdmin() {
 test('an owner can create, quote and confirm a manual booking from the admin console', async () => {
   const { context, page } = await openAdmin();
   try {
-    await page.getByRole('button', { name: 'New Booking' }).click();
+    await openAdminView(page, 'new-booking');
     await page.waitForFunction(() => {
       const select = document.querySelector('[data-manual-customer]');
       return select instanceof HTMLSelectElement && select.options.length > 1;
@@ -291,7 +292,7 @@ test('an owner can create, quote and confirm a manual booking from the admin con
 test('an owner can create a customer inline, then book, send agreements and prepare an invoice', async () => {
   const { context, page, posts } = await openAdmin();
   try {
-    await page.getByRole('button', { name: 'New Booking' }).click();
+    await openAdminView(page, 'new-booking');
     await page.waitForFunction(() => {
       const select = document.querySelector('[data-manual-customer]');
       return select instanceof HTMLSelectElement && select.options.length > 1;
@@ -348,7 +349,7 @@ test('the manual booking form stays usable at phone width without horizontal ove
   try {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('[data-admin-menu-toggle]').click();
-    await page.getByRole('button', { name: 'New Booking' }).click();
+    await openAdminView(page, 'new-booking');
     await page.waitForFunction(() => {
       const select = document.querySelector('[data-manual-customer]');
       return select instanceof HTMLSelectElement && select.options.length > 1;
@@ -375,7 +376,7 @@ test('the admin explains that recurring scheduling is temporarily disabled', asy
         body: JSON.stringify({ ok: true, recurring: [], recurringEnabled: false }),
       });
     });
-    await page.getByRole('button', { name: 'Recurring Plans' }).click();
+    await openAdminView(page, 'recurring');
     await page.waitForSelector('[data-admin-recurring-notice]');
     assert.match(
       (await page.textContent('[data-admin-recurring-notice]')) ?? '',
@@ -421,7 +422,7 @@ test('an unresolved recurring sync is shown as a readable conflict with its date
         await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
       }
     });
-    await page.getByRole('button', { name: 'Recurring Plans' }).click();
+    await openAdminView(page, 'recurring');
     await page.waitForSelector('[data-admin-recurring] .admin-plan-card');
     const text = (await page.textContent('[data-admin-recurring]')) ?? '';
     assert.match(text, /Conflict/);
@@ -434,7 +435,7 @@ test('an unresolved recurring sync is shown as a readable conflict with its date
 test('the completed-service mode records a custom $275 historical job and creates one invoice', async () => {
   const { context, page, posts } = await openAdmin();
   try {
-    await page.getByRole('button', { name: 'New Booking' }).click();
+    await openAdminView(page, 'new-booking');
     await page.waitForFunction(() => {
       const select = document.querySelector('[data-manual-customer]');
       return select instanceof HTMLSelectElement && select.options.length > 1;
@@ -532,7 +533,7 @@ test('recurring admin distinguishes deferred horizon dates from owner-review fai
         await route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
       }
     });
-    await page.getByRole('button', { name: 'Recurring Plans' }).click();
+    await openAdminView(page, 'recurring');
     await page.waitForSelector('[data-admin-recurring] .admin-plan-card');
     const notice = (await page.textContent('[data-admin-recurring-notice]')) ?? '';
     assert.match(notice, /1 active plan\(s\) need synchronization/i);
@@ -640,7 +641,7 @@ test('recurring add-ons display base plus total, add through the admin form and 
         });
       }
     });
-    await page.getByRole('button', { name: 'Recurring Plans' }).click();
+    await openAdminView(page, 'recurring');
     await page.waitForSelector('[data-admin-recurring] .admin-plan-card');
     const cardText = (await page.textContent('[data-admin-recurring]')) ?? '';
     assert.match(cardText, /\$285\.00/);

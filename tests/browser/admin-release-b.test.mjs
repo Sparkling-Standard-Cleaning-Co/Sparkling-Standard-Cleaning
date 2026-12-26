@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4603;
 const BASE = `http://localhost:${PORT}`;
@@ -150,7 +151,7 @@ test('Release B: photos are listed, protected and deletable; legal holds use rea
   });
   try {
     await page.goto(BASE + '/admin/', { waitUntil: 'load' });
-    await page.locator('[data-admin-nav="storage"]').click();
+    await openAdminView(page, 'storage');
     await page.locator('[data-admin-photo-list]').getByText('Elise Customer').waitFor({ state: 'visible' });
     await page.locator('[data-admin-photo-list]').getByText('Protected by legal hold').waitFor({ state: 'visible' });
     assert.equal(await page.locator('[data-admin-action="photo-delete"]').count(), 1, 'only the unprotected photo can be deleted');

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4550;
 const BASE = 'http://localhost:' + PORT;
@@ -116,7 +117,7 @@ async function openAdmin() {
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, settings: dashboard.settings }) });
   });
   await page.goto(BASE + '/admin/', { waitUntil: 'networkidle' });
-  await page.getByRole('button', { name: 'Jobs & Team' }).click();
+  await openAdminView(page, 'jobs');
   await page.waitForSelector('.admin-dispatch');
   await page.waitForSelector('[data-admin-dispatch-unassigned] .admin-dispatch-job-card');
   return { context, page, posts };

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { openAdminView } from './admin-nav.mjs';
 
 const PORT = 4437;
 const BASE = `http://localhost:${PORT}`;
@@ -281,7 +282,7 @@ async function openAdmin() {
 
 test('Quick Estimate calculates, saves and lists a server-priced estimate', async () => {
   const { page, actions } = await openAdmin();
-  await page.click('[data-admin-nav="quick-estimate"]');
+  await openAdminView(page, 'quick-estimate');
   await page.waitForSelector('[data-admin-view="quick-estimate"]:not([hidden])');
   await page.fill('[data-quick-form] input[name="postalCode"]', '32502');
   await page.fill('[data-quick-form] input[name="squareFeet"]', '1800');
@@ -305,7 +306,7 @@ test('Quick Estimate calculates, saves and lists a server-priced estimate', asyn
 
 test('the document packet builder opens a draft, previews unresolved variables and lists packet actions', async () => {
   const { page, actions } = await openAdmin();
-  await page.click('[data-admin-nav="documents"]');
+  await openAdminView(page, 'documents');
   await page.waitForSelector('[data-admin-view="documents"]:not([hidden])');
   await page.locator('[data-document-tab="library"]').first().click();
   assert.match((await page.textContent('[data-admin-documents-templates]')) ?? '', /Residential One-Time Agreement/);

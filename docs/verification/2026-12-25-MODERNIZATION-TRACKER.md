@@ -2,9 +2,11 @@
 
 **Last updated:** 2026-12-25  
 **Branch:** `production-safe`  
-**Latest validated checkpoint:** `34052a1`  
+**Latest validated checkpoint:** Phase 1 modernization commit on `production-safe` (parent `4c89e0f`)  
 **Baseline:** `bdb93e5` (initial checkpoint)  
-**Production deployment:** unchanged `2f2e495b-d34f-4985-b63b-6e97911e0de6` from `5156a97`. No push/deploy performed.
+**Production deployment:** unchanged `2f2e495b-d34f-4985-b63b-6e97911e0de6` from `5156a97`. No push/deploy performed.  
+**Migrations:** repository has 82 migrations (`0082_admin_tasks.sql` unapplied to production; production remains at 81).  
+**Phase 1 verification:** `astro check` 0 errors; unit suite 1,361 tests (1,360 pass, 1 pre-existing skip) including 5 new tests; full Chromium run 305/307 with two mobile navigation-helper timing failures fixed and rerun green (9/9 targeted); new browser coverage 2/2 pass. Full suite rerun pending at next integrated milestone.
 
 Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 
@@ -13,8 +15,8 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | Release | Status | Evidence / next gate |
 | --- | --- | --- |
 | A - Stabilization | Partial | Access-data containment, customer close/gift fixes, dependency remediation (Astro 7.5.3 + overrides, audit 0, CI audit gate). Open: encrypted vault/audited reveal/retention, GitHub protection, backup escrow/restore, recurring worker post-fix observation, Stripe acceptance, F-02/F-05/F-15. |
-| B - CRM foundation | Partial | Shared admin tokens/components; 10-destination icon sidebar with collapsible rail, pinned Settings, role-aware visibility and legacy workspace views retained in a scrollable secondary menu; Today and Customer 360 tabs, URL routing and search remain open. |
-| C - Operational/sales workflows | Open | Pipeline/tasks/unified booking/recurring/finance/doc contextual flows not started. |
+| B - CRM foundation | Done (Phase 1) | Shared admin tokens/components; 10-destination icon sidebar with collapsible rail, pinned Settings, contextual secondary navigation per destination, legacy deep links preserved, permission-filtered global search and contextual + Create, Today command center, Customer 360 with eight lazy-loaded tabs, persistent header, URL/deep-link/Back-Forward routing, directory segments and confirm-protected archival, and the task foundation (migration 0082 + API + Today/Sales/Customer surfaces). |
+| C - Operational/sales workflows | Partial | Tasks implemented; inquiry-centered board/list pipeline with stage history, unified estimate/booking consolidation, recurring workspace and finance/doc contextual flows open. |
 | D - Portal/payment completion | Partial | Portal now serves original stored executed PDF (`original-pdf`) with truthful signed-text fallback; remaining portal scope and Stripe acceptance open. |
 | E - Intelligence/field | Open | Mobile My Day, reporting, communications history, session intelligence, consent/retention open. |
 | F - Closeout | Open | Cross-browser, visual QA, obsolete route retirement, final audit rerun open. |
@@ -39,14 +41,14 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | F-14 | Blocked | Recovery-key escrow requires secure custody decision; restore rehearsal not complete. |
 | F-15 | Open | CSP/cookie/origin hardening. |
 | F-16 | Partial | SOP + verification docs updated; broad status refresh open. |
-| F-17 | Open | Incremental admin extraction. |
-| F-18 | Partial | Browser test preview orchestration fixed: shared static dist preview server, duplicate test ports corrected, concurrency 4 restored; full Chromium suite **305/305 pass**. Cross-browser/axe/performance budgets still open. |
-| UX-01 | Partial | Primary sidebar replaced with 10 destinations (Today, Customers, Sales & Marketing, Schedule, Work, Finance, Team, Documents, Reports, Settings), icons, collapse preference, Settings separated; existing views remain reachable in compact Workspace views submenu. Full contextual-only secondary nav and view consolidation open. |
-| UX-02 | Open | Customer 360 tabs/deep links/lazy timeline. |
-| UX-03 | Open | Pipeline/ownership/tasks/lost reasons. |
-| UX-04 | Partial | Existing permission-based hiding retained and applied to primary destinations (hide when all child views are inaccessible); URL/server deep-link denial remains open. |
-| UX-05 | Partial | Workspace view is persisted in `?view=` and restored on refresh/deep link; browser Back/Forward switches views. Record/tab/filter URL state, global search, breadcrumbs and saved views remain open. |
-| UX-06 | Partial | Today KPI metrics compacted and converted to actionable links for jobs/reservations, unassigned jobs, leads and invoices; inquiry wording simplified. Schedule/tasks/financial panels and unified work-item semantics open. |
+| F-17 | Partial | New work extracted into `src/lib/admin/tasks.ts`, `functions/api/admin/tasks.ts` and `functions/api/admin/search.ts`; `src/scripts/admin.ts` remains a large monolith and incremental extraction continues. |
+| F-18 | Partial | Full Chromium suite recorded 305/307 with two mobile navigation-helper timing failures fixed and rerun green; new phase 1 browser test 2/2. Cross-browser/axe/performance budgets still open. |
+| UX-01 | Done (Phase 1) | Ten-destination navigation now has contextual secondary views only for the active primary destination; Settings separated; collapse state persists; mobile drawer works; legacy `?view=` links route into the owning destination. |
+| UX-02 | Done (Phase 1) | Customer 360 persistent header (identity, status, branch, contacts, next appointment, recurring status, balance, payment readiness, pending documents) and eight tabs (Overview, Activity, Schedule & Plans, Jobs, Billing & Payments, Documents, Properties, Notes & Files) with tab-specific lazy API loading, URL/deep links, Back/Forward, unified activity timeline, directory segments, financial visibility gating and confirm-protected archival. |
+| UX-03 | Partial | Human task/follow-up foundation implemented (migration 0082, scoped API, Today/Sales/Customer surfaces, complete/reopen/start, due/overdue summary). Inquiry-centered sales pipeline stages/ownership/lost reasons still open. |
+| UX-04 | Done (Phase 1) | Primary and secondary destinations hide when permissions are missing (including promotions/storage/settings permissions added); deep links deny unauthorized views; initial landing chooses the first permitted view; global Create options are permission-filtered; search API filters by permission and branch. |
+| UX-05 | Done (Phase 1) | `?view=` routing restored with contextual subnav; customer directory filters/pagination plus `customer=`/`tab=` record deep links; browser Back/Forward restores view, customer and tab; free-text search/PII is never written to URLs; permission-filtered global search and contextual + Create menu added. |
+| UX-06 | Done (Phase 1) | Today dashboard is a daily command center: actionable KPI cards, today's schedule with crew/staffing and job/customer actions, seven-day upcoming list, human tasks/follow-ups with quick add and complete/reopen, permission-gated financial snapshot with overdue invoices/payment failures, system operational alerts, recent operational activity and collapsed health/history. |
 | UX-07 | Open | Unified estimate/booking flow. |
 | UX-08 | Open | Schedule workspace/drawer/availability. |
 | UX-09 | Open | Contextual document send and tab simplification. |
@@ -75,11 +77,11 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | Recurring worker reliability observation | Open |
 | Stripe test-mode comprehensive acceptance | Blocked on Stripe test access/owner scope; not attempted |
 | Customer portal completion and acceptance | Partial (executed PDF retrieval); rest open |
-| Shared administrative design system | Open |
-| 10-destination navigation restructure | Open |
-| Customer 360 | Open |
-| Unified sales pipeline + operational workflows | Open |
-| Unified communications history | Open |
+| Shared administrative design system | Partial (tokens/components and new surfaces use shared classes; legacy module markup still migrating) |
+| 10-destination navigation restructure | Done (Phase 1: contextual subnav, collapse, mobile, role-aware hiding, global search, + Create) |
+| Customer 360 | Done (Phase 1: header, 8 lazy tabs, timeline, directory segments, deep links, archival confirmation) |
+| Unified sales pipeline + operational workflows | Partial (task foundation done; pipeline board/stages, unified booking/recurring, finance/doc flows open) |
+| Unified communications history | Open (Activity tab now consolidates existing communication records; standalone contact log/preferences open) |
 | Reporting metric dictionary and first-party intelligence | Open |
 | Consent/retention/session governance | Open |
-| Browser/visual/performance acceptance | Partial; full Chromium suite 305/305 passes after orchestration fix; Firefox/WebKit, visual screenshots and perf budgets open. |
+| Browser/visual/performance acceptance | Partial; phase 1 full Chromium 305/307 then targeted mobile helper fixes green, new test 2/2; final full rerun before commit gate, Firefox/WebKit, visual screenshots and perf budgets open. |
