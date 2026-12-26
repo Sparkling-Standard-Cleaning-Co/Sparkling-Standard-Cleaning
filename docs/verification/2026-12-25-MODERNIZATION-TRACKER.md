@@ -2,7 +2,8 @@
 
 **Last updated:** 2026-12-25  
 **Branch:** `production-safe`  
-**Baseline:** `bdb93e5` (+ current working milestone pending commit)  
+**Latest validated checkpoint:** `34052a1`  
+**Baseline:** `bdb93e5` (initial checkpoint)  
 **Production deployment:** unchanged `2f2e495b-d34f-4985-b63b-6e97911e0de6` from `5156a97`. No push/deploy performed.
 
 Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
@@ -39,7 +40,7 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | F-15 | Open | CSP/cookie/origin hardening. |
 | F-16 | Partial | SOP + verification docs updated; broad status refresh open. |
 | F-17 | Open | Incremental admin extraction. |
-| F-18 | Open | Cross-browser/axe/performance budgets; current full browser run under Astro 7 on Windows has parallel preview instability (targeted groups pass). |
+| F-18 | Partial | Browser test preview orchestration fixed: shared static dist preview server, duplicate test ports corrected, concurrency 4 restored; full Chromium suite **305/305 pass**. Cross-browser/axe/performance budgets still open. |
 | UX-01 | Open | 10-destination consolidation. |
 | UX-02 | Open | Customer 360 tabs/deep links/lazy timeline. |
 | UX-03 | Open | Pipeline/ownership/tasks/lost reasons. |
@@ -81,4 +82,4 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | Unified communications history | Open |
 | Reporting metric dictionary and first-party intelligence | Open |
 | Consent/retention/session governance | Open |
-| Browser/visual/performance acceptance | Partial; targeted browser groups pass, full suite needs stable preview orchestration under Astro 7 |
+| Browser/visual/performance acceptance | Partial; full Chromium suite 305/305 passes after orchestration fix; Firefox/WebKit, visual screenshots and perf budgets open. |
