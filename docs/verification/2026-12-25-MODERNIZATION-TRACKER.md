@@ -13,7 +13,7 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | Release | Status | Evidence / next gate |
 | --- | --- | --- |
 | A - Stabilization | Partial | Access-data containment, customer close/gift fixes, dependency remediation (Astro 7.5.3 + overrides, audit 0, CI audit gate). Open: encrypted vault/audited reveal/retention, GitHub protection, backup escrow/restore, recurring worker post-fix observation, Stripe acceptance, F-02/F-05/F-15. |
-| B - CRM foundation | Open | 10-destination shell, router/URLs, design system, Today, Customer 360 not started. |
+| B - CRM foundation | Partial | Shared admin semantic tokens/component polish added (buttons, forms, tables, cards, status, dialogs, mobile). 10-destination shell, URL router, Today and Customer 360 tabs remain open. |
 | C - Operational/sales workflows | Open | Pipeline/tasks/unified booking/recurring/finance/doc contextual flows not started. |
 | D - Portal/payment completion | Partial | Portal now serves original stored executed PDF (`original-pdf`) with truthful signed-text fallback; remaining portal scope and Stripe acceptance open. |
 | E - Intelligence/field | Open | Mobile My Day, reporting, communications history, session intelligence, consent/retention open. |
@@ -51,7 +51,7 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | UX-08 | Open | Schedule workspace/drawer/availability. |
 | UX-09 | Open | Contextual document send and tab simplification. |
 | UX-10 | Open | Guided autopay/authorization setup. |
-| UX-11 | Open | Admin design system. |
+| UX-11 | Partial | Shared semantic admin token/component layer added to `admin.css`; buttons/forms/tables/cards/status/mobile refined. Existing module markup still needs migration to shared component standards. |
 | UX-12 | Open | Terminology/copy/error cleanup. |
 | UX-13 | Open | Mobile My Day/job execution. |
 | UX-14 | Open | Unified communications history/contact log/consent preferences. |
