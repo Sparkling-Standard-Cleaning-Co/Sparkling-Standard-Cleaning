@@ -63,6 +63,19 @@ const branchViewSelect = document.querySelector<HTMLSelectElement>('[data-admin-
 const titleEl = document.querySelector<HTMLElement>('[data-admin-view-title]');
 const subEl = document.querySelector<HTMLElement>('[data-admin-view-sub]');
 const navButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-admin-nav]')];
+const primaryButtons = [...document.querySelectorAll<HTMLButtonElement>('[data-admin-primary]')];
+const primaryGroups: Record<string, string[]> = {
+  today: ['overview'],
+  customers: ['customers', 'restrictions'],
+  sales: ['leads', 'quick-estimate', 'commercial', 'reviews', 'promotions', 'address-reviews'],
+  schedule: ['calendar', 'new-booking', 'recurring'],
+  work: ['jobs'],
+  finance: ['finance', 'gift'],
+  team: ['employees', 'timekeeping', 'careers'],
+  documents: ['documents'],
+  reports: ['reports'],
+  settings: ['pricing', 'branches', 'communications', 'storage', 'settings'],
+};
 const views = [...document.querySelectorAll<HTMLElement>('[data-admin-view]')];
 const bell = document.querySelector<HTMLButtonElement>('[data-admin-bell]');
 const bellCount = document.querySelector<HTMLElement>('[data-admin-bell-count]');
@@ -772,6 +785,24 @@ function showApp(nextActor: AdminActor): void {
   for (const button of navButtons) {
     const permission = navPermission[button.dataset.adminNav ?? ''];
     button.hidden = Boolean(permission && !can(permission));
+  }
+  for (const button of primaryButtons) {
+    const group = primaryGroups[button.dataset.adminPrimary ?? ''] ?? [];
+    button.hidden = !group.some((view) => {
+      const child = navButtons.find((item) => item.dataset.adminNav === view);
+      return Boolean(child && !child.hidden);
+    });
+  }
+  const shell = document.querySelector<HTMLElement>('.admin-shell');
+  let collapsed = false;
+  try {
+    collapsed = window.localStorage.getItem('ss_admin_sidebar_collapsed') === '1';
+  } catch {}
+  shell?.classList.toggle('is-collapsed', collapsed);
+  const collapseButton = document.querySelector<HTMLButtonElement>('[data-admin-sidebar-collapse]');
+  if (collapseButton) {
+    collapseButton.setAttribute('aria-pressed', String(collapsed));
+    collapseButton.textContent = collapsed ? 'Expand menu' : 'Collapse menu';
   }
   for (const element of document.querySelectorAll<HTMLElement>('[data-admin-customer-new]')) {
     element.hidden = !can('customer.write');
@@ -10286,6 +10317,13 @@ async function loadView(view: string): Promise<void> {
     if (button.dataset.adminNav === view) button.setAttribute('aria-current', 'page');
     else button.removeAttribute('aria-current');
   }
+  for (const button of primaryButtons) {
+    const active = (primaryGroups[button.dataset.adminPrimary ?? ''] ?? []).includes(view);
+    if (active) {
+      button.setAttribute('aria-current', 'page');
+      if (sidebar) sidebar.dataset.activePrimary = button.dataset.adminPrimary ?? '';
+    } else button.removeAttribute('aria-current');
+  }
   for (const section of views) section.hidden = section.dataset.adminView !== view;
   if (titleEl) titleEl.textContent = viewMeta[view]?.[0] ?? 'Operations';
   if (subEl) subEl.textContent = viewMeta[view]?.[1] ?? '';
@@ -10558,6 +10596,22 @@ document.querySelector<HTMLButtonElement>('[data-admin-logout]')?.addEventListen
 for (const button of navButtons) button.addEventListener('click', () => {
   setMobileMenu(false);
   void loadView(button.dataset.adminNav ?? 'overview');
+});
+for (const button of primaryButtons) button.addEventListener('click', () => {
+  setMobileMenu(false);
+  const target = (primaryGroups[button.dataset.adminPrimary ?? ''] ?? [])[0];
+  if (target) void loadView(target);
+});
+document.querySelector<HTMLButtonElement>('[data-admin-sidebar-collapse]')?.addEventListener('click', (event) => {
+  const shell = document.querySelector<HTMLElement>('.admin-shell');
+  const collapseButton = event.currentTarget as HTMLButtonElement;
+  const collapsed = !shell?.classList.contains('is-collapsed');
+  shell?.classList.toggle('is-collapsed', collapsed);
+  try {
+    window.localStorage.setItem('ss_admin_sidebar_collapsed', collapsed ? '1' : '0');
+  } catch {}
+  collapseButton.setAttribute('aria-pressed', String(collapsed));
+  collapseButton.textContent = collapsed ? 'Expand menu' : 'Collapse menu';
 });
 
 document.querySelector<HTMLElement>('[data-admin-demo-launch]')?.addEventListener('click', () => {

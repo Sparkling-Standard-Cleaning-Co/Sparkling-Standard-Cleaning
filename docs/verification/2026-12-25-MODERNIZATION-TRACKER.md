@@ -13,7 +13,7 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | Release | Status | Evidence / next gate |
 | --- | --- | --- |
 | A - Stabilization | Partial | Access-data containment, customer close/gift fixes, dependency remediation (Astro 7.5.3 + overrides, audit 0, CI audit gate). Open: encrypted vault/audited reveal/retention, GitHub protection, backup escrow/restore, recurring worker post-fix observation, Stripe acceptance, F-02/F-05/F-15. |
-| B - CRM foundation | Partial | Shared admin semantic tokens/component polish added (buttons, forms, tables, cards, status, dialogs, mobile). 10-destination shell, URL router, Today and Customer 360 tabs remain open. |
+| B - CRM foundation | Partial | Shared admin tokens/components; 10-destination icon sidebar with collapsible rail, pinned Settings, role-aware visibility and legacy workspace views retained in a scrollable secondary menu; Today and Customer 360 tabs, URL routing and search remain open. |
 | C - Operational/sales workflows | Open | Pipeline/tasks/unified booking/recurring/finance/doc contextual flows not started. |
 | D - Portal/payment completion | Partial | Portal now serves original stored executed PDF (`original-pdf`) with truthful signed-text fallback; remaining portal scope and Stripe acceptance open. |
 | E - Intelligence/field | Open | Mobile My Day, reporting, communications history, session intelligence, consent/retention open. |
@@ -41,10 +41,10 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | F-16 | Partial | SOP + verification docs updated; broad status refresh open. |
 | F-17 | Open | Incremental admin extraction. |
 | F-18 | Partial | Browser test preview orchestration fixed: shared static dist preview server, duplicate test ports corrected, concurrency 4 restored; full Chromium suite **305/305 pass**. Cross-browser/axe/performance budgets still open. |
-| UX-01 | Open | 10-destination consolidation. |
+| UX-01 | Partial | Primary sidebar replaced with 10 destinations (Today, Customers, Sales & Marketing, Schedule, Work, Finance, Team, Documents, Reports, Settings), icons, collapse preference, Settings separated; existing views remain reachable in compact Workspace views submenu. Full contextual-only secondary nav and view consolidation open. |
 | UX-02 | Open | Customer 360 tabs/deep links/lazy timeline. |
 | UX-03 | Open | Pipeline/ownership/tasks/lost reasons. |
-| UX-04 | Open | Permission-aware role navigation/action catalog. |
+| UX-04 | Partial | Existing permission-based hiding retained and applied to primary destinations (hide when all child views are inaccessible); URL/server deep-link denial remains open. |
 | UX-05 | Open | URL state, Back, breadcrumbs, global search, saved views. |
 | UX-06 | Open | Actionable Today/work-item model. |
 | UX-07 | Open | Unified estimate/booking flow. |
