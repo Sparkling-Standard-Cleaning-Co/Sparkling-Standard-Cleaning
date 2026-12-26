@@ -2068,6 +2068,106 @@
   .admin-sidebar__collapse { display: none; }
 }
 
+/* Sales pipeline */
+.admin-pipeline-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .65rem;
+  align-items: flex-end;
+  margin-top: .5rem;
+}
+.admin-pipeline-toolbar label { display: grid; gap: .2rem; font-size: .76rem; font-weight: 600; }
+.admin-pipeline-toolbar__search { flex: 1 1 14rem; min-width: 10rem; }
+.admin-pipeline-toolbar select,
+.admin-pipeline-toolbar input,
+.admin-pipeline-card select,
+.admin-pipeline-details input,
+.admin-pipeline-details select,
+.admin-pipeline-list select {
+  min-height: 2.1rem;
+  border: 1px solid var(--admin-border-strong, #d9c8b6);
+  border-radius: var(--admin-radius-sm, .5rem);
+  background: #fff;
+  color: var(--admin-text, #2d2425);
+  padding: .3rem .5rem;
+  font: inherit;
+  font-size: .8rem;
+}
+.admin-pipeline-note { font-size: .74rem; margin: .45rem 0 .35rem; }
+.admin-pipeline-summary__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+  gap: .55rem;
+  margin: .35rem 0 .75rem;
+}
+.admin-pipeline-summary__cards > div {
+  display: grid;
+  gap: .1rem;
+  padding: .55rem .65rem;
+  border: 1px solid var(--admin-border, #eadfd3);
+  border-radius: var(--admin-radius-sm, .5rem);
+  background: var(--admin-surface-muted, #fbf6f0);
+}
+.admin-pipeline-summary__cards .admin-muted { font-size: .68rem; text-transform: uppercase; letter-spacing: .04em; }
+.admin-pipeline-summary__cards strong { font-size: 1.05rem; }
+.admin-pipeline-board {
+  display: flex;
+  gap: .65rem;
+  align-items: flex-start;
+  overflow-x: auto;
+  padding-bottom: .5rem;
+  scrollbar-width: thin;
+}
+.admin-pipeline-column {
+  flex: 1 0 14.5rem;
+  min-width: 14.5rem;
+  max-width: 19rem;
+  background: var(--admin-surface-muted, #fbf6f0);
+  border: 1px solid var(--admin-border, #eadfd3);
+  border-radius: var(--admin-radius-md, .75rem);
+  padding: .55rem;
+}
+.admin-pipeline-column__head {
+  display: flex;
+  align-items: center;
+  gap: .4rem;
+  flex-wrap: wrap;
+  margin-bottom: .45rem;
+}
+.admin-pipeline-column__head h3 { margin: 0; font-size: .82rem; letter-spacing: .01em; }
+.admin-pipeline-column__head .admin-muted { font-size: .7rem; margin-left: auto; }
+.admin-pipeline-column__cards { display: grid; gap: .5rem; }
+.admin-pipeline-column__empty { font-size: .76rem; margin: .2rem 0; }
+.admin-pipeline-card {
+  display: grid;
+  gap: .3rem;
+  background: #fff;
+  border: 1px solid var(--admin-border, #eadfd3);
+  border-radius: var(--admin-radius-sm, .5rem);
+  padding: .55rem .6rem;
+  box-shadow: 0 1px 2px rgba(48, 36, 41, .04);
+}
+.admin-pipeline-card.is-overdue { border-color: #dcb5ae; background: #fdf5f3; }
+.admin-pipeline-card p { margin: 0; font-size: .78rem; line-height: 1.4; overflow-wrap: anywhere; }
+.admin-pipeline-card .admin-muted { font-size: .72rem; }
+.admin-pipeline-card__head { display: flex; justify-content: space-between; gap: .5rem; align-items: start; }
+.admin-pipeline-card__head > div { display: grid; gap: .05rem; min-width: 0; }
+.admin-pipeline-card__head strong { font-size: .84rem; overflow-wrap: anywhere; }
+.admin-pipeline-card__head .admin-muted { font-size: .68rem; }
+.admin-pipeline-card__value { flex: 0 0 auto; font-size: .8rem; font-weight: 700; color: var(--admin-accent-strong, #5f2d35); }
+.admin-pipeline-card__controls { display: grid; gap: .35rem; margin-top: .2rem; padding-top: .4rem; border-top: 1px solid var(--admin-border, #eadfd3); }
+.admin-pipeline-card__controls label { display: grid; gap: .15rem; font-size: .7rem; font-weight: 600; }
+.admin-pipeline-details { margin-top: .35rem; gap: .45rem; }
+.admin-pipeline-details input, .admin-pipeline-details select { width: 100%; }
+.admin-lead-pipeline { border-top: 1px solid var(--admin-border, #eadfd3); margin-top: .85rem; padding-top: .75rem; }
+.admin-lead-pipeline h4 { margin: .65rem 0 .25rem; font-size: .84rem; }
+@media (max-width: 48rem) {
+  .admin-pipeline-toolbar { align-items: stretch; }
+  .admin-pipeline-toolbar label { flex: 1 1 45%; }
+  .admin-pipeline-toolbar__search { flex: 1 1 100%; }
+  .admin-pipeline-column { flex-basis: 82vw; max-width: 82vw; }
+}
+
 /* Contextual workspace navigation */
 .admin-subnav::before { content: none; display: none; }
 .admin-subnav__title {

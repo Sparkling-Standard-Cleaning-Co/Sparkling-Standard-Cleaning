@@ -2858,18 +2858,40 @@ function renderLeadRows(): void {
 async function openLead(leadId: string): Promise<void> {
   const target = document.querySelector<HTMLElement>('[data-admin-lead-detail]');
   if (!target) return;
-  const data = await api<{ lead?: Record<string, unknown>; audit?: Array<Record<string, unknown>> }>(
-    `/api/admin/leads?id=${encodeURIComponent(leadId)}`,
-  );
+  const [data, pipelineDetail] = await Promise.all([
+    api<{ lead?: Record<string, unknown>; audit?: Array<Record<string, unknown>> }>(
+      `/api/admin/leads?id=${encodeURIComponent(leadId)}`,
+    ),
+    api<Record<string, unknown>>(`/api/admin/pipeline?id=${encodeURIComponent(leadId)}`).catch(() => null),
+  ]);
   const lead = data.lead ?? {};
   const payload = (lead.payload ?? {}) as Record<string, unknown>;
   const name = [lead.first_name, lead.last_name].filter(Boolean).join(' ') || lead.company_name || 'Unlinked inquiry';
   const property = [lead.line1, lead.city, lead.state, lead.postal_code].filter(Boolean).join(', ');
+  const pipelineLead = pipelineDetail ? asRecord(pipelineDetail.lead) : {};
+  const pipelineSection = pipelineDetail
+    ? `<div class="admin-lead-pipeline" data-lead-pipeline>
+        <h3>Pipeline</h3>
+        <dl class="admin-definition">
+          <dt>Stage</dt><dd>${esc(titleCase(pipelineLead.pipeline_stage ?? 'new'))}</dd>
+          <dt>Owner</dt><dd>${esc(String(pipelineLead.owner_name ?? pipelineLead.opportunity_owner_admin_user_id ?? '') || 'Unassigned')}</dd>
+          <dt>Next action</dt><dd>${esc(String(pipelineLead.next_action ?? '') || '—')}</dd>
+          <dt>Follow-up</dt><dd>${esc(pipelineLead.follow_up_at ? dateTime(pipelineLead.follow_up_at) : '—')}</dd>
+          <dt>Estimated value</dt><dd>${Number(pipelineLead.estimated_value_cents ?? 0) > 0 ? esc(money(pipelineLead.estimated_value_cents)) : '—'}</dd>
+          <dt>Lost reason</dt><dd>${esc(String(pipelineLead.lost_reason ?? '') || '—')}</dd>
+        </dl>
+        ${recordArray(pipelineDetail.estimates).length ? `<h4>Estimates</h4>${recordArray(pipelineDetail.estimates).map((estimate) => `<div class="admin-record"><strong>${esc(estimate.quote_reference ?? 'Estimate')}</strong> · ${esc(titleCase(estimate.status))} · ${esc(money(estimate.total_cents))} · ${esc(dateTime(estimate.created_at))}</div>`).join('')}` : ''}
+        ${recordArray(pipelineDetail.tasks).length ? `<h4>Tasks</h4>${recordArray(pipelineDetail.tasks).map((task) => `<div class="admin-record">${esc(task.title ?? 'Task')} · <span class="admin-status">${esc(titleCase(task.status))}</span>${task.due_date ? ` · due ${esc(shortDate(task.due_date))}` : ''}</div>`).join('')}` : '<p class="admin-muted">No linked tasks.</p>'}
+        ${recordArray(pipelineDetail.communications).length ? `<h4>Communications</h4>${recordArray(pipelineDetail.communications).slice(0, 8).map((message) => `<div class="admin-record">${esc(titleCase(message.channel))} ${esc(titleCase(message.direction))} · ${esc(titleCase(message.status))}${message.subject || message.template ? ` · ${esc(String(message.subject || message.template))}` : ''} · ${esc(dateTime(message.created_at))}</div>`).join('')}` : ''}
+        <h4>Stage history</h4>${recordArray(pipelineDetail.history).length ? recordArray(pipelineDetail.history).map((entry) => `<div class="admin-record"><strong>${esc(titleCase(entry.from_stage || 'new'))} → ${esc(titleCase(entry.to_stage))}</strong>${entry.changed_by_name ? ` · ${esc(String(entry.changed_by_name))}` : ''} · ${esc(dateTime(entry.created_at))}${entry.note ? `<p class="admin-muted">${esc(String(entry.note))}</p>` : ''}${entry.lost_reason ? `<p class="admin-error">Lost reason: ${esc(String(entry.lost_reason))}</p>` : ''}</div>`).join('') : '<p class="admin-muted">No stage history recorded yet.</p>'}
+      </div>`
+    : '';
   target.hidden = false;
   target.innerHTML = `<div class="admin-card"><div class="admin-detail-head"><h2 class="admin-section-title">${esc(name)}</h2><div class="admin-actions"><span class="admin-status">${esc(leadClassificationLabel(lead))}</span><button class="btn btn--ghost btn--small" type="button" data-admin-action="lead-close">Close</button></div></div>
     <dl class="admin-definition"><dt>Type</dt><dd>${esc(titleCase(String(lead.request_type ?? '').replaceAll('_', ' ')))}</dd><dt>Status</dt><dd>${esc(titleCase(lead.status))}</dd><dt>Classification</dt><dd>${esc(leadClassificationLabel(lead))}</dd><dt>Reference</dt><dd>${esc(lead.quote_reference || '—')}</dd><dt>Delivery</dt><dd>${esc(lead.delivery_status)}${lead.last_delivery_error ? ` · ${esc(lead.last_delivery_error)}` : ''}</dd><dt>Created</dt><dd>${esc(dateTime(lead.created_at))}</dd><dt>Property</dt><dd>${esc(property || 'Not linked')}</dd><dt>Customer</dt><dd>${lead.customer_id ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(lead.customer_id)}">Open linked customer</button><button class="btn btn--secondary btn--small" type="button" data-admin-action="lead-commercial-packet" data-id="${esc(lead.customer_id)}" data-email="${esc(String(payload.email ?? ''))}">Send commercial sales packet</button></div>` : 'Unlinked inquiry'}</dd></dl>
+    ${pipelineSection}
     <h3>Request details</h3><dl class="admin-definition">${leadDetails(payload)}</dl>
-    <h3>History</h3>${(data.audit ?? []).length ? `<ul class="admin-result-list">${(data.audit ?? []).map((entry) => `<li>${esc(dateTime(entry.created_at))} — ${esc(titleCase(String(entry.action ?? '').replaceAll('_', ' ')))}${entry.success ? '' : ' (failed)'}</li>`).join('')}</ul>` : '<p class="admin-muted">No recorded history.</p>'}
+    <h3>History</h3>${(data.audit ?? []).length ? `<ul class="admin-result-list">${(data.audit ?? []).map((entry) => `<li>${esc(dateTime(entry.created_at))} · ${esc(titleCase(String(entry.action ?? '').replaceAll('_', ' ')))}${entry.success ? '' : ' (failed)'}</li>`).join('')}</ul>` : '<p class="admin-muted">No recorded history.</p>'}
   </div>`;
   target.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -5063,6 +5085,360 @@ document.addEventListener('click', (event) => {
   }
   if (!target.closest('.admin-global-search')) closeSearchResults();
   if (!target.closest('[data-admin-create-menu-wrap]')) closeCreateMenu();
+});
+
+const PIPELINE_STAGE_FALLBACK = [
+  { id: 'new', label: 'New inquiry' },
+  { id: 'contacted', label: 'Contacted' },
+  { id: 'estimate_preparing', label: 'Estimate in preparation' },
+  { id: 'estimate_sent', label: 'Estimate sent' },
+  { id: 'follow_up', label: 'Follow-up required' },
+  { id: 'won', label: 'Won' },
+  { id: 'lost', label: 'Lost' },
+  { id: 'nurture', label: 'Nurture' },
+];
+type PipelineViewMode = 'board' | 'list';
+let pipelineView: PipelineViewMode = 'board';
+try {
+  const stored = window.localStorage.getItem('ss_admin_pipeline_view');
+  if (stored === 'list' || stored === 'board') pipelineView = stored;
+} catch {}
+const pipelineFilters = { owner: '', followUp: '', q: '' };
+interface PipelinePayload {
+  leads: Array<Record<string, unknown>>;
+  stages?: Array<{ id: string; label: string; closed?: boolean }>;
+  summary?: Record<string, unknown>;
+  owners?: Array<Record<string, unknown>>;
+  canWrite?: boolean;
+}
+let pipelineData: PipelinePayload | null = null;
+let pipelineSearchTimer: number | undefined;
+
+function pipelineOwnerOptionsHtml(selected: unknown): string {
+  const current = String(selected ?? '');
+  return (pipelineData?.owners ?? [])
+    .map((owner) => {
+      const id = String(owner.id ?? '');
+      return `<option value="${esc(id)}"${id === current ? ' selected' : ''}>${esc(String(owner.display_name ?? 'Administrator'))}</option>`;
+    })
+    .join('');
+}
+
+function pipelineStageOptionsHtml(selected: unknown): string {
+  const stages = pipelineData?.stages?.length ? pipelineData.stages : PIPELINE_STAGE_FALLBACK;
+  const current = String(selected ?? 'new');
+  return stages
+    .map(
+      (stage) =>
+        `<option value="${esc(stage.id)}"${stage.id === current ? ' selected' : ''}>${esc(stage.label)}</option>`,
+    )
+    .join('');
+}
+
+function pipelineLeadTitle(lead: Record<string, unknown>): string {
+  return (
+    String(lead.customer_name ?? '').trim() ||
+    String(lead.quote_reference ?? '').trim() ||
+    'Unnamed inquiry'
+  );
+}
+
+function pipelineCardHtml(lead: Record<string, unknown>): string {
+  const id = String(lead.id ?? '');
+  const title = pipelineLeadTitle(lead);
+  const stage = String(lead.pipeline_stage ?? 'new');
+  const owner = String(lead.owner_name ?? '') || 'Unassigned';
+  const nextAction = String(lead.next_action ?? '');
+  const due = String(lead.follow_up_at ?? '');
+  const overdue = lead.follow_up_overdue === true;
+  const value = Number(lead.estimated_value_cents ?? 0) || 0;
+  const service = String(lead.service_label ?? 'Cleaning inquiry');
+  const source = String(lead.source ?? '') || 'Unknown source';
+  const lastContact = lead.last_contact_at ? dateTime(lead.last_contact_at) : 'No contact recorded';
+  const tasks = Number(lead.open_task_count ?? 0) || 0;
+  const nextTask = lead.next_task_due ? shortDate(lead.next_task_due) : '';
+  const canWritePipeline = pipelineData?.canWrite === true;
+  const reference = String(lead.quote_reference ?? '');
+  const lostReason = stage === 'lost' && lead.lost_reason ? String(lead.lost_reason) : '';
+  return `<article class="admin-pipeline-card${overdue ? ' is-overdue' : ''}" data-pipeline-card="${esc(id)}">
+    <div class="admin-pipeline-card__head">
+      <div><strong>${esc(title)}</strong>${reference ? `<span class="admin-muted">${esc(reference)}</span>` : ''}</div>
+      ${value > 0 ? `<span class="admin-pipeline-card__value">${esc(money(value))}</span>` : ''}
+    </div>
+    <p class="admin-muted">${esc(service)} · ${esc(titleCase(source))}</p>
+    <p>${nextAction ? `<strong>Next:</strong> ${esc(nextAction)}` : '<span class="admin-muted">No next action recorded.</span>'}</p>
+    <p class="admin-muted">${due ? `<span class="${overdue ? 'admin-error' : ''}">${overdue ? 'Overdue ' : 'Follow up '}${esc(shortDate(due))}</span>` : 'No follow-up date'} · Owner: ${esc(owner)} · Last contact: ${esc(lastContact)}</p>
+    ${tasks > 0 ? `<p class="admin-muted">${esc(String(tasks))} open task(s)${nextTask ? ` · next ${esc(nextTask)}` : ''}</p>` : ''}
+    ${lostReason ? `<p class="admin-error">Lost: ${esc(lostReason)}</p>` : ''}
+    <div class="admin-actions">
+      <button class="btn btn--ghost btn--small" type="button" data-admin-action="lead-open" data-id="${esc(id)}">Open</button>
+      ${canWritePipeline ? `<button class="btn btn--ghost btn--small" type="button" data-pipeline-task="${esc(id)}" data-pipeline-customer="${esc(String(lead.customer_id ?? ''))}" data-pipeline-title="${esc(title)}">Task</button>` : ''}
+    </div>
+    ${canWritePipeline ? `<div class="admin-pipeline-card__controls">
+      <label>Stage <select data-pipeline-stage-select="${esc(id)}" data-current-stage="${esc(stage)}" aria-label="Move ${esc(title)} stage">${pipelineStageOptionsHtml(stage)}</select></label>
+      <button class="btn btn--ghost btn--small" type="button" data-pipeline-log-contact="${esc(id)}">Log contact</button>
+      <details class="admin-detail-toggle"><summary>Edit follow-up</summary>
+        <form class="admin-form admin-pipeline-details" data-pipeline-details-form="${esc(id)}">
+          <label>Owner <select name="ownerAdminUserId"><option value="">Unassigned</option>${pipelineOwnerOptionsHtml(lead.owner_admin_user_id)}</select></label>
+          <label>Next action <input name="nextAction" maxlength="500" value="${esc(nextAction)}" /></label>
+          <label>Follow-up date <input name="followUpAt" type="date" value="${esc(due)}" /></label>
+          <label>Estimated value (USD) <input name="estimatedValue" type="number" min="0" step="0.01" value="${value > 0 ? esc((value / 100).toFixed(2)) : ''}" /></label>
+          <button class="btn btn--secondary btn--small" type="submit">Save follow-up</button>
+        </form>
+      </details>
+    </div>` : ''}
+  </article>`;
+}
+
+function renderPipeline(): void {
+  const container = document.querySelector<HTMLElement>('[data-admin-pipeline]');
+  if (!container) return;
+  const update = document.querySelector<HTMLSelectElement>('[data-pipeline-filter-owner]');
+  if (update && pipelineData?.owners?.length) {
+    const current = update.value;
+    update.innerHTML = `<option value="">All owners</option><option value="unassigned">Unassigned</option>${pipelineOwnerOptionsHtml(current)}`;
+    update.value = current;
+  }
+  for (const button of document.querySelectorAll<HTMLElement>('[data-pipeline-view-toggle]')) {
+    const active = button.dataset.pipelineViewToggle === pipelineView;
+    button.classList.toggle('btn--secondary', active);
+    button.classList.toggle('btn--ghost', !active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+  const summaryBox = document.querySelector<HTMLElement>('[data-pipeline-summary]');
+  if (summaryBox) {
+    const summary = (pipelineData?.summary ?? {}) as Record<string, unknown>;
+    summaryBox.innerHTML = pipelineData
+      ? `<div class="admin-pipeline-summary__cards">
+          <div><span class="admin-muted">Open opportunities</span><strong>${esc(String(summary.openCount ?? 0))}</strong></div>
+          <div><span class="admin-muted">Open pipeline value</span><strong>${esc(money(summary.openValueCents ?? 0))}</strong></div>
+          <div><span class="admin-muted">Overdue follow-ups</span><strong class="${Number(summary.overdueFollowUps ?? 0) > 0 ? 'admin-error' : ''}">${esc(String(summary.overdueFollowUps ?? 0))}</strong></div>
+          <div><span class="admin-muted">Unassigned</span><strong>${esc(String(summary.unassigned ?? 0))}</strong></div>
+        </div>`
+      : '';
+  }
+  if (!pipelineData) {
+    container.innerHTML = '';
+    return;
+  }
+  const leads = pipelineData.leads ?? [];
+  if (pipelineView === 'list') {
+    if (leads.length === 0) {
+      renderEmpty(container, 'No opportunities match this pipeline view.');
+      return;
+    }
+    container.innerHTML = `<div class="admin-table-scroll"><table class="admin-table admin-pipeline-list"><thead><tr><th>Opportunity</th><th>Stage</th><th>Service</th><th>Owner</th><th>Next action</th><th>Follow-up</th><th>Value</th><th>Source</th><th>Last contact</th><th></th></tr></thead><tbody>${leads
+      .map((lead) => {
+        const id = String(lead.id ?? '');
+        const stage = String(lead.pipeline_stage ?? 'new');
+        const due = String(lead.follow_up_at ?? '');
+        const overdue = lead.follow_up_overdue === true;
+        const value = Number(lead.estimated_value_cents ?? 0) || 0;
+        const canWritePipeline = pipelineData?.canWrite === true;
+        return `<tr>
+          <td><strong>${esc(pipelineLeadTitle(lead))}</strong><br /><span class="admin-muted">${esc(String(lead.quote_reference ?? ''))}</span></td>
+          <td>${canWritePipeline ? `<select data-pipeline-stage-select="${esc(id)}" data-current-stage="${esc(stage)}" aria-label="Move stage">${pipelineStageOptionsHtml(stage)}</select>` : `<span class="admin-status">${esc(titleCase(stage))}</span>`}</td>
+          <td>${esc(String(lead.service_label ?? 'Inquiry'))}</td>
+          <td>${esc(String(lead.owner_name ?? '') || 'Unassigned')}</td>
+          <td>${esc(String(lead.next_action ?? '') || '—')}</td>
+          <td>${due ? `<span class="${overdue ? 'admin-error' : ''}">${esc(shortDate(due))}${overdue ? ' · overdue' : ''}</span>` : '<span class="admin-muted">—</span>'}</td>
+          <td>${value > 0 ? esc(money(value)) : '<span class="admin-muted">—</span>'}</td>
+          <td>${esc(titleCase(String(lead.source ?? '') || 'Unknown'))}</td>
+          <td>${lead.last_contact_at ? esc(dateTime(lead.last_contact_at)) : '<span class="admin-muted">—</span>'}</td>
+          <td><button class="btn btn--ghost btn--small" type="button" data-admin-action="lead-open" data-id="${esc(id)}">Open</button></td>
+        </tr>`;
+      })
+      .join('')}</tbody></table></div>`;
+    return;
+  }
+  const stages = pipelineData.stages?.length ? pipelineData.stages : PIPELINE_STAGE_FALLBACK;
+  container.innerHTML = `<div class="admin-pipeline-board">${stages
+    .map((stage) => {
+      const stageLeads = leads.filter((lead) => String(lead.pipeline_stage ?? 'new') === stage.id);
+      const value = stageLeads.reduce(
+        (sum, lead) => sum + (Number(lead.estimated_value_cents ?? 0) || 0),
+        0,
+      );
+      return `<section class="admin-pipeline-column" data-pipeline-column="${esc(stage.id)}">
+        <header class="admin-pipeline-column__head"><h3>${esc(stage.label)}</h3><span class="admin-status">${stageLeads.length}</span>${value > 0 ? `<span class="admin-muted">${esc(money(value))}</span>` : ''}</header>
+        <div class="admin-pipeline-column__cards">${stageLeads.length ? stageLeads.map(pipelineCardHtml).join('') : '<p class="admin-muted admin-pipeline-column__empty">No opportunities.</p>'}</div>
+      </section>`;
+    })
+    .join('')}</div>`;
+}
+
+async function loadPipeline(): Promise<void> {
+  const container = document.querySelector<HTMLElement>('[data-admin-pipeline]');
+  if (!container) return;
+  const params = new URLSearchParams();
+  if (pipelineFilters.owner) params.set('owner', pipelineFilters.owner);
+  if (pipelineFilters.followUp) params.set('followUp', pipelineFilters.followUp);
+  if (pipelineFilters.q.trim()) params.set('q', pipelineFilters.q.trim());
+  const data = await api<PipelinePayload>(`/api/admin/pipeline?${params.toString()}`);
+  pipelineData = data;
+  renderPipeline();
+}
+
+for (const button of document.querySelectorAll<HTMLButtonElement>('[data-pipeline-view-toggle]')) {
+  button.addEventListener('click', () => {
+    pipelineView = button.dataset.pipelineViewToggle === 'list' ? 'list' : 'board';
+    try {
+      window.localStorage.setItem('ss_admin_pipeline_view', pipelineView);
+    } catch {}
+    renderPipeline();
+  });
+}
+document.querySelector<HTMLSelectElement>('[data-pipeline-filter-owner]')?.addEventListener('change', (event) => {
+  pipelineFilters.owner = (event.target as HTMLSelectElement).value;
+  void loadPipeline().catch((error) => setAppError(friendly(error)));
+});
+document.querySelector<HTMLSelectElement>('[data-pipeline-filter-followup]')?.addEventListener('change', (event) => {
+  pipelineFilters.followUp = (event.target as HTMLSelectElement).value;
+  void loadPipeline().catch((error) => setAppError(friendly(error)));
+});
+document.querySelector<HTMLInputElement>('[data-pipeline-search]')?.addEventListener('input', (event) => {
+  pipelineFilters.q = (event.target as HTMLInputElement).value;
+  if (pipelineSearchTimer) window.clearTimeout(pipelineSearchTimer);
+  pipelineSearchTimer = window.setTimeout(() => {
+    void loadPipeline().catch((error) => setAppError(friendly(error)));
+  }, 250);
+});
+document.querySelector<HTMLButtonElement>('[data-pipeline-refresh]')?.addEventListener('click', () => {
+  void loadPipeline().catch((error) => setAppError(friendly(error)));
+});
+
+document.addEventListener('change', (event) => {
+  const select = (event.target as HTMLElement).closest<HTMLSelectElement>('[data-pipeline-stage-select]');
+  if (!select) return;
+  const leadId = select.dataset.pipelineStageSelect ?? '';
+  const stage = select.value;
+  const previous = select.dataset.currentStage ?? '';
+  if (!leadId || stage === previous) return;
+  void (async () => {
+    let lostReason = '';
+    if (stage === 'lost') {
+      const reason = await adminPrompt({
+        title: 'Mark opportunity as lost',
+        body: '<p>The lost reason is kept with the inquiry and visible in the pipeline.</p>',
+        label: 'Lost reason',
+        maxLength: 1000,
+        confirmLabel: 'Mark lost',
+        danger: true,
+      });
+      if (reason === null) {
+        select.value = previous;
+        return;
+      }
+      lostReason = reason.trim();
+      if (!lostReason) {
+        setAppError('A lost reason is required.');
+        select.value = previous;
+        return;
+      }
+    }
+    try {
+      await api('/api/admin/pipeline', {
+        method: 'POST',
+        body: JSON.stringify({ action: 'update_stage', leadId, stage, lostReason }),
+      });
+      await Promise.all([loadPipeline(), loadLeads().catch(() => undefined)]);
+    } catch (error) {
+      select.value = previous;
+      setAppError(friendly(error));
+    }
+  })();
+});
+
+document.addEventListener('submit', (event) => {
+  const form = (event.target as HTMLElement).closest<HTMLFormElement>('[data-pipeline-details-form]');
+  if (!form) return;
+  event.preventDefault();
+  const leadId = form.dataset.pipelineDetailsForm ?? '';
+  if (!leadId) return;
+  const data = new FormData(form);
+  const estimatedRaw = String(data.get('estimatedValue') ?? '').trim();
+  const estimatedCents = estimatedRaw === '' ? null : Math.round(Number(estimatedRaw) * 100);
+  if (estimatedCents !== null && (!Number.isFinite(estimatedCents) || estimatedCents < 0)) {
+    setAppError('Enter a valid estimated value.');
+    return;
+  }
+  void api('/api/admin/pipeline', {
+    method: 'POST',
+    body: JSON.stringify({
+      action: 'update_details',
+      leadId,
+      ownerAdminUserId: String(data.get('ownerAdminUserId') ?? ''),
+      nextAction: String(data.get('nextAction') ?? ''),
+      followUpAt: String(data.get('followUpAt') ?? ''),
+      estimatedValueCents: estimatedCents,
+    }),
+  })
+    .then(() => loadPipeline())
+    .catch((error) => setAppError(friendly(error)));
+});
+
+document.addEventListener('click', (event) => {
+  const target = event.target as HTMLElement;
+  const taskButton = target.closest<HTMLElement>('[data-pipeline-task]');
+  if (taskButton) {
+    event.preventDefault();
+    const leadId = taskButton.dataset.pipelineTask ?? '';
+    const customerId = taskButton.dataset.pipelineCustomer ?? '';
+    const title = taskButton.dataset.pipelineTitle ?? 'Inquiry';
+    void (async () => {
+      const taskTitle = await adminPrompt({
+        title: 'Create a pipeline task',
+        body: `<p>Follow-up task linked to <strong>${esc(title)}</strong>.</p>`,
+        label: 'Task title',
+        maxLength: 200,
+        confirmLabel: 'Create task',
+        value: `Follow up with ${title}`,
+      });
+      const trimmed = (taskTitle ?? '').trim();
+      if (!trimmed) return;
+      try {
+        await api('/api/admin/tasks', {
+          method: 'POST',
+          body: JSON.stringify({
+            action: 'create',
+            title: trimmed,
+            leadId,
+            category: 'sales',
+            dueDate: centralTodayKey(),
+            ...(customerId ? { customerId } : {}),
+          }),
+        });
+        await Promise.all([loadPipeline(), loadSalesTasks().catch(() => undefined)]);
+      } catch (error) {
+        setAppError(friendly(error));
+      }
+    })();
+    return;
+  }
+  const contactButton = target.closest<HTMLElement>('[data-pipeline-log-contact]');
+  if (contactButton) {
+    event.preventDefault();
+    const leadId = contactButton.dataset.pipelineLogContact ?? '';
+    void (async () => {
+      const note = await adminPrompt({
+        title: 'Log contact',
+        body: '<p>Record that this customer was contacted. The note is kept in stage history.</p>',
+        label: 'Contact note (optional)',
+        maxLength: 2000,
+        confirmLabel: 'Log contact',
+      });
+      if (note === null) return;
+      try {
+        await api('/api/admin/pipeline', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'log_contact', leadId, note }),
+        });
+        await loadPipeline();
+      } catch (error) {
+        setAppError(friendly(error));
+      }
+    })();
+  }
 });
 
 async function previewCustomerBenefit(customerId: string, code: string): Promise<void> {
@@ -11582,8 +11958,11 @@ async function loadView(view: string, options: { fromHistory?: boolean } = {}): 
     if (view === 'overview') await loadOverview();
     if (view === 'calendar') await loadCalendar();
     if (view === 'leads') {
-      await loadLeads();
-      await loadSalesTasks().catch(() => undefined);
+      await Promise.all([
+        loadLeads(),
+        loadPipeline().catch(() => undefined),
+        loadSalesTasks().catch(() => undefined),
+      ]);
     }
     if (view === 'customers') await loadCustomers();
     if (view === 'restrictions') await loadRestrictions();

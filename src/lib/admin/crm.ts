@@ -16,6 +16,7 @@ import { suspectTestReasons } from './lead-classification.ts';
 import { loadAutomaticPaymentState } from './automatic-payments.ts';
 import { loadBillingWorkspace } from './billing-workspace.ts';
 import { listTasks } from './tasks.ts';
+import { normalizePipelineStage, pipelineStageForStatus } from './pipeline.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -1506,12 +1507,29 @@ export async function updateLead(
   const status = text(input.status, 30);
   if (status && !allowed.has(status)) throw new AdminAuthError(400, 'lead_status_invalid');
   const row = await db
-    .prepare(`SELECT l.id, l.customer_id FROM leads l WHERE l.id = ? ${scope(actor, 'l.branch_id').sql} LIMIT 1`)
+    .prepare(`SELECT l.id, l.customer_id, l.pipeline_stage FROM leads l WHERE l.id = ? ${scope(actor, 'l.branch_id').sql} LIMIT 1`)
     .bind(leadId, ...scope(actor, 'l.branch_id').bind)
-    .first<{ id: string; customer_id: string | null }>();
+    .first<{ id: string; customer_id: string | null; pipeline_stage: string | null }>();
   if (!row) throw new AdminAuthError(404, 'lead_not_found');
   if (status) {
-    await db.prepare('UPDATE leads SET status = ?, updated_at = ? WHERE id = ?').bind(status, now(), leadId).run();
+    const stage = pipelineStageForStatus(status);
+    const fromStage = normalizePipelineStage(row.pipeline_stage) ?? 'new';
+    const stamp = now();
+    await db
+      .prepare('UPDATE leads SET status = ?, pipeline_stage = ?, pipeline_stage_changed_at = ?, updated_at = ? WHERE id = ?')
+      .bind(status, stage, stamp, stamp, leadId)
+      .run();
+    if (fromStage !== stage) {
+      await db
+        .prepare(
+          `INSERT INTO lead_stage_history
+           (id, lead_id, from_stage, to_stage, note, lost_reason, changed_by_admin_user_id, created_at)
+           VALUES (?, ?, ?, ?, ?, '', ?, ?)`,
+        )
+        .bind(`lsh_${crypto.randomUUID()}`, leadId, fromStage, stage, 'Lead status updated', actor.id, stamp)
+        .run()
+        .catch(() => undefined);
+    }
   }
   if (text(input.note, 2000) && row.customer_id) {
     await addCustomerNote(db, actor, row.customer_id, text(input.note, 2000));

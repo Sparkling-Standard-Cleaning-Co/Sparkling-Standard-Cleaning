@@ -382,7 +382,30 @@ import {
           </section>
 
           <section class="admin-view" data-admin-view="leads" hidden>
-            <div class="admin-card">
+            <div class="admin-card" data-admin-pipeline-card>
+              <div class="admin-detail-head">
+                <div>
+                  <h2 class="admin-section-title">Sales pipeline</h2>
+                  <p class="admin-muted">Inquiry-centered opportunities built on the authoritative lead records. Stage, ownership, next action and follow-up live on the inquiry itself; no duplicate opportunity records are created.</p>
+                </div>
+                <div class="admin-actions">
+                  <button class="btn btn--secondary btn--small" type="button" data-pipeline-view-toggle="board" aria-pressed="true">Board</button>
+                  <button class="btn btn--ghost btn--small" type="button" data-pipeline-view-toggle="list" aria-pressed="false">List</button>
+                </div>
+              </div>
+              <div class="admin-pipeline-toolbar">
+                <label>Owner <select data-pipeline-filter-owner aria-label="Filter pipeline by owner"><option value="">All owners</option><option value="unassigned">Unassigned</option></select></label>
+                <label>Follow-up <select data-pipeline-filter-followup aria-label="Filter pipeline by follow-up"><option value="">Any</option><option value="overdue">Overdue</option><option value="today">Due today</option><option value="week">Next 7 days</option><option value="none">No follow-up date</option></select></label>
+                <label class="admin-pipeline-toolbar__search">Search <input type="search" data-pipeline-search placeholder="Name, reference or service" aria-label="Search pipeline" /></label>
+                <button class="btn btn--secondary btn--small" type="button" data-pipeline-refresh>Refresh</button>
+              </div>
+              <p class="admin-muted admin-pipeline-note">Test, duplicate and archived inquiries are excluded from pipeline metrics without deleting history.</p>
+              <div class="admin-pipeline-summary" data-pipeline-summary></div>
+              <div data-admin-pipeline></div>
+            </div>
+            <div class="admin-card" style="margin-top:1rem;">
+              <h2 class="admin-section-title">Inquiry records</h2>
+              <p class="admin-muted">Raw inquiry register, delivery status and cleanup tools. Pipeline stages and ownership are edited in the pipeline above.</p>
               <form class="admin-inline-form" data-admin-lead-filter>
                 <label>Status <select name="status"><option value="active" selected>Active (excludes archived, lost, converted, test, duplicate)</option><option value="">All records</option><option value="new">New</option><option value="contacted">Contacted</option><option value="quoted">Quoted</option><option value="converted">Converted</option><option value="lost">Lost</option><option value="archived">Archived</option><option value="test">Test records</option><option value="duplicates">Duplicates</option></select></label>
                 <label>Search <input name="q" type="search" placeholder="Name, reference, address" /></label>
