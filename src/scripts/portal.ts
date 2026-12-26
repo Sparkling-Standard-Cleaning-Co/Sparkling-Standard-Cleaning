@@ -5,6 +5,8 @@ interface PortalCustomer {
   last_name: string;
   company_name: string;
   branch_name?: string;
+  marketing_consent?: number;
+  do_not_contact?: number;
 }
 
 interface PortalInvoice {
@@ -57,6 +59,31 @@ interface PortalRequest {
   created_at: string;
 }
 
+interface PortalEstimate {
+  id: string;
+  quote_reference: string;
+  status: string;
+  total_cents: number;
+  created_at: string;
+}
+
+interface PortalBookingRequest {
+  id: string;
+  quote_reference: string;
+  status: string;
+  requested_date: string;
+  start_at: string;
+  created_at: string;
+}
+
+interface PortalSessionRow {
+  id: string;
+  created_at: string;
+  last_seen_at: string | null;
+  expires_at: string;
+  current?: number;
+}
+
 interface PortalSnapshot {
   customer?: PortalCustomer;
   contacts?: Array<{ kind: string; value: string; is_primary: number }>;
@@ -66,6 +93,9 @@ interface PortalSnapshot {
   invoices?: PortalInvoice[];
   documents?: { executed?: PortalExecuted[]; signatures?: PortalSignature[] };
   requests?: PortalRequest[];
+  estimates?: PortalEstimate[];
+  bookingRequests?: PortalBookingRequest[];
+  sessions?: PortalSessionRow[];
   billingPortalEnabled?: boolean;
   csrf?: string;
 }
@@ -104,6 +134,11 @@ function title(value: unknown): string {
 
 function setError(message = ''): void {
   if (errorEl) errorEl.textContent = message;
+}
+
+function setActionStatus(message = ''): void {
+  const status = document.querySelector<HTMLElement>('[data-portal-action-status]');
+  if (status) status.textContent = message;
 }
 
 function showLogin(): void {
@@ -148,6 +183,21 @@ function render(snapshot: PortalSnapshot): void {
   const executed = snapshot.documents?.executed ?? [];
   const signatures = snapshot.documents?.signatures ?? [];
   const requests = snapshot.requests ?? [];
+  const estimates = snapshot.estimates ?? [];
+  const bookingRequests = snapshot.bookingRequests ?? [];
+  const sessions = snapshot.sessions ?? [];
+
+  const appointmentSelect = document.querySelector<HTMLSelectElement>('[data-portal-request-appointment]');
+  if (appointmentSelect) {
+    const current = appointmentSelect.value;
+    appointmentSelect.innerHTML = `<option value="">Not about a specific appointment</option>${appointments
+      .map(
+        (appointment) =>
+          `<option value="${esc(appointment.id)}">${esc(appointment.reference)} · ${esc(date(appointment.start_at))} · ${esc(title(appointment.status))}</option>`,
+      )
+      .join('')}`;
+    if (current) appointmentSelect.value = current;
+  }
   const balance = invoices.reduce((total, invoice) => total + (Number(invoice.balance_cents) || 0), 0);
   const next = appointments.find((appointment) => ['pending', 'confirmed'].includes(appointment.status));
   const kpis = document.querySelector<HTMLElement>('[data-portal-kpis]');
@@ -207,7 +257,52 @@ function render(snapshot: PortalSnapshot): void {
   if (profile) {
     const contacts = (snapshot.contacts ?? []).map((contact) => `<p>${esc(title(contact.kind))}: ${esc(contact.value)}</p>`).join('');
     const properties = (snapshot.properties ?? []).map((property) => `<p><strong>${esc(property.label || 'Service property')}</strong><br />${esc([property.line1, property.line2, property.city, property.state, property.postal_code].filter(Boolean).join(', '))}</p>`).join('');
-    profile.innerHTML = `<h3 style="font-size:.95rem;">Contact</h3>${contacts || '<p class="admin-muted">No contact details recorded.</p>'}<h3 style="font-size:.95rem;margin-top:1rem;">Properties</h3>${properties || '<p class="admin-muted">No properties recorded.</p>'}`;
+    profile.innerHTML = `<h3 style="font-size:.95rem;">Contact</h3>${contacts || '<p class="admin-muted">No contact details recorded.</p>'}<h3 style="font-size:.95rem;margin-top:1rem;">Properties</h3>${properties || '<p class="admin-muted">No properties recorded.</p>'}<p class="admin-muted">To correct contact or property information, choose "Update contact or property information" in Request help above. A team member verifies and applies changes.</p>`;
+  }
+
+  const estimatesTarget = document.querySelector<HTMLElement>('[data-portal-estimates]');
+  if (estimatesTarget) {
+    const estimateRows = estimates.length
+      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Reference</th><th>Status</th><th>Total</th><th>Created</th></tr></thead><tbody>${estimates
+          .map(
+            (estimate) =>
+              `<tr><td>${esc(estimate.quote_reference || 'Estimate')}</td><td><span class="admin-status">${esc(title(estimate.status))}</span></td><td>${esc(money(estimate.total_cents))}</td><td>${esc(date(estimate.created_at))}</td></tr>`,
+          )
+          .join('')}</tbody></table></div>`
+      : '<p class="admin-muted">No estimates are recorded yet.</p>';
+    const requestRows = bookingRequests.length
+      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Reference</th><th>Status</th><th>Requested date</th><th>Created</th></tr></thead><tbody>${bookingRequests
+          .map(
+            (request) =>
+              `<tr><td>${esc(request.quote_reference || 'Request')}</td><td><span class="admin-status">${esc(title(request.status))}</span></td><td>${esc(request.start_at ? date(request.start_at) : request.requested_date)}</td><td>${esc(date(request.created_at))}</td></tr>`,
+          )
+          .join('')}</tbody></table></div>`
+      : '<p class="admin-muted">No booking requests are recorded.</p>';
+    estimatesTarget.innerHTML = `<h3 style="font-size:.95rem;">Estimates</h3>${estimateRows}<h3 style="font-size:.95rem;margin-top:1rem;">Booking requests</h3>${requestRows}`;
+  }
+
+  const preferences = document.querySelector<HTMLElement>('[data-portal-preferences]');
+  if (preferences) {
+    const optedIn = Number(snapshot.customer?.marketing_consent ?? 0) === 1;
+    const contactLimited = Number(snapshot.customer?.do_not_contact ?? 0) === 1;
+    preferences.innerHTML = `<form class="admin-form" data-portal-preferences-form style="max-width:none;">
+      <label><input type="checkbox" name="marketingConsent" value="yes"${optedIn ? ' checked' : ''} /> Send me occasional Sparkling Standard tips, seasonal reminders and offers by email.</label>
+      <p class="admin-muted">Appointment confirmations, invoices, receipts and document notices are operational messages and are sent separately. You can change this choice at any time.</p>
+      ${contactLimited ? '<p class="admin-warning">Our team has limited contact on this account. Submit a request above if you want that restriction reviewed.</p>' : ''}
+      <div><button class="btn btn--secondary btn--small" type="submit">Save communication preferences</button></div>
+    </form>`;
+  }
+
+  const sessionsTarget = document.querySelector<HTMLElement>('[data-portal-sessions]');
+  if (sessionsTarget) {
+    sessionsTarget.innerHTML = sessions.length
+      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Session</th><th>Signed in</th><th>Last activity</th><th>Expires</th><th></th></tr></thead><tbody>${sessions
+          .map(
+            (session) =>
+              `<tr><td>${Number(session.current) === 1 ? '<span class="admin-status">This device</span>' : 'Other device'}</td><td>${esc(date(session.created_at))}</td><td>${esc(session.last_seen_at ? date(session.last_seen_at) : '—')}</td><td>${esc(date(session.expires_at))}</td><td>${Number(session.current) === 1 ? '<span class="admin-muted">Use Sign out above</span>' : `<button class="btn btn--ghost btn--small" type="button" data-portal-revoke-session="${esc(session.id)}">Revoke</button>`}</td></tr>`,
+          )
+          .join('')}</tbody></table></div>`
+      : '<p class="admin-muted">No active session information is available.</p>';
   }
 }
 
@@ -281,9 +376,15 @@ document.querySelector<HTMLFormElement>('[data-portal-request-form]')?.addEventL
   const status = document.querySelector<HTMLElement>('[data-portal-request-status]');
   if (status) status.textContent = 'Sending…';
   setError();
+  const appointmentId = String(data.get('appointmentId') ?? '');
   void api<{ message?: string }>('/api/portal/data', {
     method: 'POST',
-    body: JSON.stringify({ action: 'service_request', kind: data.get('kind'), message: data.get('message') }),
+    body: JSON.stringify({
+      action: 'service_request',
+      kind: data.get('kind'),
+      message: data.get('message'),
+      ...(appointmentId ? { appointmentId } : {}),
+    }),
   }).then((result) => {
     if (status) status.textContent = result.message ?? 'Your request was received.';
     form.reset();
@@ -294,7 +395,50 @@ document.querySelector<HTMLFormElement>('[data-portal-request-form]')?.addEventL
   });
 });
 
+document.querySelector<HTMLElement>('[data-portal-dashboard]')?.addEventListener('submit', (event) => {
+  const form = (event.target as HTMLElement).closest<HTMLFormElement>('[data-portal-preferences-form]');
+  if (!form) return;
+  event.preventDefault();
+  const data = new FormData(form);
+  setActionStatus('Saving preferences...');
+  setError();
+  void api<{ marketingConsent?: boolean }>('/api/portal/data', {
+    method: 'POST',
+    body: JSON.stringify({ action: 'preferences', marketingConsent: data.get('marketingConsent') === 'yes' }),
+  })
+    .then(() => loadDashboard())
+    .then(() => setActionStatus('Communication preferences saved.'))
+    .catch((error) => {
+      setActionStatus('');
+      setError(error instanceof Error ? error.message : 'Unable to save communication preferences.');
+    });
+});
+
 document.querySelector<HTMLElement>('[data-portal-dashboard]')?.addEventListener('click', (event) => {
+  const revoke = (event.target as HTMLElement).closest<HTMLElement>('[data-portal-revoke-session]');
+  if (revoke) {
+    const sessionId = revoke.dataset.portalRevokeSession ?? '';
+    if (!sessionId) return;
+    setActionStatus('Revoking session...');
+    setError();
+    void api<{ signedOut?: boolean }>('/api/portal/data', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'revoke_session', sessionId }),
+    })
+      .then(async (result) => {
+        if (result.signedOut) {
+          window.location.assign('/portal/');
+          return;
+        }
+        await loadDashboard();
+        setActionStatus('Session revoked.');
+      })
+      .catch((error) => {
+        setActionStatus('');
+        setError(error instanceof Error ? error.message : 'Unable to revoke that session.');
+      });
+    return;
+  }
   const target = (event.target as HTMLElement).closest<HTMLElement>('[data-portal-action]');
   if (!target) return;
   const action = target.dataset.portalAction;

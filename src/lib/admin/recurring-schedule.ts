@@ -383,7 +383,20 @@ async function pastStartUnscheduled(
     )
     .bind(planId, schedule.startDate)
     .first<{ id: string }>();
-  return !existing?.id;
+  if (existing?.id) return false;
+  // An owner-approved future occurrence resolves the historical anchor for
+  // horizon synchronization. The missed anchor itself is never backfilled;
+  // existing future commitments are preserved while the remaining horizon can
+  // continue to be scheduled.
+  const approvedFuture = await db
+    .prepare(
+      `SELECT id FROM recurring_occurrences
+       WHERE plan_id = ? AND status = 'scheduled' AND occurrence_date >= ?
+       ORDER BY occurrence_date ASC LIMIT 1`,
+    )
+    .bind(planId, today)
+    .first<{ id: string }>();
+  return !approvedFuture?.id;
 }
 
 async function nextScheduledVisitDate(
@@ -1052,15 +1065,10 @@ export async function syncRecurringPlan(
   // the recurrence sequence to the next available date.
   let eligibleDates = [...window.eligibleDates];
   if (result.conflicts.some((conflict) => conflict.reason === 'past_start_unscheduled')) {
+    // A missed anchor suppresses future generation until the owner resolves it.
+    // Do not add unrelated property-location errors here: location validation
+    // only applies when there are eligible dates to schedule.
     eligibleDates = [];
-    if (!usableCoordinates(plan.latitude, plan.longitude)) {
-      const hasAnyStoredCoordinate =
-        (plan.latitude !== null && plan.latitude !== undefined && String(plan.latitude).trim() !== '') ||
-        (plan.longitude !== null && plan.longitude !== undefined && String(plan.longitude).trim() !== '');
-      result.errors.push(
-        hasAnyStoredCoordinate ? 'property_coordinates_invalid' : 'property_coordinates_missing',
-      );
-    }
   }
 
   let destination: { lat: number; lng: number } | null = null;

@@ -1078,6 +1078,13 @@ interface OverviewData {
   };
   tasks?: Array<Record<string, unknown>>;
   tasksSummary?: { open?: number; overdue?: number; dueToday?: number };
+  workerStatus?: {
+    latestRunStatus?: string | null;
+    latestRunStartedAt?: string | null;
+    unresolvedPlans?: number;
+    verified?: boolean;
+    awaitingScheduledVerification?: boolean;
+  };
   recentPayments?: Array<Record<string, unknown>>;
   recentJobUpdates?: Array<Record<string, unknown>>;
 }
@@ -1280,6 +1287,14 @@ async function loadOverview(): Promise<void> {
   renderTodayActivity(data);
   const health = document.querySelector<HTMLElement>('[data-admin-health-kpis]');
   if (health) {
+    const workerStatus = data.workerStatus;
+    const workerLabel = workerStatus?.verified
+      ? `Verified by completed worker run${workerStatus.latestRunStartedAt ? ` · ${dateTime(workerStatus.latestRunStartedAt)}` : ''}`
+      : workerStatus?.awaitingScheduledVerification
+        ? 'Awaiting the next successful scheduled worker run'
+        : workerStatus?.latestRunStatus
+          ? `${titleCase(workerStatus.latestRunStatus)}${workerStatus.latestRunStartedAt ? ` · ${dateTime(workerStatus.latestRunStartedAt)}` : ''}`
+          : 'No worker run recorded';
     health.innerHTML = [
       ['Customers', counts.customers ?? 0],
       ['Active gifts', counts.activeGifts ?? 0],
@@ -1290,6 +1305,7 @@ async function loadOverview(): Promise<void> {
       ['Booking recovery', counts.failedCommitments ?? 0],
       ['Financial reconciliation', counts.financialIssues ?? 0],
       ['Recurring plans needing sync', counts.failedWorkerRuns ?? 0],
+      ['Recurring worker verification', workerLabel],
       ['Historical recurring failures', counts.failedWorkerRunsHistory ?? 0],
       ['Unresolved checkout failures', counts.failedCheckouts ?? 0],
       ['Historical checkout failures', counts.failedCheckoutsHistory ?? 0],
@@ -9066,20 +9082,45 @@ async function loadReports(): Promise<void> {
   const giftSummary = (giftData.summary ?? {}) as Record<string, number>;
   const target = document.querySelector<HTMLElement>('[data-admin-reports]');
   if (!target) return;
-  const sum = (rows: unknown) => Array.isArray(rows) ? rows.reduce((total, row) => total + Number((row as Record<string, number>).count ?? 0), 0) : 0;
+  const sum = (rows: unknown) =>
+    Array.isArray(rows)
+      ? rows.reduce((total, row) => total + Number((row as Record<string, number>).count ?? 0), 0)
+      : 0;
+  const pct = (value: unknown): string =>
+    value === null || value === undefined || !Number.isFinite(Number(value)) ? '—' : `${Number(value)}%`;
   const customers = report.customers as Record<string, number> | undefined;
   const financial = (report.financial ?? {}) as Record<string, number>;
-  target.innerHTML = `<div class="admin-grid">${[
+  const aging = (report.aging ?? {}) as Record<string, { count?: number; cents?: number }>;
+  const retention = (report.retention ?? {}) as Record<string, unknown>;
+  const conversion = (report.conversion ?? {}) as Record<string, unknown>;
+  const leadSources = (report.leadSources as Array<Record<string, unknown>> | undefined) ?? [];
+  const labor = (report.labor ?? {}) as Record<string, unknown>;
+  const durationVariance = (labor.durationVariance ?? {}) as Record<string, unknown>;
+  const utilization = (labor.schedulingUtilization ?? {}) as Record<string, unknown>;
+  const workerReliability = (report.workerReliability ?? {}) as Record<string, unknown>;
+  const quality = (report.quality ?? {}) as Record<string, unknown>;
+  const profitability = (report.profitability ?? {}) as Record<string, unknown>;
+  const metricDictionary = (report.metricDictionary as Array<Record<string, unknown>> | undefined) ?? [];
+  const stageCounts = (conversion.stageCounts ?? {}) as Record<string, number>;
+  const kpiCards = (cards: Array<[string, unknown]>) =>
+    `<div class="admin-grid">${cards
+      .map(
+        ([label, value]) =>
+          `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`,
+      )
+      .join('')}</div>`;
+  target.innerHTML = `${kpiCards([
     ['Active customers', customers?.active ?? 0],
     ['Archived customers', customers?.archived ?? 0],
     ['Leads', sum(report.leads)],
     ['Jobs', sum(report.appointments)],
     ['Recurring plans', sum(report.recurring)],
     ['Invoices', sum(report.invoices)],
-  ].map(([label, value]) => `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`).join('')}</div>
+  ])}
+  <p class="admin-muted">Report generated ${esc(report.generatedAt ? dateTime(report.generatedAt) : 'now')}. Each metric below uses the documented definition in the metric dictionary at the bottom of this page.</p>
   <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Revenue, by actual stage</h2>
-    <p class="admin-muted">Quoted work is not cash. Invoiced work is not collected. Each figure below is a separate accounting fact.</p>
-    <div class="admin-grid">${[
+    <p class="admin-muted">Quoted work is not cash. Invoiced work is not collected. Void invoices are excluded from receivables.</p>
+    ${kpiCards([
       ['Open quoted estimates', money(financial.quotedCents)],
       ['Invoiced (non-void)', money(financial.invoicedCents)],
       ['Collected payments', money(financial.collectedCents)],
@@ -9088,9 +9129,157 @@ async function loadReports(): Promise<void> {
       ['Refunded', money(financial.refundedCents)],
       ['Net collected', money(financial.netCollectedCents)],
       ['Recurring monthly value', money(financial.recurringMonthlyCents)],
-    ].map(([label, value]) => `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`).join('')}</div>
+    ])}
   </div>
-  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Monthly collected revenue</h2><div data-admin-report-monthly></div></div><div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Gift activity</h2><div class="admin-grid">${giftData.configured ? [['Issued', giftSummary.issuedCount ?? 0], ['Active', giftSummary.activeCount ?? 0], ['Outstanding', money(giftSummary.outstandingCents)], ['Redeemed', money(giftSummary.redeemedCents)]].map(([label, value]) => `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`).join('') : '<p class="admin-muted">Gift storage is not configured.</p>'}</div></div><div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Payment mix</h2><div data-admin-report-payments></div></div>`;
+  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Receivables aging</h2>
+    <p class="admin-muted">Open, partially paid and overdue invoice balances by days past due. Amounts are balances, not original invoice totals.</p>
+    <div data-admin-report-aging></div>
+  </div>
+  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Conversion, retention and lead sources</h2>
+    ${kpiCards([
+      ['Active inquiries', conversion.totalInquiries ?? 0],
+      ['Closed win rate', pct(conversion.closedWinRatePercent)],
+      ['Overall won', pct(conversion.overallWonPercent)],
+      ['Estimate acceptance', pct(conversion.estimateAcceptancePercent)],
+      ['Repeat-customer retention', pct(retention.retentionPercent)],
+      ['Customers with completed jobs', retention.customersWithCompletedJobs ?? 0],
+      ['Active recurring customers', retention.activeRecurringCustomers ?? 0],
+      ['New customers this month', retention.newCustomersThisMonth ?? 0],
+    ])}
+    <h3>Lead-source performance</h3>
+    <div data-admin-report-sources></div>
+    <h3>Pipeline stages</h3>
+    <div data-admin-report-stages></div>
+  </div>
+  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Recurring service and worker reliability</h2>
+    ${kpiCards([
+      ['Recurring worker runs (30 days)', workerReliability.totalRunsLast30Days ?? 0],
+      ['Worker success rate (30 days)', pct(workerReliability.successPercentLast30Days)],
+      ['Latest worker run', titleCase(String(workerReliability.latestRunStatus ?? 'not recorded'))],
+      ['Unresolved active plans', workerReliability.unresolvedActivePlans ?? 0],
+      ['Latest worker run at', workerReliability.latestRunStartedAt ? dateTime(workerReliability.latestRunStartedAt) : '—'],
+      ['Active recurring plans', retention.activeRecurringCustomers ?? 0],
+    ])}
+    <p class="admin-muted">Historical failed runs are preserved in the worker run history above; this summary distinguishes the last 30 days from the latest scheduled verification.</p>
+  </div>
+  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Labor, duration variance and scheduling utilization</h2>
+    <p class="admin-muted">Based only on closed timekeeping work intervals. Utilization uses active bookable team members and a 7-day, 12-hour-per-day theoretical capacity; it does not account for time off or travel and is directional only.</p>
+    ${kpiCards([
+      ['Recorded work hours', labor.totalWorkHours ?? 0],
+      ['Duration sample (completed jobs)', durationVariance.sampleSize ?? 0],
+      ['Average variance', durationVariance.averageVarianceMinutes === null || durationVariance.averageVarianceMinutes === undefined ? '—' : `${Number(durationVariance.averageVarianceMinutes)} min`],
+      ['Duration variance %', pct(durationVariance.variancePercent)],
+      ['Next 7 days scheduled hours', utilization.next7DaysScheduledHours ?? 0],
+      ['Next 7 days jobs', utilization.next7DaysJobs ?? 0],
+      ['Theoretical capacity hours', utilization.theoreticalCapacityHours ?? 0],
+      ['Utilization', pct(utilization.utilizationPercent)],
+    ])}
+    <h3>Employee hours</h3>
+    <div data-admin-report-labor></div>
+  </div>
+  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Operational quality</h2>
+    ${kpiCards([
+      ['Completed jobs (90 days)', quality.completedJobsLast90Days ?? 0],
+      ['Jobs with photos (90 days)', quality.jobsWithPhotosLast90Days ?? 0],
+      ['Photo coverage', pct(quality.photoCoveragePercent)],
+      ['Checklist completion', pct(quality.checklistCompletionPercent)],
+      ['Completed inspections (90 days)', quality.inspectionsLast90Days ?? 0],
+      ['Inspection average score', quality.inspectionAverageScore ?? '—'],
+      ['Inspections needing follow-up', quality.inspectionsNeedingFollowUp ?? 0],
+    ])}
+  </div>
+  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Profitability readiness</h2>
+    <p class="admin-muted">${esc(String(profitability.note ?? 'Profitability is not reported as complete until all costs are recorded.'))}</p>
+    ${kpiCards([
+      ['Net collected', money(profitability.netCollectedCents)],
+      ['Known approved payroll', profitability.knownLaborCostCents === null ? 'Not recorded' : money(profitability.knownLaborCostCents)],
+      ['Contribution after known labor', profitability.contributionAfterKnownLaborCents === null ? 'Not calculated' : money(profitability.contributionAfterKnownLaborCents)],
+      ['Profitability ready', 'No'],
+    ])}
+    <p class="admin-error"><strong>Missing cost categories:</strong> ${esc(((profitability.missingCostCategories as string[] | undefined) ?? []).join(', '))}</p>
+  </div>
+  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Monthly collected revenue</h2><div data-admin-report-monthly></div></div>
+  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Gift activity</h2>${kpiCards(giftData.configured ? [
+    ['Issued', giftSummary.issuedCount ?? 0],
+    ['Active', giftSummary.activeCount ?? 0],
+    ['Outstanding', money(giftSummary.outstandingCents)],
+    ['Redeemed', money(giftSummary.redeemedCents)],
+  ] : [['Gift storage', 'Not configured']])}</div>
+  <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Payment mix</h2><div data-admin-report-payments></div></div>
+  <details class="admin-card admin-detail-toggle" style="margin-top:1rem;">
+    <summary>Reporting metric dictionary (${metricDictionary.length} metrics)</summary>
+    <div class="admin-table-scroll" style="margin-top:.75rem;"><table class="admin-table"><thead><tr><th>Metric</th><th>Label</th><th>Definition</th><th>Excludes / caveats</th></tr></thead><tbody>${metricDictionary
+      .map(
+        (entry) =>
+          `<tr><td><code>${esc(entry.key)}</code></td><td>${esc(entry.label)}</td><td>${esc(entry.definition)}</td><td>${esc(entry.excludes)}</td></tr>`,
+      )
+      .join('')}</tbody></table></div>
+    <p class="admin-muted">This dictionary is served with the report so every figure can be explained consistently.</p>
+  </details>`;
+  const agingTable = target.querySelector<HTMLElement>('[data-admin-report-aging]');
+  if (agingTable) {
+    renderTable(
+      agingTable,
+      ['Bucket', 'Invoices', 'Balance'],
+      [
+        ['Current (not yet due)', aging.current?.count ?? 0, aging.current?.cents ?? 0],
+        ['1–30 days past due', aging.days1to30?.count ?? 0, aging.days1to30?.cents ?? 0],
+        ['31–60 days past due', aging.days31to60?.count ?? 0, aging.days31to60?.cents ?? 0],
+        ['61–90 days past due', aging.days61to90?.count ?? 0, aging.days61to90?.cents ?? 0],
+        ['90+ days past due', aging.days90plus?.count ?? 0, aging.days90plus?.cents ?? 0],
+        ['Total receivable', aging.total?.count ?? 0, aging.total?.cents ?? 0],
+      ].map(([label, count, cents]) => [esc(label), esc(count), esc(money(cents))]),
+      'No outstanding invoice balances.',
+    );
+  }
+  const sourcesTable = target.querySelector<HTMLElement>('[data-admin-report-sources]');
+  if (sourcesTable) {
+    renderTable(
+      sourcesTable,
+      ['Source', 'Inquiries', 'Open', 'Won', 'Lost', 'Win rate', 'Estimated value'],
+      leadSources.map((row) => [
+        esc(titleCase(row.source)),
+        esc(row.total ?? 0),
+        esc(row.open ?? 0),
+        esc(row.won ?? 0),
+        esc(row.lost ?? 0),
+        esc(pct(row.winRatePercent)),
+        esc(money(row.pipelineValueCents ?? 0)),
+      ]),
+      'No inquiries recorded yet.',
+    );
+  }
+  const stagesTable = target.querySelector<HTMLElement>('[data-admin-report-stages]');
+  if (stagesTable) {
+    const stageLabels: Array<[string, string]> = [
+      ['new', 'New inquiry'],
+      ['contacted', 'Contacted'],
+      ['estimate_preparing', 'Estimate in preparation'],
+      ['estimate_sent', 'Estimate sent'],
+      ['follow_up', 'Follow-up required'],
+      ['won', 'Won'],
+      ['lost', 'Lost'],
+      ['nurture', 'Nurture'],
+    ];
+    renderTable(
+      stagesTable,
+      ['Stage', 'Inquiries'],
+      stageLabels.map(([key, label]) => [esc(label), esc(stageCounts[key] ?? 0)]),
+      'No active inquiries.',
+    );
+  }
+  const laborTable = target.querySelector<HTMLElement>('[data-admin-report-labor]');
+  if (laborTable) {
+    const employees = (labor.employees as Array<Record<string, unknown>> | undefined) ?? [];
+    renderTable(
+      laborTable,
+      ['Employee', 'Work hours', 'Break hours'],
+      employees
+        .filter((row) => Number(row.workHours ?? 0) > 0 || Number(row.breakHours ?? 0) > 0)
+        .map((row) => [esc(row.displayName ?? 'Team member'), esc(row.workHours ?? 0), esc(row.breakHours ?? 0)]),
+      'No closed timekeeping intervals are recorded yet.',
+    );
+  }
   const monthly = target.querySelector<HTMLElement>('[data-admin-report-monthly]');
   if (monthly) renderTable(monthly, ['Month', 'Payments', 'Collected'], ((report.monthly as Array<Record<string, unknown>>) ?? []).map((row) => [esc(row.month), esc(row.payment_count), esc(money(row.payment_cents))]), 'No payment history yet.');
   const payments = target.querySelector<HTMLElement>('[data-admin-report-payments]');

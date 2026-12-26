@@ -12,6 +12,8 @@ import {
   requirePortalCsrf,
   requestPortalAccess,
   revokePortalSession,
+  revokePortalSessionById,
+  updatePortalCommunicationPreferences,
   verifyPortalToken,
 } from '../src/lib/portal/service.ts';
 import { createPortalBillingSession } from '../src/lib/admin/stripe-billing.ts';
@@ -277,4 +279,76 @@ test('portal billing creates a Stripe customer once and a portal session without
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('portal snapshots include estimates, booking requests and scoped session management', async () => {
+  const db = migratedDb();
+  seedCustomer(db, 'cust_a', 'a@example.test', 'Avery');
+  seedCustomer(db, 'cust_b', 'b@example.test', 'Blake');
+  db.raw.prepare(
+    "INSERT INTO estimates (id, customer_id, branch_id, status, quote_reference, total_cents, created_at) VALUES ('est_a', 'cust_a', 'branch_pensacola', 'quoted', 'EST-A-1', 27500, '2026-12-01T12:00:00.000Z')",
+  ).run();
+  db.raw.prepare(
+    "INSERT INTO booking_requests (id, hold_id, branch_id, customer_id, status, quote_reference, requested_date, start_at, end_at, duration_minutes, payload_json) VALUES ('req_a', 'hold_a', 'branch_pensacola', 'cust_a', 'pending', 'REQ-A-1', '2026-12-20', '2026-12-20T15:00:00.000Z', '2026-12-20T17:00:00.000Z', 120, '{}')",
+  ).run();
+  const future = new Date(Date.now() + 86_400_000).toISOString();
+  const past = new Date(Date.now() - 86_400_000).toISOString();
+  db.raw.prepare(
+    "INSERT INTO customer_portal_sessions (id, customer_id, token_hash, csrf_token, verified_email, expires_at, last_seen_at, created_at) VALUES ('psess_current', 'cust_a', 'hash_current', 'csrf_current', 'a@example.test', ?, ?, '2026-12-01T12:00:00.000Z'), ('psess_other', 'cust_a', 'hash_other', 'csrf_other', 'a@example.test', ?, '2026-12-02T12:00:00.000Z', '2026-12-02T12:00:00.000Z'), ('psess_b', 'cust_b', 'hash_b', 'csrf_b', 'b@example.test', ?, '2026-12-02T12:00:00.000Z', '2026-12-02T12:00:00.000Z')",
+  ).run(future, past, future, future);
+  const session = {
+    sessionId: 'psess_current',
+    customerId: 'cust_a',
+    csrf: 'csrf_current',
+    email: 'a@example.test',
+    name: 'Avery',
+  };
+  const snapshot = await portalSnapshot(db, session);
+  const estimates = snapshot.estimates as Array<Record<string, unknown>>;
+  const requests = snapshot.bookingRequests as Array<Record<string, unknown>>;
+  const sessions = snapshot.sessions as Array<Record<string, unknown>>;
+  assert.deepEqual(estimates.map((row) => row.quote_reference), ['EST-A-1']);
+  assert.deepEqual(requests.map((row) => row.quote_reference), ['REQ-A-1']);
+  assert.equal(sessions.length, 2, 'other customers and expired sessions are excluded');
+  assert.equal(sessions.find((row) => String(row.id) === 'psess_current')?.current, 1);
+  assert.equal(sessions.find((row) => String(row.id) === 'psess_other')?.current, 0);
+  assert.equal(sessions.some((row) => String(row.id) === 'psess_b'), false);
+  assert.equal((snapshot.customer as Record<string, unknown>).marketing_consent, 0);
+  assert.equal((snapshot.customer as Record<string, unknown>).do_not_contact, 0);
+
+  const optedIn = await updatePortalCommunicationPreferences(db, session, { marketingConsent: true }, 'ip_hash');
+  assert.equal(optedIn.marketingConsent, true);
+  assert.equal((db.raw.prepare("SELECT marketing_consent FROM customers WHERE id = 'cust_a'").get() as { marketing_consent: number }).marketing_consent, 1);
+  await updatePortalCommunicationPreferences(db, session, { marketingConsent: false }, 'ip_hash');
+  assert.equal((db.raw.prepare("SELECT marketing_consent FROM customers WHERE id = 'cust_a'").get() as { marketing_consent: number }).marketing_consent, 0);
+  const audits = db.raw.prepare("SELECT COUNT(*) AS n FROM customer_portal_audit WHERE action = 'portal.communication_preferences_updated'").get() as { n: number };
+  assert.equal(audits.n, 2);
+
+  await assert.rejects(
+    () => revokePortalSessionById(db, session, 'psess_b'),
+    /session_not_found/,
+  );
+  const other = await revokePortalSessionById(db, session, 'psess_other', 'ip_hash');
+  assert.equal(other.revoked, true);
+  assert.equal(other.signedOut, false);
+  assert.equal((db.raw.prepare("SELECT COUNT(*) AS n FROM customer_portal_sessions WHERE customer_id = 'cust_a' AND revoked_at IS NULL AND expires_at > ?").get(new Date().toISOString()) as { n: number }).n, 1);
+  const current = await revokePortalSessionById(db, session, 'psess_current', 'ip_hash');
+  assert.equal(current.signedOut, true);
+  const revokedAudit = db.raw.prepare("SELECT COUNT(*) AS n FROM customer_portal_audit WHERE action = 'portal.session_revoked'").get() as { n: number };
+  assert.equal(revokedAudit.n, 2);
+
+  const cancellation = await createPortalServiceRequest(db, {}, session, {
+    kind: 'cancellation',
+    message: 'Please cancel my upcoming appointment.',
+    appointmentId: 'appt_missing',
+  }).catch((error: Error) => error);
+  assert.match(String(cancellation), /appointment_not_found/);
+  const profileRequest = await createPortalServiceRequest(db, {}, session, {
+    kind: 'profile',
+    message: 'Please update my service phone number.',
+  });
+  assert.ok(profileRequest.id.startsWith('preq_'));
+  const stored = db.raw.prepare('SELECT kind, status FROM customer_portal_requests WHERE id = ?').get(profileRequest.id) as { kind: string; status: string };
+  assert.equal(stored.kind, 'profile');
+  assert.equal(stored.status, 'received');
 });

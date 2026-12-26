@@ -113,3 +113,82 @@ test('the customer portal dashboard is usable on a phone without horizontal over
     assert.ok(messageBox && messageBox.width <= 390, 'the customer request field stays inside the phone viewport');
   } finally { await context.close(); }
 });
+
+test('the portal manages estimates, preferences, session revocation and cancellation requests', async () => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+  const page = await context.newPage();
+  const pageErrors = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  const posts = [];
+  await page.route('**/api/portal/auth*', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, authenticated: true, csrf: 'csrf-portal', name: 'Jordan Customer' }) });
+  });
+  await page.route('**/api/portal/data', async (route) => {
+    if (route.request().method() === 'POST') {
+      const body = route.request().postDataJSON();
+      posts.push(body);
+      if (body.action === 'preferences') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, marketingConsent: body.marketingConsent === true }) });
+        return;
+      }
+      if (body.action === 'revoke_session') {
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, revoked: true, signedOut: false }) });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, requestId: 'preq_new', message: 'Your request was received.' }) });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+      ok: true, csrf: 'csrf-portal',
+      customer: { id: 'cust_1', first_name: 'Jordan', last_name: 'Customer', company_name: '', branch_name: 'Pensacola', marketing_consent: 0, do_not_contact: 0 },
+      contacts: [{ kind: 'email', value: 'jordan@example.test', is_primary: 1 }],
+      properties: [{ id: 'prop_1', label: 'Home', line1: '100 Synthetic Street', line2: '', city: 'Pensacola', state: 'FL', postal_code: '32502' }],
+      appointments: [{ id: 'appt_1', reference: 'SS-1001', status: 'confirmed', start_at: '2026-12-14T15:00:00.000Z', end_at: '2026-12-14T17:00:00.000Z', duration_minutes: 120 }],
+      recurring: [],
+      invoices: [],
+      estimates: [{ id: 'est_1', quote_reference: 'EST-2001', status: 'quoted', total_cents: 27500, created_at: '2026-12-01T12:00:00.000Z' }],
+      bookingRequests: [{ id: 'req_1', quote_reference: 'REQ-2001', status: 'pending', requested_date: '2026-12-20', start_at: '2026-12-20T15:00:00.000Z', created_at: '2026-12-01T12:00:00.000Z' }],
+      documents: { executed: [], signatures: [] },
+      requests: [],
+      sessions: [
+        { id: 'psess_current', created_at: '2026-12-01T12:00:00.000Z', last_seen_at: '2026-12-05T12:00:00.000Z', expires_at: '2026-12-12T12:00:00.000Z', current: 1 },
+        { id: 'psess_other', created_at: '2026-12-02T12:00:00.000Z', last_seen_at: '2026-12-04T12:00:00.000Z', expires_at: '2026-12-12T12:00:00.000Z', current: 0 },
+      ],
+      billingPortalEnabled: false,
+    }) });
+  });
+  try {
+    await page.goto(BASE + '/portal/?token=synthetic-token', { waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-portal-dashboard]:not([hidden])');
+
+    const estimatesText = (await page.locator('[data-portal-estimates]').innerText()) ?? '';
+    assert.match(estimatesText, /EST-2001/);
+    assert.match(estimatesText, /REQ-2001/);
+    assert.match(estimatesText, /Pending/);
+
+    // Request form includes the customer's appointments and new request kinds.
+    await page.locator('[data-portal-request-form] select[name="kind"]').selectOption('cancellation');
+    await page.locator('[data-portal-request-form] select[name="appointmentId"]').selectOption('appt_1');
+    await page.fill('[data-portal-request-form] textarea[name="message"]', 'Please cancel this appointment.');
+    await page.locator('[data-portal-request-form] button[type="submit"]').click();
+    await page.waitForFunction(() => (document.querySelector('[data-portal-request-status]')?.textContent ?? '').includes('received'));
+    const requestPost = posts.find((body) => body.action === 'service_request');
+    assert.equal(requestPost?.kind, 'cancellation');
+    assert.equal(requestPost?.appointmentId, 'appt_1');
+
+    // Communication preference save sends the current checkbox value.
+    await page.locator('[data-portal-preferences-form] input[name="marketingConsent"]').check();
+    await page.locator('[data-portal-preferences-form] button[type="submit"]').click();
+    await page.waitForFunction(() => (document.querySelector('[data-portal-action-status]')?.textContent ?? '').includes('saved'));
+    assert.ok(posts.some((body) => body.action === 'preferences' && body.marketingConsent === true));
+
+    // Session list shows current vs other sessions; other sessions can be revoked.
+    const sessionsText = (await page.locator('[data-portal-sessions]').innerText()) ?? '';
+    assert.match(sessionsText, /This device/);
+    assert.match(sessionsText, /Other device/);
+    await page.locator('[data-portal-revoke-session="psess_other"]').click();
+    await page.waitForFunction(() => (document.querySelector('[data-portal-action-status]')?.textContent ?? '').includes('revoked'));
+    assert.ok(posts.some((body) => body.action === 'revoke_session' && body.sessionId === 'psess_other'));
+    assert.equal(pageErrors.length, 0, pageErrors.join('\n'));
+  } finally { await context.close(); }
+});

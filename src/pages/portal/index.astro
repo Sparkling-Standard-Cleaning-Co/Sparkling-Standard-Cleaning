@@ -46,6 +46,7 @@ import '../../styles/admin.css';
           <button class="btn btn--ghost btn--small" type="button" data-portal-action="logout">Sign out</button>
         </div>
 
+        <p class="admin-status-message" data-portal-action-status role="status" aria-live="polite"></p>
         <div class="admin-grid" data-portal-kpis style="margin-top:1rem;"></div>
 
         <div class="admin-card" style="margin-top:1rem;">
@@ -56,6 +57,12 @@ import '../../styles/admin.css';
         <div class="admin-card" style="margin-top:1rem;">
           <h2 class="admin-section-title">Recurring plan</h2>
           <div data-portal-recurring></div>
+        </div>
+
+        <div class="admin-card" style="margin-top:1rem;">
+          <h2 class="admin-section-title">Estimates and booking requests</h2>
+          <p class="admin-muted">Estimates and pending booking requests are shown for your records. Rescheduling or cancellation requests are reviewed by the customer-service team before any confirmed appointment changes.</p>
+          <div data-portal-estimates></div>
         </div>
 
         <div class="admin-card" style="margin-top:1rem;">
@@ -79,10 +86,17 @@ import '../../styles/admin.css';
             <label>Topic
               <select name="kind">
                 <option value="question">General question</option>
-                <option value="reschedule">Rescheduling</option>
+                <option value="reschedule">Reschedule request</option>
+                <option value="cancellation">Cancellation request</option>
                 <option value="billing">Billing</option>
                 <option value="service">Cleaning service</option>
                 <option value="documents">Documents</option>
+                <option value="profile">Update contact or property information</option>
+              </select>
+            </label>
+            <label>Appointment (optional)
+              <select name="appointmentId" data-portal-request-appointment>
+                <option value="">Not about a specific appointment</option>
               </select>
             </label>
             <label class="admin-field--wide">Message
@@ -99,6 +113,17 @@ import '../../styles/admin.css';
         <div class="admin-card" style="margin-top:1rem;">
           <h2 class="admin-section-title">Profile and properties</h2>
           <div data-portal-profile></div>
+        </div>
+
+        <div class="admin-card" style="margin-top:1rem;">
+          <h2 class="admin-section-title">Communication preferences</h2>
+          <div data-portal-preferences></div>
+        </div>
+
+        <div class="admin-card" style="margin-top:1rem;">
+          <h2 class="admin-section-title">Account security and sessions</h2>
+          <p class="admin-muted">Active portal sessions for your account. Revoke any session you do not recognize; revoking signs that browser out.</p>
+          <div data-portal-sessions></div>
         </div>
       </div>
 

@@ -1,6 +1,7 @@
 import { adminDb, type AdminDbEnv, type D1Database } from '../../../src/lib/admin/d1.ts';
 import {
   AdminAuthError,
+  audit,
   requireActor,
   requireCsrf,
   type AdminActor,
@@ -668,6 +669,55 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       scannableActivePlans > 0 &&
       (!Number.isFinite(latestWorkerStarted) ||
         Date.parse(now) - latestWorkerStarted > 36 * 60 * 60 * 1000);
+    const workerVerified =
+      failedWorkerRuns === 0 && latestWorkerRun?.status === 'completed' && Boolean(latestWorkerRun?.started_at);
+    if (workerVerified) {
+      const existingState = alertStates.get('recurring.worker_failures');
+      if (existingState && ['new', 'acknowledged', 'investigating'].includes(existingState.status)) {
+        const completedAt = String(latestWorkerRun?.started_at ?? '');
+        const completedMs = Date.parse(completedAt);
+        const seenMs = Date.parse(String(existingState.last_seen_at ?? ''));
+        if (Number.isFinite(completedMs) && (!Number.isFinite(seenMs) || completedMs >= seenMs)) {
+          const note = `Automatically verified after a successful scheduled recurring worker run at ${completedAt}.`;
+          await db
+            .prepare(
+              `UPDATE operational_alerts
+               SET status = 'resolved', resolved_at = ?, resolved_by_admin_user_id = NULL,
+                   resolution_note = ?, dismissed_at = NULL, dismissed_by_admin_user_id = NULL,
+                   last_seen_at = ?, updated_at = ?
+               WHERE alert_key = 'recurring.worker_failures'`,
+            )
+            .bind(now, note, completedAt, now)
+            .run()
+            .catch(() => undefined);
+          await audit(db, {
+            actorUserId: null,
+            action: 'operations.alert_auto_resolved',
+            entityType: 'operational_alert',
+            entityId: 'recurring.worker_failures',
+            detail: `completed_run=${completedAt}`,
+          }).catch(() => undefined);
+          alertStates.set('recurring.worker_failures', {
+            ...existingState,
+            status: 'resolved',
+            resolved_at: now,
+            resolution_note: note,
+            last_seen_at: completedAt,
+            updated_at: now,
+          });
+        }
+      }
+    }
+    const workerStatus = {
+      latestRunStatus: latestWorkerRun?.status ?? null,
+      latestRunStartedAt: latestWorkerRun?.started_at ?? null,
+      unresolvedPlans: failedWorkerRuns,
+      verified: workerVerified,
+      awaitingScheduledVerification:
+        failedWorkerRuns === 0 &&
+        !workerVerified &&
+        latestWorkerRun?.status === 'failed',
+    };
 
     const alerts: AlertRecord[] = [];
     const financeAlertKeys = new Set([
@@ -1084,6 +1134,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       financeSummary,
       tasks: taskRows.results ?? [],
       tasksSummary,
+      workerStatus,
       recentPayments: recentPaymentsRows.results ?? [],
       recentJobUpdates: recentJobRows.results ?? [],
       recentLeads: recent.results ?? [],

@@ -367,11 +367,12 @@ export async function portalSnapshot(
   env: PortalEnv = {},
 ): Promise<Record<string, unknown>> {
   const customerId = session.customerId;
-  const [customer, contacts, properties, appointments, recurring, invoices, signing, signatures, requests] = await Promise.all([
+  const snapshotNow = iso(now());
+  const [customer, contacts, properties, appointments, recurring, invoices, signing, signatures, requests, estimates, bookingRequests, sessions] = await Promise.all([
     db
       .prepare(
         `SELECT c.id, c.first_name, c.last_name, c.company_name, c.primary_branch_id, c.created_at,
-                b.name AS branch_name
+                c.marketing_consent, c.do_not_contact, b.name AS branch_name
          FROM customers c LEFT JOIN branches b ON b.id = c.primary_branch_id
          WHERE c.id = ? AND c.status = 'active' LIMIT 1`,
       )
@@ -435,6 +436,33 @@ export async function portalSnapshot(
       )
       .bind(customerId)
       .all<Record<string, unknown>>(),
+    db
+      .prepare(
+        `SELECT id, quote_reference, status, total_cents, created_at FROM estimates
+         WHERE customer_id = ? ORDER BY created_at DESC LIMIT 25`,
+      )
+      .bind(customerId)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
+    db
+      .prepare(
+        `SELECT id, quote_reference, status, requested_date, start_at, created_at FROM booking_requests
+         WHERE customer_id = ? ORDER BY created_at DESC LIMIT 25`,
+      )
+      .bind(customerId)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
+    db
+      .prepare(
+        `SELECT id, created_at, last_seen_at, expires_at,
+                CASE WHEN id = ? THEN 1 ELSE 0 END AS current
+         FROM customer_portal_sessions
+         WHERE customer_id = ? AND revoked_at IS NULL AND expires_at > ?
+         ORDER BY last_seen_at DESC, created_at DESC LIMIT 20`,
+      )
+      .bind(session.sessionId, customerId, snapshotNow)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
   ]);
   const signedDocuments = (signatures.results ?? []).map((row) => ({
     id: row.id,
@@ -454,8 +482,76 @@ export async function portalSnapshot(
     invoices: invoices.results ?? [],
     documents: { signingRequests: signing.results ?? [], executed, signatures: signedDocuments },
     requests: requests.results ?? [],
+    estimates: estimates.results ?? [],
+    bookingRequests: bookingRequests.results ?? [],
+    sessions: sessions.results ?? [],
     billingPortalEnabled: env.PORTAL_BILLING_ENABLED === 'true',
   };
+}
+
+export async function updatePortalCommunicationPreferences(
+  db: D1Database,
+  session: PortalSession,
+  input: { marketingConsent?: unknown },
+  ipHash?: string,
+): Promise<{ marketingConsent: boolean }> {
+  const marketingConsent = input.marketingConsent === true;
+  await db
+    .prepare('UPDATE customers SET marketing_consent = ?, updated_at = ? WHERE id = ?')
+    .bind(marketingConsent ? 1 : 0, iso(now()), session.customerId)
+    .run();
+  await db
+    .prepare(
+      'INSERT INTO customer_portal_audit (id, customer_id, action, detail, ip_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    .bind(
+      `paud_${crypto.randomUUID()}`,
+      session.customerId,
+      'portal.communication_preferences_updated',
+      `marketing_consent=${marketingConsent ? 'yes' : 'no'}`,
+      text(ipHash, 80),
+      iso(now()),
+    )
+    .run()
+    .catch(() => undefined);
+  return { marketingConsent };
+}
+
+export async function revokePortalSessionById(
+  db: D1Database,
+  session: PortalSession,
+  sessionIdInput: unknown,
+  ipHash?: string,
+): Promise<{ revoked: boolean; signedOut: boolean }> {
+  const sessionId = text(sessionIdInput, 140);
+  if (!sessionId) throw new AdminAuthError(400, 'session_required');
+  const row = await db
+    .prepare(
+      'SELECT id FROM customer_portal_sessions WHERE id = ? AND customer_id = ? AND revoked_at IS NULL LIMIT 1',
+    )
+    .bind(sessionId, session.customerId)
+    .first<{ id: string }>();
+  if (!row) throw new AdminAuthError(404, 'session_not_found');
+  const revokedAt = iso(now());
+  await db
+    .prepare('UPDATE customer_portal_sessions SET revoked_at = ? WHERE id = ? AND customer_id = ?')
+    .bind(revokedAt, sessionId, session.customerId)
+    .run();
+  await db
+    .prepare(
+      'INSERT INTO customer_portal_audit (id, customer_id, action, detail, ip_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    .bind(
+      `paud_${crypto.randomUUID()}`,
+      session.customerId,
+      'portal.session_revoked',
+      sessionId === session.sessionId ? 'current_session' : 'other_session',
+      text(ipHash, 80),
+      revokedAt,
+    )
+    .run()
+    .catch(() => undefined);
+  return { revoked: true, signedOut: sessionId === session.sessionId };
 }
 
 export async function createPortalServiceRequest(
@@ -465,7 +561,15 @@ export async function createPortalServiceRequest(
   input: { kind?: unknown; message?: unknown; appointmentId?: unknown },
   ipHash?: string,
 ): Promise<{ id: string }> {
-  const kinds = new Set(['question', 'reschedule', 'billing', 'service', 'documents']);
+  const kinds = new Set([
+    'question',
+    'reschedule',
+    'cancellation',
+    'billing',
+    'service',
+    'documents',
+    'profile',
+  ]);
   const kind = text(input.kind, 20);
   if (!kinds.has(kind)) throw new AdminAuthError(400, 'request_kind_invalid');
   const message = text(input.message, 2000);
