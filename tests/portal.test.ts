@@ -323,6 +323,8 @@ test('portal snapshots include estimates, booking requests and scoped session ma
   assert.equal((db.raw.prepare("SELECT marketing_consent FROM customers WHERE id = 'cust_a'").get() as { marketing_consent: number }).marketing_consent, 0);
   const audits = db.raw.prepare("SELECT COUNT(*) AS n FROM customer_portal_audit WHERE action = 'portal.communication_preferences_updated'").get() as { n: number };
   assert.equal(audits.n, 2);
+  const consents = db.raw.prepare("SELECT kind FROM customer_consents WHERE customer_id = 'cust_a' ORDER BY accepted_at, kind").all() as Array<{ kind: string }>;
+  assert.deepEqual(consents.map((row) => row.kind).sort(), ['marketing_email_opt_in', 'marketing_email_opt_out']);
 
   await assert.rejects(
     () => revokePortalSessionById(db, session, 'psess_b'),

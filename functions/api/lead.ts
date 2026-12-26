@@ -901,6 +901,21 @@ export async function onRequestPost(context: {
   if (env.DB) {
     try {
       persistedLead = await persistLeadSubmission(env.DB, clean);
+      if (persistedLead?.customerId) {
+        await env.DB
+          .prepare(
+            'INSERT OR IGNORE INTO customer_consents (id, customer_id, kind, version, accepted_at) VALUES (?, ?, ?, ?, ?)',
+          )
+          .bind(
+            `consent_${clean.terms_acceptance_id || crypto.randomUUID()}`,
+            persistedLead.customerId,
+            'terms_of_service_and_privacy',
+            clean.terms_version,
+            clean.terms_accepted_at,
+          )
+          .run()
+          .catch(() => undefined);
+      }
     } catch (error) {
       console.error('[lead] admin_persist_failed', {
         name: error instanceof Error ? error.name : 'unknown',

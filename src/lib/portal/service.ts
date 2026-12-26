@@ -500,6 +500,21 @@ export async function updatePortalCommunicationPreferences(
     .prepare('UPDATE customers SET marketing_consent = ?, updated_at = ? WHERE id = ?')
     .bind(marketingConsent ? 1 : 0, iso(now()), session.customerId)
     .run();
+  const changedAt = iso(now());
+  await db
+    .prepare(
+      'INSERT INTO customer_consents (id, customer_id, kind, version, accepted_at, ip_hash) VALUES (?, ?, ?, ?, ?, ?)',
+    )
+    .bind(
+      `consent_${crypto.randomUUID()}`,
+      session.customerId,
+      marketingConsent ? 'marketing_email_opt_in' : 'marketing_email_opt_out',
+      'portal-preference-2026-12-25',
+      changedAt,
+      text(ipHash, 80) || null,
+    )
+    .run()
+    .catch(() => undefined);
   await db
     .prepare(
       'INSERT INTO customer_portal_audit (id, customer_id, action, detail, ip_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -510,7 +525,7 @@ export async function updatePortalCommunicationPreferences(
       'portal.communication_preferences_updated',
       `marketing_consent=${marketingConsent ? 'yes' : 'no'}`,
       text(ipHash, 80),
-      iso(now()),
+      changedAt,
     )
     .run()
     .catch(() => undefined);

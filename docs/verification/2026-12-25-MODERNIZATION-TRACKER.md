@@ -2,11 +2,11 @@
 
 **Last updated:** 2026-12-25  
 **Branch:** `production-safe`  
-**Latest validated checkpoint:** Phase 3 modernization commit on `production-safe` (parent `6386de6`)  
+**Latest validated checkpoint:** Phase 4 governance commit on `production-safe` (parent `ef21450`)  
 **Baseline:** `bdb93e5` (initial checkpoint)  
 **Production deployment:** unchanged `2f2e495b-d34f-4985-b63b-6e97911e0de6` from `5156a97`. No push/deploy performed.  
-**Migrations:** repository has 84 migrations (`0082_admin_tasks.sql`, `0083_inquiry_sales_pipeline.sql` and `0084_portal_request_kinds.sql` unapplied to production; production remains at 81).  
-**Phase 3 verification:** `astro check` 0 errors; recurring reliability unit tests 3/3; portal unit suite 8/8; portal browser suite 4/4; reporting unit test 1/1; pipeline unit 2/2 and browser 1/1. Full unit + full browser suite rerun pending at next integrated milestone.
+**Migrations:** repository has 85 migrations (`0082` tasks, `0083` pipeline, `0084` portal request kinds, `0085` draft retention proposals; unapplied to production; production remains at 81).  
+**Phase 4 verification:** `astro check` 0 errors; recurring reliability 3/3; portal unit suite 9/9 (now with consent registry assertions); portal browser 4/4; reporting unit 1/1; governance migration applied in in-memory test DBs. Full unit + full browser suite rerun pending at final integrated validation.
 
 Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 
@@ -29,7 +29,7 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | F-02 | Open | Customer/plan-specific recurring authorization replacement. |
 | F-03 | Partial | Code fixed and tested: approved future occurrence resolves a missed past anchor without backfilling the missed date; past-anchor conflicts no longer emit spurious property-coordinate errors; `recurring.worker_failures` auto-resolves only after a completed scheduled worker run supersedes the failure and shows verification status. Production post-deploy observation of a normal scheduled run remains a release acceptance step. |
 | F-04 | Open | Stripe test-mode/live acceptance not run; gates unchanged. |
-| F-05 | Open | Consent registry, retention, legal holds/purge operational work. |
+| F-05 | Partial | Ten proposed retention policies seeded as draft with automatic cleanup off (`0085`, `docs/operations/RETENTION-POLICY-PROPOSALS-2026-12-25.md`) for owner/counsel review; consent registry now records lead Terms/Privacy acceptance and portal marketing opt-in/opt-out rows; legal-hold infrastructure exists. Owner approval, scheduled purge/anonymization activation, photo/marketing consent coverage across all channels and production policy activation remain open (no deletion performed). |
 | F-06 | Done | Astro `7.5.3`, sitemap `3.7.8`, check `0.9.12`; overrides `css-select 7.0.0`, `css-what 8.1.0`, `domutils 4.1.2`; `npm audit`: 0; CI audit gate added; `verify` passes. |
 | F-07 | Blocked | GitHub branch protection/secret history require admin credential/decision. |
 | F-08 | Open | Single config source/legacy secrets cleanup. |
@@ -83,5 +83,5 @@ Status keys: `Done`, `Partial`, `Open`, `Blocked`, `Decision`.
 | Unified sales pipeline + operational workflows | Partial (inquiry-centered sales pipeline + linked tasks done; unified booking/recurring, schedule workspace, finance/doc flows open) |
 | Unified communications history | Open (Activity tab now consolidates existing communication records; standalone contact log/preferences open) |
 | Reporting metric dictionary and first-party intelligence | Partial (reports + dictionary + operational quality/labor/worker metrics done; first-party traffic/session intelligence and drilldown/export open) |
-| Consent/retention/session governance | Open |
+| Consent/retention/session governance | Partial (consent rows for lead terms + portal preferences, draft retention proposals, legal holds; session intelligence/analytics and approved active retention cleanup open) |
 | Browser/visual/performance acceptance | Partial; phase 1 full Chromium 305/307 then targeted mobile helper fixes green, new test 2/2; final full rerun before commit gate, Firefox/WebKit, visual screenshots and perf budgets open. |
