@@ -99,6 +99,12 @@ export const PHOTO_ABSOLUTE_MAX_FILE_BYTES = 12 * 1024 * 1024;
 export const PHOTO_REQUEST_REF_PATTERN = /^[a-z0-9-]{8,40}$/;
 export const PHOTO_KEY_PATTERN =
   /^leads\/\d{4}\/\d{2}\/[a-z0-9-]{8,40}\/[a-z_]+-[0-9a-f]{32}\.(jpg|png|webp|heic)$/;
+export const JOB_PHOTO_KEY_PATTERN =
+  /^job-photos\/[A-Za-z0-9_-]{4,80}\/(before|after)-[0-9a-f]{32}\.(jpg|png|webp)$/;
+
+export function isJobPhotoKey(value: string): boolean {
+  return JOB_PHOTO_KEY_PATTERN.test(value);
+}
 
 export function isPhotoCategory(value: string): value is PhotoCategory {
   return PHOTO_CATEGORY_SET.has(value);

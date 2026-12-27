@@ -1,6 +1,7 @@
 import { adminDb, type AdminDbEnv } from '../../../src/lib/admin/d1.ts';
 import { AdminAuthError, requireActor } from '../../../src/lib/admin/operations.ts';
 import { employeeProfile, employeeRoleAllowed, openInterval } from '../../../src/lib/employee/server.ts';
+import { employeeJobAccessEntries } from '../../../src/lib/admin/access-vault.ts';
 import {
   centralDateKey,
   centralMidnightUtc,
@@ -155,6 +156,48 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       issuesByJob.set(key, list);
     }
 
+    const jobIds = jobList.map((job) => String(job.id));
+    const [progressRows, mediaRows, accessEntries] = jobIds.length
+      ? await Promise.all([
+          db
+            .prepare(
+              `SELECT appointment_id, status, started_at, completed_at, completion_note
+               FROM employee_job_progress
+               WHERE team_member_id = ? AND appointment_id IN (${jobIds.map(() => '?').join(',')})`,
+            )
+            .bind(profile.teamMemberId, ...jobIds)
+            .all<Record<string, unknown>>()
+            .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
+          db
+            .prepare(
+              `SELECT id, appointment_id, kind, content_type, caption, created_at
+               FROM job_media
+               WHERE kind IN ('before','after') AND appointment_id IN (${jobIds.map(() => '?').join(',')})
+               ORDER BY created_at DESC LIMIT 60`,
+            )
+            .bind(...jobIds)
+            .all<Record<string, unknown>>()
+            .catch(() => ({ results: [] as Array<Record<string, unknown>> })),
+          employeeJobAccessEntries(db, profile.teamMemberId, jobIds),
+        ])
+      : [{ results: [] as Array<Record<string, unknown>> }, { results: [] as Array<Record<string, unknown>> }, new Map<string, Array<Record<string, unknown>>>()];
+    const progressByJob = new Map(
+      (progressRows.results ?? []).map((row) => [String(row.appointment_id), row]),
+    );
+    const mediaByJob = new Map<string, Array<Record<string, unknown>>>();
+    for (const row of mediaRows.results ?? []) {
+      const key = String(row.appointment_id);
+      const list = mediaByJob.get(key) ?? [];
+      list.push({
+        id: row.id,
+        kind: row.kind,
+        contentType: row.content_type,
+        caption: row.caption,
+        createdAt: row.created_at,
+      });
+      mediaByJob.set(key, list);
+    }
+
     const weekTotals = summarizeIntervals((weekRows.results ?? []) as unknown as TimeIntervalLike[], now);
     const todayTotals = summarizeIntervals((todayRows.results ?? []) as unknown as TimeIntervalLike[], now);
 
@@ -200,6 +243,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         // global qualification or a client-side setting. Helpers receive only
         // the operational minimum required to arrive and clock in.
         const detailLevel = jobRole === 'lead' || jobRole === 'solo' ? 'lead' : 'helper';
+        const progress = progressByJob.get(String(job.id));
         const base = {
           id: job.id,
           status: job.status,
@@ -209,6 +253,16 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
           address: [job.line1, job.city, job.state, job.postal_code].filter(Boolean).join(', '),
           detailLevel,
           issues: issuesByJob.get(String(job.id)) ?? [],
+          progress: progress
+            ? {
+                status: progress.status,
+                startedAt: progress.started_at,
+                completedAt: progress.completed_at,
+                completionNote: progress.completion_note,
+              }
+            : null,
+          accessVault: accessEntries.get(String(job.id)) ?? [],
+          media: mediaByJob.get(String(job.id)) ?? [],
         };
         if (detailLevel === 'helper') return base;
         return {
@@ -217,7 +271,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
           crewSize: job.crew_size,
           service: payloadField(payload, 'service_label') || payloadField(payload, 'serviceType') || 'Cleaning',
           customerFirstName: String(job.first_name ?? ''),
-          instructions: [job.notes, payloadField(payload, 'special_instructions'), payloadField(payload, 'access_notes')]
+          instructions: [job.notes, payloadField(payload, 'special_instructions')]
             .filter(Boolean)
             .join(' · '),
           crew: crewByJob.get(String(job.id)) ?? [],

@@ -1,8 +1,13 @@
 import { adminDb, type AdminDbEnv } from '../../../src/lib/admin/d1.ts';
 import { AdminAuthError, audit, requireActor, requireCsrf } from '../../../src/lib/admin/operations.ts';
 import { employeeProfile, employeeRoleAllowed } from '../../../src/lib/employee/server.ts';
+import {
+  consumeRevealToken,
+  requestEmployeeReveal,
+  type AccessVaultEnv,
+} from '../../../src/lib/admin/access-vault.ts';
 
-interface Env extends AdminDbEnv {}
+interface Env extends AdminDbEnv, AccessVaultEnv {}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -24,6 +29,46 @@ async function requireEmployee(db: NonNullable<ReturnType<typeof adminDb>>, requ
   if (!profile) throw new AdminAuthError(403, 'employee_profile_missing');
   if (profile.status !== 'active') throw new AdminAuthError(403, 'employee_profile_inactive');
   return { actor, profile };
+}
+
+async function assignedAppointment(
+  db: NonNullable<ReturnType<typeof adminDb>>,
+  teamMemberId: string,
+  appointmentId: string,
+): Promise<{
+  id: string;
+  customer_id: string;
+  property_id: string;
+  branch_id: string | null;
+  reference: string;
+  status: string;
+  start_at: string;
+  end_at: string;
+  customer_first_name: string;
+}> {
+  const row = await db
+    .prepare(
+      `SELECT a.id, a.customer_id, a.property_id, a.branch_id, a.reference, a.status,
+              a.start_at, a.end_at, c.first_name AS customer_first_name
+       FROM appointments a
+       JOIN appointment_resources ar ON ar.appointment_id = a.id AND ar.team_member_id = ?
+       LEFT JOIN customers c ON c.id = a.customer_id
+       WHERE a.id = ? LIMIT 1`,
+    )
+    .bind(teamMemberId, appointmentId)
+    .first<{
+      id: string;
+      customer_id: string;
+      property_id: string;
+      branch_id: string | null;
+      reference: string;
+      status: string;
+      start_at: string;
+      end_at: string;
+      customer_first_name: string;
+    }>();
+  if (!row) throw new AdminAuthError(403, 'job_not_assigned');
+  return row;
 }
 
 export async function onRequestPost(context: { request: Request; env: Env }): Promise<Response> {
@@ -122,6 +167,154 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         detail: `appointment=${appointmentId};category=${category}`,
       });
       return json({ ok: true, id });
+    }
+    if (action === 'start_job') {
+      const appointmentId = text(body.appointmentId, 140);
+      if (!appointmentId) throw new AdminAuthError(400, 'appointment_required');
+      const job = await assignedAppointment(db, profile.teamMemberId, appointmentId);
+      if (['cancelled', 'no_show', 'completed'].includes(job.status)) {
+        throw new AdminAuthError(409, 'job_not_startable');
+      }
+      const now = new Date().toISOString();
+      const existing = await db
+        .prepare('SELECT id, status FROM employee_job_progress WHERE appointment_id = ? AND team_member_id = ? LIMIT 1')
+        .bind(appointmentId, profile.teamMemberId)
+        .first<{ id: string; status: string }>();
+      if (!existing) {
+        await db
+          .prepare(
+            `INSERT INTO employee_job_progress
+             (id, appointment_id, team_member_id, status, started_at, created_at, updated_at)
+             VALUES (?, ?, ?, 'in_progress', ?, ?, ?)`,
+          )
+          .bind(`ejp_${crypto.randomUUID()}`, appointmentId, profile.teamMemberId, now, now, now)
+          .run();
+      } else if (existing.status === 'completed') {
+        return json({ ok: true, status: 'completed', alreadyCompleted: true });
+      }
+      if (job.status !== 'in_progress') {
+        await db
+          .prepare("UPDATE appointments SET status = 'in_progress', updated_at = ? WHERE id = ? AND status IN ('pending','confirmed')")
+          .bind(now, appointmentId)
+          .run();
+      }
+      await audit(db, {
+        actorUserId: actor.id,
+        action: 'employee.job_started',
+        entityType: 'appointment',
+        entityId: appointmentId,
+        detail: job.reference,
+      });
+      return json({ ok: true, status: 'in_progress', startedAt: now });
+    }
+    if (action === 'complete_job') {
+      const appointmentId = text(body.appointmentId, 140);
+      const note = text(body.note, 1000);
+      if (!appointmentId) throw new AdminAuthError(400, 'appointment_required');
+      const job = await assignedAppointment(db, profile.teamMemberId, appointmentId);
+      if (job.status === 'cancelled' || job.status === 'no_show') {
+        throw new AdminAuthError(409, 'job_not_completable');
+      }
+      const progress = await db
+        .prepare('SELECT id, status, started_at FROM employee_job_progress WHERE appointment_id = ? AND team_member_id = ? LIMIT 1')
+        .bind(appointmentId, profile.teamMemberId)
+        .first<{ id: string; status: string; started_at: string }>();
+      if (!progress) throw new AdminAuthError(409, 'job_not_started');
+      if (progress.status === 'completed') {
+        return json({ ok: true, status: 'completed', alreadyCompleted: true, invoiceReady: true });
+      }
+      const checklist = await db
+        .prepare('SELECT id, status FROM job_checklists WHERE appointment_id = ? LIMIT 1')
+        .bind(appointmentId)
+        .first<{ id: string; status: string }>();
+      if (checklist) {
+        const counts = await db
+          .prepare('SELECT COUNT(*) AS total, COALESCE(SUM(CASE WHEN completed = 1 THEN 1 ELSE 0 END),0) AS done FROM job_checklist_items WHERE checklist_id = ?')
+          .bind(checklist.id)
+          .first<{ total: number; done: number }>();
+        if (Number(counts?.total ?? 0) > 0 && Number(counts?.done ?? 0) < Number(counts?.total ?? 0)) {
+          throw new AdminAuthError(409, 'checklist_incomplete');
+        }
+      }
+      const now = new Date().toISOString();
+      await db
+        .prepare(
+          `UPDATE employee_job_progress
+           SET status = 'completed', completed_at = ?, completion_note = ?, updated_at = ?
+           WHERE id = ?`,
+        )
+        .bind(now, note, now, progress.id)
+        .run();
+      await db
+        .prepare("UPDATE appointments SET status = 'completed', updated_at = ? WHERE id = ? AND status NOT IN ('cancelled','no_show')")
+        .bind(now, appointmentId)
+        .run();
+      const existingTask = await db
+        .prepare(
+          "SELECT id FROM admin_tasks WHERE appointment_id = ? AND title = ? AND status IN ('open','in_progress') LIMIT 1",
+        )
+        .bind(appointmentId, `Review completed job ${job.reference}`)
+        .first<{ id: string }>()
+        .catch(() => null);
+      if (existingTask === null) {
+        const today = new Intl.DateTimeFormat('en-CA', {
+          timeZone: 'America/Chicago',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+        }).format(new Date());
+        await db
+          .prepare(
+            `INSERT INTO admin_tasks
+             (id, branch_id, customer_id, appointment_id, title, detail, category, priority, status, due_date, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'operations', 'normal', 'open', ?, ?, ?)`,
+          )
+          .bind(
+            `task_${crypto.randomUUID()}`,
+            job.branch_id,
+            job.customer_id,
+            appointmentId,
+            `Review completed job ${job.reference}`,
+            `Field crew marked the job complete${note ? `: ${note}` : '.'} Review the job file, photos and checklist, then create or confirm the invoice.`,
+            today,
+            now,
+            now,
+          )
+          .run()
+          .catch(() => undefined);
+      }
+      await audit(db, {
+        actorUserId: actor.id,
+        action: 'employee.job_completed',
+        entityType: 'appointment',
+        entityId: appointmentId,
+        detail: `${job.reference}${note ? `;note=${note.slice(0, 120)}` : ''}`,
+      });
+      return json({ ok: true, status: 'completed', completedAt: now, invoiceReady: true });
+    }
+    if (action === 'request_access_reveal') {
+      const token = await requestEmployeeReveal(
+        db,
+        profile,
+        text(body.appointmentId, 140),
+        text(body.vaultId, 140),
+        context.env,
+        context.request,
+      );
+      return json({ ok: true, ...token });
+    }
+    if (action === 'reveal_access') {
+      const appointmentId = text(body.appointmentId, 140);
+      if (!appointmentId) throw new AdminAuthError(400, 'appointment_required');
+      await assignedAppointment(db, profile.teamMemberId, appointmentId);
+      const result = await consumeRevealToken(
+        db,
+        { kind: 'employee', profile, appointmentId },
+        text(body.token, 200),
+        context.env,
+        context.request,
+      );
+      return json({ ok: true, ...result });
     }
     return json({ ok: false, error: 'invalid_action' }, 400);
   } catch (error) {

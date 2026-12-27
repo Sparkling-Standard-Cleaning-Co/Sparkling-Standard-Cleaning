@@ -9,12 +9,14 @@ import {
   markSessionStepUp,
   rateLimit,
   readOpsActor,
+  requestOriginAllowed,
   requireCsrf,
   revokeSession,
   sessionCookie,
   setupRequired,
 } from '../../../src/lib/admin/operations.ts';
 import { constantTimeEqual, hashToken } from '../../../src/lib/admin/auth.ts';
+import { deviceLabel, recordSecurityEvent } from '../../../src/lib/admin/security.ts';
 import { branchViewCookie, requestedBranchView } from '../../../src/lib/admin/branch-view.ts';
 import { branchConfig } from '../../../src/config/branches.ts';
 import {
@@ -51,13 +53,7 @@ const GENERIC_RESET_MESSAGE =
   'If that email belongs to an active administrator account, a single-use reset link is on its way. Check the inbox and spam folder.';
 
 function sameOrigin(request: Request): boolean {
-  const origin = request.headers.get('Origin');
-  if (!origin) return true;
-  try {
-    return new URL(origin).host === new URL(request.url).host;
-  } catch {
-    return false;
-  }
+  return requestOriginAllowed(request);
 }
 
 function emailAddress(value: string): boolean {
@@ -443,10 +439,23 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     const password = safeText(payload.password, 200);
     if (!email || !password) return json({ ok: false, error: 'credentials_required' }, 400);
     if (!(await rateLimit(db, `ops:login:${await hashToken(email)}`, 20, 15, 15))) {
+      await recordSecurityEvent(db, {
+        event: 'login_rate_limited',
+        outcome: 'blocked',
+        device: deviceLabel(context.request.headers.get('User-Agent') ?? ''),
+        ipHash: await hashToken(ip),
+      });
       return json({ ok: false, error: 'rate_limited' }, 429);
     }
     const actor = await authenticate(db, email, password);
     if (!actor) {
+      await recordSecurityEvent(db, {
+        event: 'login_failed',
+        outcome: 'failed',
+        device: deviceLabel(context.request.headers.get('User-Agent') ?? ''),
+        ipHash: await hashToken(ip),
+        detail: 'invalid_credentials',
+      });
       await auditFromRequest(db, context.request, null, 'admin.login_failed');
       return json({ ok: false, error: 'credentials_invalid' }, 401);
     }
@@ -523,6 +532,14 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       return json({ ok: false, error: (error as AdminAuthError).code }, 403);
     }
     await auditFromRequest(db, context.request, actor, 'admin.logout');
+    await recordSecurityEvent(db, {
+      adminUserId: actor.id,
+      sessionId: actor.sessionId ?? null,
+      event: 'logout',
+      outcome: 'success',
+      device: deviceLabel(context.request.headers.get('User-Agent') ?? ''),
+      ipHash: await hashToken(ip),
+    });
     await revokeSession(db, context.request);
     return json({ ok: true }, 200, { 'Set-Cookie': expiredSessionCookie(context.request) });
   }

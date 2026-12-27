@@ -207,7 +207,10 @@ test('the setup endpoint enrolls exactly one owner and rejects the code afterwar
   } as never);
   assert.equal(first.status, 200);
   const cookie = first.headers.get('Set-Cookie') ?? '';
-  assert.match(cookie, /^ss_ops=/);
+  assert.match(cookie, /^__Host-ss_ops=/);
+  assert.match(cookie, /; Secure/);
+  assert.match(cookie, /; HttpOnly/);
+  assert.match(cookie, /; SameSite=Strict/);
   assert.match(cookie, /HttpOnly/);
   assert.match(cookie, /SameSite=Strict/);
   assert.equal((await first.json() as { ok: boolean }).ok, true);
@@ -757,7 +760,8 @@ test('the login route sends an email code and accepts it without exposing a sess
       env,
     } as never);
     assert.equal(verify.status, 200);
-    assert.match(verify.headers.get('Set-Cookie') ?? '', /^ss_ops=/);
+    assert.match(verify.headers.get('Set-Cookie') ?? '', /^__Host-ss_ops=/);
+  assert.match(verify.headers.get('Set-Cookie') ?? '', /; Secure/);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -1242,7 +1246,8 @@ test('the login route requires MFA and issues a session only after verification'
     env,
   } as never);
   assert.equal(verify.status, 200);
-  assert.match(verify.headers.get('Set-Cookie') ?? '', /^ss_ops=/);
+  assert.match(verify.headers.get('Set-Cookie') ?? '', /^__Host-ss_ops=/);
+  assert.match(verify.headers.get('Set-Cookie') ?? '', /; Secure/);
 });
 
 test('invoice payment links and Stripe reconciliation are gated and idempotent', async () => {

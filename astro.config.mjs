@@ -17,6 +17,13 @@ export default defineConfig({
   site,
   output: 'static',
   trailingSlash: 'always',
+  vite: {
+    build: {
+      // Keep every executable script as an external bundled file so the
+      // production CSP can drop 'unsafe-inline' from script-src.
+      assetsInlineLimit: 0,
+    },
+  },
   integrations: [
     sitemap({
       filter: (page) =>

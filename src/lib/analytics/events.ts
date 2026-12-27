@@ -60,6 +60,10 @@ interface ConsentWindow extends Window {
     deny(): void;
     openSettings(): void;
   };
+  pccFirstParty?: {
+    enqueue(name: string, metadata?: Record<string, unknown>): void;
+    flush(): void;
+  };
   dataLayer?: unknown[];
   umami?: { track(name: string, data?: Record<string, unknown>): void };
 }
@@ -79,5 +83,8 @@ export function track<K extends AnalyticsEventName>(
   }
   if (w.umami && typeof w.umami.track === 'function') {
     w.umami.track(event, payload as Record<string, unknown> | undefined);
+  }
+  if (w.pccFirstParty && typeof w.pccFirstParty.enqueue === 'function') {
+    w.pccFirstParty.enqueue(event, payload as Record<string, unknown> | undefined);
   }
 }

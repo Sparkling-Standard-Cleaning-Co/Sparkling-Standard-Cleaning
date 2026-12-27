@@ -115,6 +115,14 @@ function closeSettings(): void {
   if (dialog?.open) dialog.close();
 }
 
+function notifyConsent(analytics: boolean): void {
+  try {
+    window.dispatchEvent(new CustomEvent('pcc:consent', { detail: { analytics } }));
+  } catch {
+    // no-op
+  }
+}
+
 function allow(): void {
   granted = true;
   writeConsent(true);
@@ -128,6 +136,7 @@ function allow(): void {
   loadGtm();
   loadUmami();
   firePendingReceipt();
+  notifyConsent(true);
 }
 
 function deny(): void {
@@ -148,6 +157,7 @@ function deny(): void {
   } catch {
     // no-op
   }
+  notifyConsent(false);
 }
 
 function openSettings(): void {

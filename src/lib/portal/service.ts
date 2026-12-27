@@ -94,12 +94,24 @@ export function readPortalCookie(request: Request): string {
 
 export function sameOriginRequest(request: Request): boolean {
   const origin = request.headers.get('Origin');
-  if (!origin) return true;
-  try {
-    return new URL(origin).origin === new URL(request.url).origin;
-  } catch {
-    return false;
+  if (origin) {
+    try {
+      return new URL(origin).origin === new URL(request.url).origin;
+    } catch {
+      return false;
+    }
   }
+  const referer = request.headers.get('Referer');
+  if (referer) {
+    try {
+      return new URL(referer).origin === new URL(request.url).origin;
+    } catch {
+      return false;
+    }
+  }
+  const fetchSite = request.headers.get('Sec-Fetch-Site');
+  if (fetchSite) return fetchSite === 'same-origin' || fetchSite === 'none';
+  return true;
 }
 
 function siteUrl(env: PortalEnv): string {

@@ -1,6 +1,6 @@
 // Commercial accounts, proposals, agreements and contract billing API.
 import { adminDb, type AdminDbEnv } from '../../../src/lib/admin/d1.ts';
-import { AdminAuthError, audit, requireActor, requireCsrf } from '../../../src/lib/admin/operations.ts';
+import { AdminAuthError, audit, requireActor, requireCsrf, type AdminActor } from '../../../src/lib/admin/operations.ts';
 import {
   addPropertyContact,
   addWalkthrough,
@@ -97,6 +97,7 @@ async function branchCustomers(
 async function branchProperties(
   db: NonNullable<ReturnType<typeof adminDb>>,
   branchId: string | null,
+  actor: AdminActor,
 ): Promise<Array<Record<string, unknown>>> {
   const where = branchId ? 'WHERE p.status = \'active\' AND p.branch_id = ?' : "WHERE p.status = 'active'";
   const result = await db
@@ -108,12 +109,15 @@ async function branchProperties(
     )
     .bind(...(branchId ? [branchId] : []))
     .all<Record<string, unknown>>();
-  return result.results ?? [];
+  const rows = result.results ?? [];
+  if (actor.role === 'owner') return rows;
+  return rows.map((row) => ({ ...row, access_notes: '', parking_notes: '' }));
 }
 
 async function branchFacilities(
   db: NonNullable<ReturnType<typeof adminDb>>,
   branchId: string | null,
+  actor: AdminActor,
 ): Promise<Array<Record<string, unknown>>> {
   const branch = branchId ? ' AND p.branch_id = ?' : '';
   const result = await db
@@ -148,7 +152,9 @@ async function branchFacilities(
     )
     .bind(...(branchId ? [branchId] : []))
     .all<Record<string, unknown>>();
-  return result.results ?? [];
+  const rows = result.results ?? [];
+  if (actor.role === 'owner') return rows;
+  return rows.map((row) => ({ ...row, access_notes: '', parking_notes: '' }));
 }
 
 export async function onRequestGet(context: { request: Request; env: Env }): Promise<Response> {
@@ -268,8 +274,8 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       listCommercialProposals(db, actor),
       listCommercialContracts(db, actor),
       branchCustomers(db, scopeBranch),
-      branchProperties(db, scopeBranch),
-      branchFacilities(db, scopeBranch),
+      branchProperties(db, scopeBranch, actor),
+      branchFacilities(db, scopeBranch, actor),
     ]);
     return json({ ok: true, proposals, contracts, customers, properties, facilities });
   } catch (error) {

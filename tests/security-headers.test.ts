@@ -13,6 +13,9 @@ test('the production CSP allows the first-party integrations without wildcard sc
   assert.match(script, /https:\/\/www\.googletagmanager\.com/);
   assert.match(script, /https:\/\/challenges\.cloudflare\.com/);
   assert.doesNotMatch(script, /(^|\s)https:(\s|$)/, 'no wildcard https script source');
+  assert.doesNotMatch(script, /'unsafe-inline'/, 'no inline script execution in production CSP');
+  assert.doesNotMatch(script, /'unsafe-eval'/, 'no eval in production CSP');
+  assert.match(line ?? '', /script-src-attr 'none'/);
   assert.match(line ?? '', /style-src [^;]*https:\/\/fonts\.googleapis\.com/);
   assert.match(line ?? '', /font-src [^;]*https:\/\/fonts\.gstatic\.com/);
   assert.match(line ?? '', /frame-ancestors 'none'/);

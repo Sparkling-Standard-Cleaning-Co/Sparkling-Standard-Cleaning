@@ -7,8 +7,10 @@ import {
 } from './auth.ts';
 import type { D1Database } from './d1.ts';
 import { requestedBranchView } from './branch-view.ts';
+import { deviceLabel, recordSecurityEvent } from './security.ts';
 
-export const OPS_COOKIE = 'ss_ops';
+export const OPS_COOKIE = '__Host-ss_ops';
+export const LEGACY_OPS_COOKIE = 'ss_ops';
 export const OPS_SESSION_SECONDS = 8 * 60 * 60;
 export const STEP_UP_SECONDS = 10 * 60;
 
@@ -53,14 +55,53 @@ export function cookie(request: Request, name: string): string {
   return '';
 }
 
-export function sessionCookie(token: string, request: Request): string {
-  const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
-  return `${OPS_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${OPS_SESSION_SECONDS}${secure}`;
+export function sessionCookie(token: string, _request?: Request): string {
+  return `${OPS_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${OPS_SESSION_SECONDS}`;
 }
 
-export function expiredSessionCookie(request: Request): string {
-  const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
-  return `${OPS_COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure}`;
+export function expiredSessionCookie(_request?: Request): string {
+  return `${OPS_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
+}
+
+/**
+ * Extracts the administrator session token. The hardened `__Host-ss_ops`
+ * cookie is authoritative. The legacy `ss_ops` name is accepted only on
+ * non-production hosts (local development/tests) so existing local sessions do
+ * not block verification; production hosts always require the hardened name.
+ */
+export function opsSessionToken(request: Request): string {
+  const hardened = cookie(request, OPS_COOKIE);
+  if (hardened) return hardened;
+  const host = new URL(request.url).hostname.toLowerCase();
+  const productionHost = host === 'sparkling-standard.com' || host === 'www.sparkling-standard.com';
+  return productionHost ? '' : cookie(request, LEGACY_OPS_COOKIE);
+}
+
+/** Validates Origin/Referer/Fetch-Metadata when a browser supplies them. */
+export function requestOriginAllowed(request: Request): boolean {
+  const requestUrl = new URL(request.url);
+  const origin = request.headers.get('Origin');
+  if (origin) {
+    try {
+      return new URL(origin).origin === requestUrl.origin;
+    } catch {
+      return false;
+    }
+  }
+  const referer = request.headers.get('Referer');
+  if (referer) {
+    try {
+      return new URL(referer).origin === requestUrl.origin;
+    } catch {
+      return false;
+    }
+  }
+  const fetchSite = request.headers.get('Sec-Fetch-Site');
+  if (fetchSite) return fetchSite === 'same-origin' || fetchSite === 'none';
+  // Non-browser callers (monitoring, scripts) that supply no browser origin
+  // metadata are allowed; browser cross-site requests always include Origin or
+  // Sec-Fetch-Site. Admin writes additionally require the CSRF token.
+  return true;
 }
 
 export async function setupRequired(db: D1Database): Promise<boolean> {
@@ -146,28 +187,41 @@ export async function createOpsSession(
   const expiresAt = new Date(Date.now() + OPS_SESSION_SECONDS * 1000).toISOString();
   const ip = request.headers.get('CF-Connecting-IP') ?? '';
   const userAgent = request.headers.get('User-Agent') ?? '';
+  const ipHash = ip ? await hashToken(ip) : null;
+  const userAgentHash = userAgent ? await hashToken(userAgent) : null;
+  const sessionId = `sess_${crypto.randomUUID()}`;
   await db
     .prepare(
       `INSERT INTO admin_sessions
-       (id, user_id, token_hash, csrf_token, ip_hash, user_agent_hash, expires_at, step_up_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, user_id, token_hash, csrf_token, ip_hash, user_agent_hash, expires_at, step_up_at, device_label)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
-      `sess_${crypto.randomUUID()}`,
+      sessionId,
       userId,
       tokenHash,
       csrf,
-      ip ? await hashToken(ip) : null,
-      userAgent ? await hashToken(userAgent) : null,
+      ipHash,
+      userAgentHash,
       expiresAt,
       options.stepUpAt ?? null,
+      deviceLabel(userAgent),
     )
     .run();
+  await recordSecurityEvent(db, {
+    adminUserId: userId,
+    sessionId,
+    event: options.stepUpAt ? 'session_created_step_up' : 'session_created',
+    outcome: 'success',
+    device: deviceLabel(userAgent),
+    ipHash,
+    userAgentHash,
+  });
   return { token, csrf, expiresAt };
 }
 
 export async function readOpsActor(db: D1Database, request: Request): Promise<AdminActor | null> {
-  const token = cookie(request, OPS_COOKIE);
+  const token = opsSessionToken(request);
   if (!token) return null;
   const tokenHash = await hashToken(token);
   const row = await db
@@ -203,6 +257,15 @@ export async function readOpsActor(db: D1Database, request: Request): Promise<Ad
     .bind(row.role_id)
     .all<AdminPermission>();
   const permissions = (perms.results ?? []).map((entry) => entry.permission);
+  const now = nowIso();
+  await db
+    .prepare(
+      `UPDATE admin_sessions SET last_seen_at = ?
+       WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < ?)`,
+    )
+    .bind(now, row.session_id, new Date(Date.now() - 5 * 60_000).toISOString())
+    .run()
+    .catch(() => undefined);
   return {
     id: row.id,
     email: row.email,
@@ -265,14 +328,31 @@ function isAdminConsolePath(request: Request): boolean {
 }
 
 export function requireCsrf(request: Request, actor: AdminActor): void {
+  if (!requestOriginAllowed(request)) throw new AdminAuthError(403, 'origin_rejected');
   const provided = request.headers.get('X-CSRF-Token') ?? '';
   if (!provided || provided !== actor.csrf) throw new AdminAuthError(403, 'csrf_failed');
 }
 
 export async function revokeSession(db: D1Database, request: Request): Promise<void> {
-  const token = cookie(request, OPS_COOKIE);
+  const token = opsSessionToken(request);
   if (!token) return;
   const tokenHash = await hashToken(token);
+  const row = await db
+    .prepare('SELECT id, user_id, device_label, ip_hash, user_agent_hash FROM admin_sessions WHERE token_hash = ? LIMIT 1')
+    .bind(tokenHash)
+    .first<{ id: string; user_id: string; device_label: string | null; ip_hash: string | null; user_agent_hash: string | null }>()
+    .catch(() => null);
+  if (row) {
+    await recordSecurityEvent(db, {
+      adminUserId: row.user_id,
+      sessionId: row.id,
+      event: 'session_signed_out',
+      outcome: 'success',
+      device: row.device_label ?? '',
+      ipHash: row.ip_hash,
+      userAgentHash: row.user_agent_hash,
+    });
+  }
   await db.prepare('DELETE FROM admin_sessions WHERE token_hash = ?').bind(tokenHash).run();
 }
 

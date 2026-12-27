@@ -34,6 +34,7 @@ import {
 import { verifyFacilityQuote } from '../../src/lib/estimate/facility-verify.ts';
 import { requestPricingConfig } from '../../src/lib/pricing/server.ts';
 import { autoConfirmPaidBooking } from '../../src/lib/booking/auto-confirm.ts';
+import { recordServerAnalyticsEvent } from '../../src/lib/analytics/first-party.ts';
 import { projectGiftCleaningPayment } from '../../src/lib/payments/d1-projection.ts';
 import { resolveCheckoutStripeCustomer } from '../../src/lib/payments/stripe-customers.ts';
 import {
@@ -2128,6 +2129,9 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       }
     }
     await deleteLedgerKey(bucket, failureKey).catch(() => undefined);
+    await recordServerAnalyticsEvent(env.DB ?? null, context.request, 'checkout_started', {
+      ...(fields.service_type ? { service_type: fields.service_type } : {}),
+    });
     return json({ ok: true, url: data.url });
   } catch (error) {
     if (gift && giftLedger) {

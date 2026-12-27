@@ -77,6 +77,7 @@ import { paymentLedger, type LedgerBucket } from '../../src/lib/payments/ledger.
 import { parseLatLng, resolveRoute } from '../../src/lib/travel/server-routing.ts';
 import type { D1Database } from '../../src/lib/admin/d1.ts';
 import { persistLeadSubmission, updateLeadDelivery } from '../../src/lib/admin/lead-persistence.ts';
+import { recordServerAnalyticsEvent } from '../../src/lib/analytics/first-party.ts';
 import { requestPricingConfig } from '../../src/lib/pricing/server.ts';
 import { resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
@@ -1134,6 +1135,20 @@ export async function onRequestPost(context: {
     return json({ ok: false, error: 'provider_failed' }, 502);
   }
   await updateLeadDelivery(env.DB ?? null, persistedLead?.leadId ?? null, 'sent');
+  const engineType = clean.engine_type ?? '';
+  const analyticsEvent =
+    engineType === 'commercial'
+      ? 'commercial_quote_submit'
+      : engineType === 'church'
+        ? 'church_request_submit'
+        : engineType === 'str'
+          ? 'str_request_submit'
+          : 'cleaning_request_submit';
+  await recordServerAnalyticsEvent(env.DB ?? null, request, analyticsEvent, {
+    ...(clean.service_type ? { service_type: clean.service_type } : {}),
+    ...(clean.facility_type ? { facility_type: clean.facility_type } : {}),
+    ...(engineType ? { journey: engineType } : {}),
+  });
 
   // A pay-later reservation that needs an additional cleaner is operationally
   // critical even before payment. Notify the owner/admin inboxes through the

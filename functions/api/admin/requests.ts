@@ -402,7 +402,7 @@ async function requestRow(
   return db
     .prepare(
       `SELECT r.*, c.first_name, c.last_name, c.company_name, c.status AS customer_status,
-              p.label AS property_label, p.line1, p.city, p.state, p.postal_code, p.access_notes,
+              p.label AS property_label, p.line1, p.city, p.state, p.postal_code,
               a.id AS appointment_id, a.status AS appointment_status, a.reference AS appointment_reference,
               a.start_at AS appointment_start, a.end_at AS appointment_end,
               a.crew_size AS appointment_crew_size, a.staffing_pending AS staffing_pending,

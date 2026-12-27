@@ -2474,7 +2474,6 @@ function payloadSummary(payload: Record<string, unknown>): string {
     'total',
     'notes',
     'special_instructions',
-    'access_notes',
     'quote_reference',
   ];
   const rows = keys
@@ -3124,8 +3123,9 @@ function propertyFields(property: Record<string, unknown> = {}, options: { first
     ${numberInput('stories', 'Floors / stories', { min: 0, max: 20, step: 1 }, property.stories)}
     ${numberInput('beds', 'Beds to reset (STR)', RESIDENTIAL_INPUT_LIMITS.beds, property.beds)}
     <label>Pets <select name="pets">${optionMarkup(PET_OPTIONS, pets, 'Not specified')}</select></label>
-    ${actor?.role === 'owner' ? `<label class="admin-field--wide">Access instructions (owner-only secure field) <textarea name="accessNotes" rows="2" maxlength="1000">${esc(property.access_notes ?? '')}</textarea></label>
+    ${actor?.role === 'owner' ? `<label class="admin-field--wide">Access instructions (ordinary instructions only — never door, gate, alarm or lockbox codes) <textarea name="accessNotes" rows="2" maxlength="1000">${esc(property.access_notes ?? '')}</textarea></label>
     <label class="admin-field--wide">Parking instructions <textarea name="parkingNotes" rows="2" maxlength="1000">${esc(property.parking_notes ?? '')}</textarea></label>` : ''}
+    <p class="admin-muted admin-field--wide">Actual access codes and credentials belong in the encrypted Secure access vault on the property's Properties tab, never in ordinary notes.</p>
     <label class="admin-field--wide">Internal property notes <textarea name="internalNotes" rows="2" maxlength="4000">${esc(property.internal_notes ?? '')}</textarea></label>
     <label><input type="checkbox" name="isPrimary" value="yes"${isPrimary ? ' checked' : ''} /> Primary property</label>
   </div>`;
@@ -4511,12 +4511,117 @@ function customerDocumentsTabHtml(data: Record<string, unknown>): string {
     </div>`;
 }
 
+function accessMethodLabel(value: unknown): string {
+  const labels: Record<string, string> = {
+    lockbox: 'Lockbox',
+    key: 'Key',
+    call_owner: 'Call owner on arrival',
+    front_desk: 'Front desk / property manager',
+    other: 'Other',
+  };
+  return labels[String(value ?? '')] ?? 'Access method';
+}
+
+function accessVaultPanelHtml(propertyId: string): string {
+  const canWrite = can('customer.write');
+  const isOwner = actor?.role === 'owner';
+  const methodOptions = ['lockbox', 'key', 'call_owner', 'front_desk', 'other']
+    .map((method) => `<option value="${method}">${esc(accessMethodLabel(method))}</option>`)
+    .join('');
+  return `<details class="admin-detail-toggle" data-access-vault data-property-id="${esc(propertyId)}">
+    <summary>Secure access vault (encrypted credentials)</summary>
+    <p class="admin-muted">Door, gate, alarm and lockbox codes are encrypted at rest. Ordinary API responses and lists show metadata only. ${isOwner ? 'Reveals are owner-only, single-use tokens expire in two minutes and every reveal is audited.' : 'Only the owner can reveal a stored secret; assigned crew can reveal only for their own active job.'}</p>
+    <div data-access-vault-list="${esc(propertyId)}"><p class="admin-muted">Open this section to load vault metadata…</p></div>
+    <div data-access-vault-status="${esc(propertyId)}" class="admin-status-message" role="status" aria-live="polite"></div>
+    ${canWrite ? `<details class="admin-detail-toggle"><summary>Add encrypted access credential</summary>
+      <form class="admin-form admin-form--grid" data-form="access-create" data-property-id="${esc(propertyId)}" style="max-width:none">
+        <input type="hidden" name="propertyId" value="${esc(propertyId)}" />
+        <label>Method <select name="accessMethod" required>${methodOptions}</select></label>
+        <label>Non-secret label <input name="label" maxlength="200" placeholder="Side gate, Lockbox at porch…" /></label>
+        <label class="admin-field--wide">Secret credential <input name="secret" type="password" autocomplete="new-password" maxlength="500" required placeholder="Enter the code or credential" /></label>
+        <label>Expires (optional) <input name="expiresAt" type="datetime-local" /></label>
+        <label>Purge after (optional) <input name="purgeAfter" type="datetime-local" /></label>
+        <button class="btn btn--primary btn--small" type="submit">Encrypt &amp; save credential</button>
+      </form></details>` : ''}
+  </details>`;
+}
+
+function renderAccessVault(data: Record<string, unknown>, propertyId: string): void {
+  const target = document.querySelector<HTMLElement>(`[data-access-vault-list="${CSS.escape(propertyId)}"]`);
+  if (!target) return;
+  if (data.configured !== true) {
+    target.innerHTML = `<div class="admin-warning"><p><strong>Encrypted vault key is not configured.</strong> Secret storage and reveal fail closed until <code>PROPERTY_ACCESS_VAULT_KEY</code> is configured for this deployment. Metadata and ordinary property fields remain available.</p></div>`;
+  }
+  const entries = recordArray(data.entries);
+  const audit = recordArray(data.audit);
+  const canWrite = data.canManage === true;
+  const canReveal = data.canReveal === true;
+  const methodOptions = (selected: unknown) =>
+    ['lockbox', 'key', 'call_owner', 'front_desk', 'other']
+      .map((method) => `<option value="${method}"${method === selected ? ' selected' : ''}>${esc(accessMethodLabel(method))}</option>`)
+      .join('');
+  const dateInputValue = (value: unknown): string => {
+    if (!value) return '';
+    const date = new Date(String(value));
+    return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 16) : '';
+  };
+  const entriesHtml = entries.length
+    ? entries
+        .map((entry) => {
+          const active = entry.status === 'active';
+          const id = String(entry.id ?? '');
+          return `<div class="admin-record" data-access-entry="${esc(id)}">
+            <p><strong>${esc(accessMethodLabel(entry.accessMethod))}</strong> · ${esc(String(entry.label || 'No label'))} <span class="admin-status">${esc(titleCase(String(entry.status ?? '')))}</span></p>
+            <p class="admin-muted">Expires ${entry.expiresAt ? esc(dateTime(String(entry.expiresAt))) : 'not set'} · Purge after ${entry.purgeAfter ? esc(dateTime(String(entry.purgeAfter))) : 'not set'} · Revealed ${esc(String(entry.revealCount ?? 0))} time(s)${entry.lastRevealedAt ? ` · last ${esc(dateTime(String(entry.lastRevealedAt)))}` : ''}</p>
+            ${active ? `<div class="admin-actions">
+              ${canReveal ? `<button class="btn btn--secondary btn--small" type="button" data-access-action="reveal" data-property-id="${esc(propertyId)}" data-entry-id="${esc(id)}">Reveal secret (2-minute single-use)</button>` : ''}
+              ${canWrite ? `<button class="btn btn--danger btn--small" type="button" data-access-action="revoke" data-property-id="${esc(propertyId)}" data-entry-id="${esc(id)}">Revoke credential</button>` : ''}
+            </div>
+            <div class="admin-callout" data-access-secret="${esc(id)}" hidden></div>` : ''}
+            ${active && canWrite ? `<details class="admin-detail-toggle"><summary>Update metadata or rotate secret</summary>
+              <form class="admin-form admin-form--grid" data-form="access-update" data-property-id="${esc(propertyId)}" style="max-width:none">
+                <input type="hidden" name="id" value="${esc(id)}" />
+                <label>Method <select name="accessMethod">${methodOptions(entry.accessMethod)}</select></label>
+                <label>Label <input name="label" value="${esc(entry.label ?? '')}" maxlength="200" /></label>
+                <label class="admin-field--wide">New secret (leave blank to keep current) <input name="secret" type="password" autocomplete="new-password" maxlength="500" /></label>
+                <label>Expires <input name="expiresAt" type="datetime-local" value="${esc(dateInputValue(entry.expiresAt))}" /></label>
+                <label>Purge after <input name="purgeAfter" type="datetime-local" value="${esc(dateInputValue(entry.purgeAfter))}" /></label>
+                <button class="btn btn--secondary btn--small" type="submit">Save changes</button>
+              </form></details>` : ''}
+          </div>`;
+        })
+        .join('')
+    : '<p class="admin-muted">No encrypted access credentials are stored for this property.</p>';
+  const auditHtml = audit.length
+    ? `<details class="admin-detail-toggle"><summary>Access audit (${audit.length} recent events)</summary><div class="admin-history">${audit
+        .map(
+          (event) =>
+            `<div class="admin-record"><p><strong>${esc(titleCase(String(event.action ?? '').replaceAll('_', ' ')))}</strong> · ${esc(dateTime(String(event.createdAt ?? '')))}</p><p class="admin-muted">${esc(String(event.detail ?? ''))}</p></div>`,
+        )
+        .join('')}</div></details>`
+    : '';
+  target.innerHTML = `${entriesHtml}${auditHtml}`;
+}
+
+async function loadAccessVault(propertyId: string): Promise<void> {
+  const target = document.querySelector<HTMLElement>(`[data-access-vault-list="${CSS.escape(propertyId)}"]`);
+  if (!target) return;
+  try {
+    const data = await api<Record<string, unknown>>(
+      `/api/admin/access-vault?propertyId=${encodeURIComponent(propertyId)}`,
+    );
+    renderAccessVault(data, propertyId);
+  } catch (error) {
+    target.innerHTML = `<p class="admin-error">${esc(friendly(error))}</p>`;
+  }
+}
+
 function customerPropertiesTabHtml(customerId: string, data: Record<string, unknown>): string {
   const properties = recordArray(data.properties);
   const canWrite = can('customer.write');
   return `<div class="admin-card" data-customer-properties>
       <h3>Properties</h3>
-      ${properties.length ? properties.map((property) => `<div class="admin-record"><strong>${esc(property.label)}${Number(property.is_primary) === 1 ? ' · Primary' : ''}</strong>${propertyProfileSummary(property)}${canWrite ? `<details class="admin-detail-toggle"><summary>Edit property</summary><form class="admin-form" style="max-width:none" data-form="property-update"><input type="hidden" name="customerId" value="${esc(customerId)}" /><input type="hidden" name="propertyId" value="${esc(property.id)}" />${propertyFields(property)}<label>Status <select name="status"><option value="active"${property.status !== 'archived' ? ' selected' : ''}>Active</option><option value="archived"${property.status === 'archived' ? ' selected' : ''}>Archived</option></select></label><button class="btn btn--secondary btn--small" type="submit">Save property</button></form></details>` : ''}</div>`).join('') : '<p class="admin-muted">No properties.</p>'}
+      ${properties.length ? properties.map((property) => `<div class="admin-record"><strong>${esc(property.label)}${Number(property.is_primary) === 1 ? ' · Primary' : ''}</strong>${propertyProfileSummary(property)}${accessVaultPanelHtml(String(property.id ?? ''))}${canWrite ? `<details class="admin-detail-toggle"><summary>Edit property</summary><form class="admin-form" style="max-width:none" data-form="property-update"><input type="hidden" name="customerId" value="${esc(customerId)}" /><input type="hidden" name="propertyId" value="${esc(property.id)}" />${propertyFields(property)}<label>Status <select name="status"><option value="active"${property.status !== 'archived' ? ' selected' : ''}>Active</option><option value="archived"${property.status === 'archived' ? ' selected' : ''}>Archived</option></select></label><button class="btn btn--secondary btn--small" type="submit">Save property</button></form></details>` : ''}</div>`).join('') : '<p class="admin-muted">No properties.</p>'}
       ${canWrite ? `<details class="admin-detail-toggle"><summary>Add a property</summary><form class="admin-form" style="max-width:none" data-form="property-add"><input type="hidden" name="customerId" value="${esc(customerId)}" />${propertyFields({})}<button class="btn btn--secondary btn--small" type="submit">Add property</button></form></details>` : ''}
     </div>`;
 }
@@ -9739,7 +9844,7 @@ document.addEventListener('submit', (event) => {
 const auditPage = { limit: 50, offset: 0 };
 
 async function loadSettings(): Promise<void> {
-  const [admins, sessions, audit] = await Promise.all([
+  const [admins, sessions, audit, security] = await Promise.all([
     can('admin.manage')
       ? api<{ admins?: Array<Record<string, unknown>> }>('/api/admin/accounts?view=admins')
       : Promise.resolve({ admins: [] }),
@@ -9749,6 +9854,15 @@ async function loadSettings(): Promise<void> {
           `/api/admin/accounts?view=audit&limit=${auditPage.limit}&offset=${auditPage.offset}`,
         )
       : Promise.resolve({ audit: [] as Array<Record<string, unknown>>, total: 0, limit: 50, offset: 0 }),
+    api<{
+      scope?: string;
+      sessions?: Array<Record<string, unknown>>;
+      events?: Array<Record<string, unknown>>;
+    }>('/api/admin/security?limit=60').catch(() => ({
+      scope: 'own_account',
+      sessions: [] as Array<Record<string, unknown>>,
+      events: [] as Array<Record<string, unknown>>,
+    })),
   ]);
   const mfaStatus = document.querySelector<HTMLElement>('[data-admin-view="settings"] [data-admin-mfa-status]');
   if (mfaStatus) {
@@ -9772,6 +9886,61 @@ async function loadSettings(): Promise<void> {
   const sessionsTarget = document.querySelector<HTMLElement>('[data-admin-sessions]');
   if (sessionsTarget) {
     renderTable(sessionsTarget, ['Created', 'Expires', 'Current'], (sessions.sessions ?? []).map((session) => [esc(dateTime(session.created_at)), esc(dateTime(session.expires_at)), Number(session.current) ? 'This session' : '']), 'No sessions recorded.');
+  }
+  const securitySessionsTarget = document.querySelector<HTMLElement>('[data-admin-security-sessions]');
+  if (securitySessionsTarget) {
+    const rows = recordArray(security.sessions);
+    const showAdmin = security.scope === 'all_administrators';
+    const columns = showAdmin
+      ? ['Administrator', 'Role', 'Device', 'Network', 'Signed in', 'Last seen', 'Expires', 'Status']
+      : ['Device', 'Network', 'Signed in', 'Last seen', 'Expires', 'Status'];
+    renderTable(
+      securitySessionsTarget,
+      columns,
+      rows.map((session) => {
+        const active = session.active === true && !session.revokedAt;
+        const statusLabel = active ? (session.current ? 'This session' : 'Active') : session.revokedAt ? 'Revoked' : 'Expired';
+        const shared = [
+          esc(String(session.device ?? 'Unknown device')),
+          esc(String(session.networkFingerprint ?? '') || 'Not recorded'),
+          esc(dateTime(String(session.createdAt ?? ''))),
+          session.lastSeenAt ? esc(dateTime(String(session.lastSeenAt))) : '—',
+          esc(dateTime(String(session.expiresAt ?? ''))),
+          statusLabel,
+        ];
+        return showAdmin
+          ? [
+              `${esc(String(session.adminName ?? ''))}<br /><span class="admin-muted">${esc(String(session.adminEmail ?? ''))}</span>`,
+              esc(String(session.role ?? '')),
+              ...shared,
+            ]
+          : shared;
+      }),
+      'No administrator sessions recorded.',
+    );
+  }
+  const securityEventsTarget = document.querySelector<HTMLElement>('[data-admin-security-events]');
+  if (securityEventsTarget) {
+    const rows = recordArray(security.events);
+    const showAdmin = security.scope === 'all_administrators';
+    const columns = showAdmin
+      ? ['When', 'Administrator', 'Event', 'Outcome', 'Device', 'Detail']
+      : ['When', 'Event', 'Outcome', 'Device', 'Detail'];
+    renderTable(
+      securityEventsTarget,
+      columns,
+      rows.map((entry) => {
+        const base = [
+          esc(dateTime(String(entry.createdAt ?? ''))),
+          esc(titleCase(String(entry.event ?? '').replaceAll('_', ' '))),
+          esc(titleCase(String(entry.outcome ?? ''))),
+          esc(String(entry.device ?? '')),
+          esc(String(entry.detail ?? '')),
+        ];
+        return showAdmin ? [base[0]!, esc(String(entry.adminName ?? 'System')), ...base.slice(1)] : base;
+      }),
+      'No security events recorded yet.',
+    );
   }
   const auditTarget = document.querySelector<HTMLElement>('[data-admin-audit]');
   if (auditTarget) {
@@ -12880,6 +13049,74 @@ document.addEventListener('change', (event) => {
   }
 });
 
+document.addEventListener('toggle', (event) => {
+  const details = event.target as HTMLElement;
+  if (!details.matches?.('[data-access-vault]')) return;
+  const element = details as HTMLDetailsElement;
+  if (!element.open) return;
+  const propertyId = element.dataset.propertyId ?? '';
+  if (propertyId) void loadAccessVault(propertyId);
+}, true);
+
+document.addEventListener('click', (event) => {
+  const button = (event.target as HTMLElement).closest<HTMLElement>('[data-access-action]');
+  if (!button) return;
+  const action = button.dataset.accessAction ?? '';
+  const propertyId = button.dataset.propertyId ?? '';
+  const entryId = button.dataset.entryId ?? '';
+  const status = document.querySelector<HTMLElement>(`[data-access-vault-status="${CSS.escape(propertyId)}"]`);
+  if (action === 'revoke') {
+    void (async () => {
+      const confirmed = await adminConfirm({
+        title: 'Revoke this access credential?',
+        body: '<p>The encrypted credential becomes unusable immediately and any outstanding reveal token is cancelled. The audit history is preserved. This does not change the property address or service schedule.</p>',
+        confirmLabel: 'Revoke credential',
+        danger: true,
+      });
+      if (!confirmed) return;
+      try {
+        await api('/api/admin/access-vault', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'revoke', id: entryId }),
+        });
+        if (status) status.textContent = 'Credential revoked.';
+        await loadAccessVault(propertyId);
+      } catch (error) {
+        if (status) status.textContent = friendly(error);
+        setAppError(friendly(error));
+      }
+    })();
+    return;
+  }
+  if (action === 'reveal') {
+    void (async () => {
+      try {
+        const grant = await api<{ token: string; expiresAt: string }>('/api/admin/access-vault', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'request_reveal', id: entryId }),
+        });
+        const revealed = await api<{ secret: string; accessMethod: string; label: string }>('/api/admin/access-vault', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'reveal', token: grant.token }),
+        });
+        const target = document.querySelector<HTMLElement>(`[data-access-secret="${CSS.escape(entryId)}"]`);
+        if (target) {
+          target.hidden = false;
+          target.innerHTML = `<p><strong>${esc(accessMethodLabel(revealed.accessMethod))}</strong> · ${esc(revealed.label || 'Stored credential')}</p><p><code data-access-secret-value>${esc(revealed.secret)}</code></p><p class="admin-muted">This reveal was audited. The secret hides automatically in 60 seconds and the reveal token is now consumed.</p>`;
+          window.setTimeout(() => {
+            target.hidden = true;
+            target.innerHTML = '';
+          }, 60_000);
+        }
+        await loadAccessVault(propertyId);
+      } catch (error) {
+        if (status) status.textContent = friendly(error);
+        setAppError(friendly(error));
+      }
+    })();
+  }
+});
+
 document.addEventListener('submit', (event) => {
   const form = event.target as HTMLFormElement;
   const kind = form.dataset.form ?? '';
@@ -13018,6 +13255,33 @@ document.addEventListener('submit', (event) => {
     void api('/api/admin/customers', { method: 'POST', body: JSON.stringify({ action: 'add_property', customerId, ...propertyPayload }) })
       .then(() => openCustomer(customerId))
       .catch((error) => setAppError(friendly(error)));
+  }
+  if (kind === 'access-create' || kind === 'access-update') {
+    const propertyId = form.dataset.propertyId || value('propertyId');
+    const isoOrEmpty = (raw: string) => (raw && Number.isFinite(Date.parse(raw)) ? new Date(raw).toISOString() : '');
+    const payload: Record<string, unknown> = {
+      action: kind === 'access-create' ? 'create' : 'update',
+      propertyId,
+      accessMethod: value('accessMethod'),
+      label: value('label'),
+    };
+    if (kind === 'access-update') payload.id = value('id');
+    const secret = value('secret');
+    if (secret || kind === 'access-create') payload.secret = secret;
+    if (kind === 'access-create' || value('expiresAt')) payload.expiresAt = isoOrEmpty(value('expiresAt'));
+    if (kind === 'access-create' || value('purgeAfter')) payload.purgeAfter = isoOrEmpty(value('purgeAfter'));
+    void api<Record<string, unknown>>('/api/admin/access-vault', { method: 'POST', body: JSON.stringify(payload) })
+      .then(async () => {
+        form.reset();
+        const status = document.querySelector<HTMLElement>(`[data-access-vault-status="${CSS.escape(propertyId)}"]`);
+        if (status) status.textContent = 'Encrypted access credential saved.';
+        await loadAccessVault(propertyId);
+      })
+      .catch((error) => {
+        const status = document.querySelector<HTMLElement>(`[data-access-vault-status="${CSS.escape(propertyId)}"]`);
+        if (status) status.textContent = friendly(error);
+        setAppError(friendly(error));
+      });
   }
   if (kind === 'property-update') {
     const customerId = value('customerId');

@@ -9,7 +9,7 @@
 // GET ?key=<storage key>&t=<owner token>   (legacy owner emails only)
 // Responses: 200 (photo bytes) | 400 | 403 | 404 | 405
 
-import { isPhotoKey } from '../../src/lib/photos.ts';
+import { isJobPhotoKey, isPhotoKey } from '../../src/lib/photos.ts';
 import { verifyPhotoLink } from './photo-auth.ts';
 
 interface R2Object {
@@ -42,7 +42,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
   const { request, env } = context;
   const url = new URL(request.url);
   const key = url.searchParams.get('key') ?? '';
-  if (!isPhotoKey(key)) return deny(404);
+  if (!isPhotoKey(key) && !isJobPhotoKey(key)) return deny(404);
 
   const secret = env.PHOTO_OWNER_TOKEN ?? '';
   if (!secret) return deny(403, 'Forbidden');
