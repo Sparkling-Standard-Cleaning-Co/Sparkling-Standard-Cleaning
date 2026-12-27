@@ -162,6 +162,24 @@ export async function listCustomers(
   const openInvoiceColumn = canReadFinance(actor)
     ? `(SELECT COUNT(*) FROM invoices i WHERE i.customer_id = c.id AND i.balance_cents > 0 AND i.status IN ('open','partially_paid','overdue'))`
     : 'NULL';
+  const [hasSigningRequests, hasAdminTasks] = await Promise.all([
+    db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'signing_requests' LIMIT 1")
+      .first<{ name: string }>()
+      .then((row) => Boolean(row))
+      .catch(() => true),
+    db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'admin_tasks' LIMIT 1")
+      .first<{ name: string }>()
+      .then((row) => Boolean(row))
+      .catch(() => true),
+  ]);
+  const unsignedDocumentSql = hasSigningRequests
+    ? "(SELECT COUNT(*) FROM signing_requests sr WHERE sr.customer_id = c.id AND sr.status IN ('pending','partially_signed'))"
+    : '0';
+  const dueTaskSql = hasAdminTasks
+    ? "(SELECT COUNT(*) FROM admin_tasks t WHERE t.customer_id = c.id AND t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date <= ?)"
+    : '0';
   const result = await db
     .prepare(
       `SELECT c.id, c.first_name, c.last_name, c.company_name, c.status, c.source,
@@ -174,15 +192,21 @@ export async function listCustomers(
               (SELECT MAX(a.start_at) FROM appointments a WHERE a.customer_id = c.id AND a.status = 'completed') AS last_service_at,
               (SELECT rp.frequency FROM recurring_plans rp WHERE rp.customer_id = c.id AND rp.status = 'active' ORDER BY rp.created_at DESC LIMIT 1) AS recurring_frequency,
               (SELECT rp.next_visit_date FROM recurring_plans rp WHERE rp.customer_id = c.id AND rp.status = 'active' ORDER BY rp.created_at DESC LIMIT 1) AS recurring_next_visit_date,
-              (SELECT COUNT(*) FROM signing_requests sr WHERE sr.customer_id = c.id AND sr.status IN ('pending','partially_signed')) AS unsigned_document_count,
-              (SELECT COUNT(*) FROM admin_tasks t WHERE t.customer_id = c.id AND t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date <= ?) AS due_task_count,
+              ${unsignedDocumentSql} AS unsigned_document_count,
+              ${dueTaskSql} AS due_task_count,
               ${openInvoiceColumn} AS open_invoice_count,
               ${financeColumn} AS balance_cents
        FROM customers c LEFT JOIN branches b ON b.id = c.primary_branch_id
        ${filter.sql}
        ORDER BY ${CUSTOMER_SORTS[bounds.sort]} LIMIT ? OFFSET ?`,
     )
-    .bind(nowIso, nowIso.slice(0, 10), ...filter.bind, bounds.limit, bounds.offset)
+    .bind(
+      nowIso,
+      ...(hasAdminTasks ? [nowIso.slice(0, 10)] : []),
+      ...filter.bind,
+      bounds.limit,
+      bounds.offset,
+    )
     .all();
   return result.results ?? [];
 }

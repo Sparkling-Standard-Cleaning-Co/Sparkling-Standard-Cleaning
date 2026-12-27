@@ -164,7 +164,7 @@ function renderCalendarBinding(branch: BranchSettings): void {
   const origin = branch.configDiagnostics?.origin;
   const originSource = origin
     ? origin.source === 'environment'
-      ? 'Server environment (TRAVEL_ORIGIN)'
+      ? 'Server environment travel origin'
       : origin.source === 'branch_settings'
         ? 'Saved branch origin only (environment not configured)'
         : 'Not configured'

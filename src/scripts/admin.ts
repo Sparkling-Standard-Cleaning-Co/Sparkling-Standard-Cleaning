@@ -5035,7 +5035,7 @@ function renderAccessVault(data: Record<string, unknown>, propertyId: string): v
   const target = document.querySelector<HTMLElement>(`[data-access-vault-list="${CSS.escape(propertyId)}"]`);
   if (!target) return;
   if (data.configured !== true) {
-    target.innerHTML = `<div class="admin-warning"><p><strong>Encrypted vault key is not configured.</strong> Secret storage and reveal fail closed until <code>PROPERTY_ACCESS_VAULT_KEY</code> is configured for this deployment. Metadata and ordinary property fields remain available.</p></div>`;
+    target.innerHTML = `<div class="admin-warning"><p><strong>Encrypted vault key is not configured.</strong> Secret storage and reveal fail closed until the deployment vault encryption key is configured. Metadata and ordinary property fields remain available.</p></div>`;
   }
   const entries = recordArray(data.entries);
   const audit = recordArray(data.audit);
@@ -5230,11 +5230,11 @@ async function switchCustomerTab(
 ): Promise<void> {
   const state = customer360State;
   if (!state) return;
-  const data = await fetchCustomer360Tab(state.customerId, tab);
   state.tab = tab;
   activeCustomer360 = { customerId: state.customerId, tab };
-  renderCustomer360(state.customerId, data, tab);
   syncCustomerUrl(state.customerId, tab, options.history ?? 'push');
+  const data = await fetchCustomer360Tab(state.customerId, tab);
+  renderCustomer360(state.customerId, data, tab);
 }
 
 async function openCustomer(
@@ -10898,7 +10898,7 @@ async function loadSettings(): Promise<void> {
             const origin = asRecord(branch.origin);
             const readinessState = asRecord(branch.readiness);
             return `<div class="admin-record"><p><strong>${esc(String(branch.name ?? ''))}</strong> <span class="admin-status">${esc(titleCase(String(branch.lifecycle ?? '')))}</span> ${readinessState.ready === true ? '<span class="admin-status">Ready</span>' : '<span class="admin-status admin-status--warn">Not ready</span>'}</p>
-              <p class="admin-muted">Calendar source: ${esc(titleCase(String(calendar.source ?? 'not_configured').replaceAll('_', ' ')))} · Origin source: ${esc(titleCase(String(origin.source ?? 'not_configured').replaceAll('_', ' ')))}${origin.savedMatchesEnvironment === false ? ' · Saved origin differs from TRAVEL_ORIGIN' : ''}</p>
+              <p class="admin-muted">Calendar source: ${esc(titleCase(String(calendar.source ?? 'not_configured').replaceAll('_', ' ')))} · Origin source: ${esc(titleCase(String(origin.source ?? 'not_configured').replaceAll('_', ' ')))}${origin.savedMatchesEnvironment === false ? ' · Saved origin differs from the server travel origin' : ''}</p>
               ${origin.warning ? `<p class="admin-warning">${esc(String(origin.warning))}</p>` : ''}
             </div>`;
           })

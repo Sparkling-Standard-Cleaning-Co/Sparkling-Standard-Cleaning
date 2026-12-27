@@ -392,10 +392,6 @@ document.addEventListener('click', (event) => {
     const action = jobAction.dataset.employeeJobAction ?? '';
     const appointmentId = jobAction.dataset.appointmentId ?? '';
     if (!appointmentId) return;
-    if (action === 'complete_job') {
-      const confirmed = window.confirm('Mark this job complete? The office will review it and prepare the invoice if needed. Complete all checklist items first.');
-      if (!confirmed) return;
-    }
     jobAction.setAttribute('disabled', 'true');
     setStatus(jobsStatus, action === 'start_job' ? 'Starting job…' : 'Completing job…', 'info');
     void api('/api/employee/jobs', {

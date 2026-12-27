@@ -1,4 +1,4 @@
-﻿// Sales pipeline browser coverage: board/list views, stage moves (including
+// Sales pipeline browser coverage: board/list views, stage moves (including
 // lost-reason prompt), follow-up editing, filters, task creation and lead detail.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -312,7 +312,7 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
     const quotedCard = page.locator('[data-pipeline-card="lead_quoted"]');
     await quotedCard.locator('[data-pipeline-open]').click();
     const drawer = page.locator('[data-pipeline-drawer][open]');
-    await drawer.locator('[data-pipeline-drawer-body]').getByText('Quinn Quoted').waitFor();
+    await drawer.locator('[data-pipeline-drawer-body] h3').getByText('Quinn Quoted').waitFor();
     await drawer.locator('select[name="ownerAdminUserId"]').selectOption('admin_owner');
     await drawer.locator('input[name="nextAction"]').fill('Confirm walkthrough');
     await drawer.locator('input[name="followUpAt"]').fill('2026-12-30');
