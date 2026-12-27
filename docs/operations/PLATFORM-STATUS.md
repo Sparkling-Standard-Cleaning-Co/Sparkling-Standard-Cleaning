@@ -4,13 +4,32 @@ The **single authoritative place for current external-platform status**. Update 
 owner confirmation or direct external verification, and date every change. Never convert an
 owner-reported setting into a code-verified fact. Historical records stay historical.
 
-Last reviewed: **2026-12-27** (Tampa Bay multi-location production release).
-See the release evidence at `docs/verification/2026-12-27-TAMPA-BAY-EXPANSION.md`,
-`docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`, the implementation tracker at
-`docs/verification/2026-12-27-TAMPA-BAY-IMPLEMENTATION-TRACKER.md`, and the Tampa
+Last reviewed: **2026-12-27** (mobile administration overhaul integrated into the Tampa Bay production release).
+See the release evidence at `docs/verification/2026-12-27-MOBILE-ADMIN-OVERHAUL.md`,
+`docs/verification/2026-12-27-TAMPA-BAY-EXPANSION.md`, `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`,
+the implementation tracker at `docs/verification/2026-12-27-TAMPA-BAY-IMPLEMENTATION-TRACKER.md`, and the Tampa
 launch guide at `docs/operations/TAMPA-BAY-LAUNCH.md`.
 
-**2026-12-27 Tampa Bay multi-location release - deployed:** application code **`5f655f0`** is live
+**2026-12-27 mobile administration overhaul release - deployed:** application code **`fce0014`** is live on
+`main` and `production-safe` in Cloudflare Pages production deployment
+**`d6e5e143-2cb6-4f8b-bf0e-4fa726d5d589`** (direct upload after the Git-triggered Pages build failed at
+the platform stage). The admin console now renders usable mobile record cards and working forms across all
+26 destinations and secondary workspaces: fixed late CSS max-height table clipping/overlaps, long-value
+wrapping, document tab wrapping, job-action selects, 44px mobile touch targets and 16px mobile inputs,
+compact 24px form checkboxes (also eliminating the 1024px Branch settings overflow), in-flow action menus,
+viewport-contained confirmation/calendar/job/charge/packet dialogs (full-screen complex workflows), branch
+ZIP scroll panel, stacked timekeeping forms and mobile document-editor sizing. Desktop table/sidebar layouts
+remain preserved and verified at 1024/1280/1440px. Validation: `astro check` 0 errors, build/validate 45 pages
+and 2,854 links, unit **1,414 (1,413 pass, 1 pre-existing skip)**, browser **323/323**, Firefox/WebKit
+cross-browser **2/2**, mobile overhaul audit at 320/360/375/390/414/430/768/1024/1280/1440 with populated
+long-value records, source integrity and factual audit pass. Live `/admin/` 320/390/1440px returns 200 with
+no overflow; served `admin.B80HZ80o.css` matches local build SHA-256
+`0383143ece99f69b907caa20e7efdf15d5357762d4c5a93f0836a16f10ad54c2`. No database migration or customer data,
+charge, booking, message or calendar mutation occurred. Before/after mobile screenshots are in
+`C:\Users\thoma\Downloads\Sparkling-Standard-Tampa-Bay-Launch-2026-12-27\mobile-admin-screenshots\`.
+Evidence: `docs/verification/2026-12-27-MOBILE-ADMIN-OVERHAUL.md`.
+
+**2026-12-27 Tampa Bay multi-location release - superseded live source by `fce0014`:** application code **`5f655f0`** is live
 on `main` and `production-safe` in Cloudflare Pages production deployment
 **`1ca957ee-434a-40cb-8ae5-5ae3d592ca82`** (direct upload after the Git-triggered Pages build
 failed at the Cloudflare platform stage). Production D1 was backed up first via successful run

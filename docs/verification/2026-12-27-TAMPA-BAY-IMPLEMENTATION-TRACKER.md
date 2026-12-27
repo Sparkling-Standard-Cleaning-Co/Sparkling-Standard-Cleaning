@@ -2,7 +2,7 @@
 
 **Status:** COMPLETE — implemented, independently tested, migrated, deployed and verified in production.
 **Baseline:** `production-safe`/`main` at `dfca90e`; production deployment `5ea7bd8c-ab68-4125-9b3a-ebb2edb4a73f`; production D1 91 migrations / 152 tables.
-**Release:** source **`5f655f0`** on `production-safe` and `main`; production deployment **`1ca957ee-434a-40cb-8ae5-5ae3d592ca82`**; production D1 **92 migrations / 153 tables**, 0 foreign-key violations.
+**Release:** Tampa Bay source `5f655f0` (deployment `1ca957ee-434a-40cb-8ae5-5ae3d592ca82`); integrated mobile administration overhaul source **`fce0014`** (deployment **`d6e5e143-2cb6-4f8b-bf0e-4fa726d5d589`**); production D1 **92 migrations / 153 tables**, 0 foreign-key violations. Mobile evidence: `docs/verification/2026-12-27-MOBILE-ADMIN-OVERHAUL.md`.
 **Objective:** make Sparkling Standard genuinely multi-location, implement Tampa Bay operations under the confirmed owner decisions, validate isolated tests, prepare admin-configurable launch, deploy a validated non-disruptive release, and produce owner guidance.
 
 ## Confirmed decisions incorporated
