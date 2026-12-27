@@ -2466,3 +2466,34 @@
   .admin-pipeline-drawer { max-height: 92vh; }
   .admin-priority-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+/* Calendar view switcher, day/month/list views and conflicts */
+.admin-calendar-view-toggle { display: inline-flex; gap: .25rem; padding: .2rem; border: 1px solid var(--admin-border, #e5d8c8); border-radius: .65rem; background: #fbf6ef; }
+.admin-calendar-view-toggle .btn { min-height: 2rem; }
+.admin-calendar-day { display: grid; gap: .75rem; max-width: 48rem; }
+.admin-month-calendar { display: grid; gap: .35rem; }
+.admin-month-weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .25rem; font-size: .7rem; text-transform: uppercase; letter-spacing: .05em; color: var(--color-text-muted, #756963); }
+.admin-month-weekdays span { text-align: center; padding: .25rem 0; }
+.admin-month-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: .25rem; }
+.admin-month-cell { min-height: 6.5rem; border: 1px solid #eadfd3; border-radius: .55rem; background: #fffdfa; padding: .3rem; display: flex; flex-direction: column; gap: .25rem; min-width: 0; }
+.admin-month-cell.is-outside { background: #f6f0e8; opacity: .72; }
+.admin-month-cell.is-today { border-color: var(--admin-border-strong, #c7a55b); box-shadow: inset 0 0 0 1px rgba(199,165,91,.35); }
+.admin-month-cell__date { display: flex; align-items: center; justify-content: space-between; gap: .25rem; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; color: inherit; min-height: 1.6rem; }
+.admin-month-cell__date span { font-weight: 700; font-size: .82rem; }
+.admin-month-cell__date em { font-style: normal; font-size: .62rem; text-transform: uppercase; letter-spacing: .05em; color: #8a4a52; }
+.admin-month-cell__jobs { display: grid; gap: .18rem; min-width: 0; }
+.admin-month-chip { border: 0; border-radius: .35rem; padding: .2rem .3rem; text-align: left; font: inherit; font-size: .68rem; line-height: 1.2; background: #f1e6d8; color: #3a2f2b; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 1.45rem; }
+.admin-month-chip span { font-weight: 600; }
+.admin-month-chip--confirmed { background: #e3efe1; }
+.admin-month-chip--completed { background: #e9e4de; }
+.admin-month-chip--cancelled { background: #f6e4e6; text-decoration: line-through; }
+.admin-month-more { border: 0; background: none; padding: .1rem .25rem; font: inherit; font-size: .68rem; color: #8a4a52; cursor: pointer; text-align: left; }
+.admin-appointment-card__conflict { display: inline-block; margin-top: .2rem; font-size: .64rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: #8f2738; background: #fbe9eb; border-radius: 999px; padding: .1rem .4rem; width: fit-content; }
+@media (max-width: 720px) {
+  .admin-month-cell { min-height: 4.6rem; padding: .2rem; }
+  .admin-month-chip { font-size: .62rem; }
+  .admin-calendar-view-toggle { order: 3; width: 100%; justify-content: space-between; }
+}
+/* Guided estimate and booking workflow */
+.admin-workflow-steps { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 1rem; padding: 0; list-style: none; counter-reset: workflow-step; }
+.admin-workflow-steps li { counter-increment: workflow-step; display: inline-flex; align-items: center; gap: .35rem; padding: .25rem .55rem; border: 1px solid #eadfd3; border-radius: 999px; background: #fbf6ef; font-size: .74rem; color: #4d403b; }
+.admin-workflow-steps li::before { content: counter(workflow-step); display: inline-grid; place-items: center; width: 1.15rem; height: 1.15rem; border-radius: 50%; background: #8a4a52; color: #fff; font-size: .64rem; font-weight: 700; }

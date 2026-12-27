@@ -317,6 +317,12 @@ import {
                   <p class="admin-muted">Appointments are shown in each branch's local time. Use the week controls and filters to focus the board.</p>
                 </div>
                 <div class="admin-actions">
+                  <div class="admin-calendar-view-toggle" role="group" aria-label="Calendar view">
+                    <button class="btn btn--ghost btn--small" type="button" data-calendar-view-toggle="day" aria-pressed="false">Day</button>
+                    <button class="btn btn--secondary btn--small" type="button" data-calendar-view-toggle="week" aria-pressed="true">Week</button>
+                    <button class="btn btn--ghost btn--small" type="button" data-calendar-view-toggle="month" aria-pressed="false">Month</button>
+                    <button class="btn btn--ghost btn--small" type="button" data-calendar-view-toggle="list" aria-pressed="false">List</button>
+                  </div>
                   <button class="btn btn--ghost btn--small" type="button" data-admin-action="calendar-prev-week">Previous</button>
                   <button class="btn btn--secondary btn--small" type="button" data-admin-action="calendar-today">Today</button>
                   <button class="btn btn--ghost btn--small" type="button" data-admin-action="calendar-next-week">Next</button>
@@ -328,6 +334,7 @@ import {
                 <label>Service <select data-admin-week-service><option value="">All services</option></select></label>
                 <label>Status <select data-admin-week-status><option value="">Active + completed</option><option value="confirmed">Confirmed</option><option value="pending">Pending</option><option value="in_progress">In progress</option><option value="completed">Completed</option><option value="cancelled">Canceled</option><option value="all">All statuses</option></select></label>
                 <label>Branch <select data-admin-week-branch><option value="">All branches</option><option value="branch_pensacola">Pensacola</option><option value="branch_tampa">Tampa Bay</option></select></label>
+                <label>Conflicts <select data-admin-week-conflicts><option value="">Include all</option><option value="conflicts">Crew conflicts only</option><option value="clear">No crew conflicts</option></select></label>
               </div>
               <div data-admin-week-board></div>
             </div>
@@ -535,7 +542,20 @@ import {
                 public website. Property facts are loaded from the saved profile; condition and extras belong to
                 this estimate only and never rewrite the profile.
               </p>
+              <ol class="admin-workflow-steps" aria-label="Estimate and booking workflow">
+                <li>Customer or inquiry</li>
+                <li>Property</li>
+                <li>Service &amp; extras</li>
+                <li>Estimate &amp; pricing</li>
+                <li>Frequency</li>
+                <li>Duration &amp; crew</li>
+                <li>Availability</li>
+                <li>Customer approval</li>
+                <li>Reservation or confirmed booking</li>
+                <li>Recurring plan when applicable</li>
+              </ol>
               <form class="admin-form admin-form--grid" data-manual-booking-form style="max-width:none">
+                <label>Open inquiry (optional) <select data-manual-lead-select><option value="">Choose an open inquiry to prefill the customer</option></select></label>
                 <label>Find customer <input type="search" data-manual-customer-search placeholder="Filter by name, email or phone" /></label>
                 <label>Customer <select name="customerId" data-manual-customer required><option value="">Choose a customer</option></select></label>
                 <label>Property <select name="propertyId" data-manual-property required><option value="">Choose a customer first</option></select></label>
@@ -657,6 +677,7 @@ import {
                 </label>
                 <label data-manual-crew-size-wrap>Crew size <select name="crewSize" data-manual-crew><option value="1">One cleaner</option><option value="2">Two cleaners</option></select></label>
                 <label class="admin-field--wide">Internal booking notes <textarea name="notes" rows="2" maxlength="2000" placeholder="Access details, special instructions, or why this estimate differs from the saved profile."></textarea></label>
+                <label class="admin-field--wide"><input type="checkbox" name="setupRecurring" value="yes" /> When a recurring frequency is selected, also create the matching recurring plan after this booking (uses the ongoing visit price and availability rules)</label>
                 <div class="admin-field--wide admin-actions" data-manual-scheduled-pricing>
                   <button class="btn btn--secondary btn--small" type="button" data-admin-action="manual-quote">Generate Estimate and Check Times</button>
                   <button class="btn btn--ghost btn--small" type="button" data-admin-action="manual-availability">Check Available Times</button>

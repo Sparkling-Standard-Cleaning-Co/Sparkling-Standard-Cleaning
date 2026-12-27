@@ -1431,6 +1431,46 @@ let weekEmployeeFilter = '';
 let weekServiceFilter = '';
 let weekStatusFilter = '';
 let weekBranchFilter = '';
+let weekConflictFilter = '';
+let weekConflictIds = new Set<string>();
+
+function computeCalendarConflicts(appointments: Array<Record<string, unknown>>): Set<string> {
+  const active = appointments
+    .filter((appointment) => ['pending', 'confirmed', 'in_progress'].includes(String(appointment.status ?? '')))
+    .map((appointment) => ({
+      id: String(appointment.id ?? ''),
+      start: Date.parse(String(appointment.start_at ?? '')),
+      end: Date.parse(String(appointment.end_at ?? '')),
+      crew: String(appointment.assigned_names ?? '')
+        .split(',')
+        .map((name) => name.trim())
+        .filter((name) => name && name.toLowerCase() !== 'unassigned'),
+    }))
+    .filter((entry) => entry.id && Number.isFinite(entry.start) && Number.isFinite(entry.end) && entry.crew.length > 0);
+  const conflicts = new Set<string>();
+  for (let left = 0; left < active.length; left += 1) {
+    for (let right = left + 1; right < active.length; right += 1) {
+      const a = active[left]!;
+      const b = active[right]!;
+      if (a.start >= b.end || b.start >= a.end) continue;
+      if (!a.crew.some((name) => b.crew.includes(name))) continue;
+      conflicts.add(a.id);
+      conflicts.add(b.id);
+    }
+  }
+  return conflicts;
+}
+type CalendarViewMode = 'day' | 'week' | 'month' | 'list';
+let calendarViewMode: CalendarViewMode = 'week';
+try {
+  const savedCalendarView = window.localStorage.getItem('ss_admin_calendar_view');
+  if (savedCalendarView === 'day' || savedCalendarView === 'week' || savedCalendarView === 'month' || savedCalendarView === 'list') {
+    calendarViewMode = savedCalendarView;
+  }
+} catch {}
+let calendarDayAnchor = '';
+let calendarMonthAnchor = '';
+let calendarListAnchor = '';
 let loadedAppointments: Array<Record<string, unknown>> = [];
 let appointmentStatusFilter = 'active';
 let appointmentRangeFilter = '30';
@@ -1548,6 +1588,8 @@ function weekFilteredAppointments(): Array<Record<string, unknown>> {
     }
     if (weekServiceFilter && appointmentService(appointment) !== weekServiceFilter) return false;
     if (weekBranchFilter && String(appointment.branch_id ?? '') !== weekBranchFilter) return false;
+    if (weekConflictFilter === 'conflicts' && !weekConflictIds.has(String(appointment.id ?? ''))) return false;
+    if (weekConflictFilter === 'clear' && weekConflictIds.has(String(appointment.id ?? ''))) return false;
     return true;
   });
 }
@@ -1616,6 +1658,7 @@ function appointmentCardMarkup(
     <p class="admin-appointment-card__meta">${esc(property)}</p>
     <span class="admin-appointment-card__status">${esc(titleCase(status.replaceAll('_', ' ')))}</span>
     ${staffingPending ? '<span class="admin-appointment-card__warning">Staffing required</span>' : ''}
+    ${weekConflictIds.has(id) ? '<span class="admin-appointment-card__conflict">Crew conflict</span>' : ''}
     <span class="admin-appointment-card__ref">${esc(appointmentReference(appointment))}</span>
     ${actions}
   </article>`;
@@ -1680,6 +1723,186 @@ function renderWeekMobileDays(days: string[], byDay: Map<string, Array<Record<st
     </div>
   </section>`;
 }
+function shiftDateKey(key: string, days: number): string {
+  const date = new Date(`${key}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function shiftMonthKey(monthKey: string, delta: number): string {
+  const [year, month] = monthKey.split('-').map(Number);
+  const date = new Date(Date.UTC(year || new Date().getUTCFullYear(), (month || 1) - 1 + delta, 1));
+  return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function calendarAnchors(): { day: string; month: string; list: string } {
+  const today = centralTodayKey();
+  if (!calendarDayAnchor) calendarDayAnchor = today;
+  if (!calendarMonthAnchor) calendarMonthAnchor = today.slice(0, 7);
+  if (!calendarListAnchor) calendarListAnchor = today;
+  return { day: calendarDayAnchor, month: calendarMonthAnchor, list: calendarListAnchor };
+}
+
+function calendarViewRange(): { from: string; to: string } {
+  const today = centralTodayKey();
+  const anchors = calendarAnchors();
+  if (calendarViewMode === 'week') {
+    const days = weekDateKeys();
+    return {
+      from: `${addDateKey(days[0] ?? today, -1)}T00:00:00.000Z`,
+      to: `${addDateKey(days[6] ?? today, 1)}T23:59:59.999Z`,
+    };
+  }
+  if (calendarViewMode === 'day') {
+    return {
+      from: `${shiftDateKey(anchors.day, -1)}T00:00:00.000Z`,
+      to: `${shiftDateKey(anchors.day, 1)}T23:59:59.999Z`,
+    };
+  }
+  if (calendarViewMode === 'month') {
+    const [year, month] = anchors.month.split('-').map(Number);
+    const first = `${anchors.month}-01`;
+    const lastDay = new Date(Date.UTC(year || new Date().getUTCFullYear(), month || 1, 0)).getUTCDate();
+    const last = `${anchors.month}-${String(lastDay).padStart(2, '0')}`;
+    return {
+      from: `${shiftDateKey(first, -1)}T00:00:00.000Z`,
+      to: `${shiftDateKey(last, 1)}T23:59:59.999Z`,
+    };
+  }
+  return {
+    from: `${shiftDateKey(anchors.list, -1)}T00:00:00.000Z`,
+    to: `${shiftDateKey(anchors.list, 61)}T23:59:59.999Z`,
+  };
+}
+
+function syncCalendarViewControls(): void {
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-calendar-view-toggle]')) {
+    const active = button.dataset.calendarViewToggle === calendarViewMode;
+    button.classList.toggle('btn--secondary', active);
+    button.classList.toggle('btn--ghost', !active);
+    button.setAttribute('aria-pressed', String(active));
+  }
+}
+
+function renderCalendarMonth(anchors: { month: string; day: string }): void {
+  const target = document.querySelector<HTMLElement>('[data-admin-week-board]');
+  if (!target) return;
+  const filtered = weekFilteredAppointments();
+  const byDay = new Map<string, Array<Record<string, unknown>>>();
+  for (const appointment of filtered) {
+    const key = appointmentDateKey(appointment.start_at, appointment.branch_id);
+    if (!key) continue;
+    const list = byDay.get(key) ?? [];
+    list.push(appointment);
+    byDay.set(key, list);
+  }
+  const [year, month] = anchors.month.split('-').map(Number);
+  const firstOfMonth = new Date(Date.UTC(year || new Date().getUTCFullYear(), (month || 1) - 1, 1));
+  const startOffset = firstOfMonth.getUTCDay();
+  const daysInMonth = new Date(Date.UTC(year || new Date().getUTCFullYear(), month || 1, 0)).getUTCDate();
+  const gridStart = shiftDateKey(`${anchors.month}-01`, -startOffset);
+  const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+  const today = centralTodayKey();
+  const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const cells = Array.from({ length: totalCells }, (_, index) => {
+    const key = shiftDateKey(gridStart, index);
+    const jobs = (byDay.get(key) ?? []).sort((a, b) => String(a.start_at).localeCompare(String(b.start_at)));
+    const inMonth = key.startsWith(anchors.month);
+    const isToday = key === today;
+    return `<div class="admin-month-cell${inMonth ? '' : ' is-outside'}${isToday ? ' is-today' : ''}">
+      <button type="button" class="admin-month-cell__date" data-calendar-month-day="${esc(key)}" aria-label="Open ${esc(dateKeyLabel(key))} in day view"><span>${Number(key.slice(-2))}</span>${isToday ? '<em>Today</em>' : ''}</button>
+      <div class="admin-month-cell__jobs">
+        ${jobs.slice(0, 3).map((job) => `<button type="button" class="admin-month-chip admin-month-chip--${esc(String(job.status ?? 'pending'))}" data-calendar-month-appointment="${esc(String(job.id ?? ''))}" data-request="${esc(String(job.booking_request_id ?? ''))}" title="${esc(`${appointmentTimeRange(job)} ${[job.first_name, job.last_name].filter(Boolean).join(' ')} ${appointmentService(job)}`)}"><span>${esc(appointmentLocalTime(job.start_at, job.branch_id))}</span> ${esc([job.last_name, job.first_name].filter(Boolean).join(', ') || 'Customer')}</button>`).join('')}
+        ${jobs.length > 3 ? `<button type="button" class="admin-month-more" data-calendar-month-day="${esc(key)}">+${jobs.length - 3} more</button>` : ''}
+      </div>
+    </div>`;
+  }).join('');
+  target.innerHTML = `<div class="admin-month-calendar" role="grid" aria-label="Monthly appointments">
+    <div class="admin-month-weekdays" role="row">${weekdays.map((day) => `<span role="columnheader">${day}</span>`).join('')}</div>
+    <div class="admin-month-grid" role="row">${cells}</div>
+  </div>`;
+  const label = document.querySelector<HTMLElement>('[data-admin-week-label]');
+  if (label) {
+    label.textContent = `${new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${anchors.month}-01T12:00:00Z`))} · ${filtered.length} appointment${filtered.length === 1 ? '' : 's'} · branch-local time`;
+  }
+}
+
+function dateKeyLabel(key: string): string {
+  return new Intl.DateTimeFormat('en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(`${key}T12:00:00Z`));
+}
+
+function renderCalendarList(): void {
+  const target = document.querySelector<HTMLElement>('[data-admin-week-board]');
+  if (!target) return;
+  const anchors = calendarAnchors();
+  const filtered = weekFilteredAppointments()
+    .filter((appointment) => {
+      const key = appointmentDateKey(appointment.start_at, appointment.branch_id);
+      return Boolean(key) && key >= anchors.list;
+    })
+    .sort((a, b) => String(a.start_at).localeCompare(String(b.start_at)));
+  const label = document.querySelector<HTMLElement>('[data-admin-week-label]');
+  if (label) {
+    label.textContent = `Upcoming from ${dateKeyLabel(anchors.list)} · ${filtered.length} appointment${filtered.length === 1 ? '' : 's'} · branch-local time`;
+  }
+  target.innerHTML = filtered.length
+    ? `<div class="admin-table-scroll"><table class="admin-table admin-calendar-list"><thead><tr><th>Date</th><th>Time</th><th>Customer</th><th>Service</th><th>Crew</th><th>Branch</th><th>Status</th><th></th></tr></thead><tbody>${filtered.map((appointment) => {
+        const id = String(appointment.id ?? '');
+        const status = String(appointment.status ?? 'pending');
+        const customer = [appointment.first_name, appointment.last_name].filter(Boolean).join(' ') || 'Unlinked customer';
+        const key = appointmentDateKey(appointment.start_at, appointment.branch_id);
+        return `<tr><td>${esc(dateKeyLabel(key))}</td><td>${esc(appointmentTimeRange(appointment))}</td><td>${esc(customer)}</td><td>${esc(appointmentService(appointment))}${appointmentRecurring(appointment) ? ' · Recurring' : ''}</td><td>${esc(String(appointment.assigned_names || 'Unassigned'))}</td><td>${esc(titleCase(String(appointment.branch_id ?? '').replace('branch_', '')))}</td><td><span class="admin-status">${esc(titleCase(status.replaceAll('_', ' ')))}</span></td><td><button class="btn btn--ghost btn--small" type="button" data-calendar-list-open="${esc(id)}" data-request="${esc(String(appointment.booking_request_id ?? ''))}">Open</button></td></tr>`;
+      }).join('')}</tbody></table></div>`
+    : '<div class="admin-empty">No upcoming appointments match the current filters.</div>';
+}
+
+function renderCalendarBoard(appointments: Array<Record<string, unknown>>): void {
+  syncCalendarViewControls();
+  weekConflictIds = computeCalendarConflicts(appointments);
+  if (calendarViewMode === 'week') {
+    renderWeekBoard(appointments);
+    return;
+  }
+  weekAppointments = appointments;
+  weekAppointmentIndex.clear();
+  refreshWeekFilterOptions();
+  const target = document.querySelector<HTMLElement>('[data-admin-week-board]');
+  if (!target) return;
+  if (calendarViewMode === 'month') {
+    renderCalendarMonth(calendarAnchors());
+    return;
+  }
+  if (calendarViewMode === 'list') {
+    renderCalendarList();
+    return;
+  }
+  const anchors = calendarAnchors();
+  const filtered = weekFilteredAppointments().filter(
+    (appointment) => appointmentDateKey(appointment.start_at, appointment.branch_id) === anchors.day,
+  ).sort((a, b) => String(a.start_at).localeCompare(String(b.start_at)));
+  const morning = filtered.filter((appointment) => appointmentLocalHour(appointment.start_at, appointment.branch_id) < 12);
+  const afternoon = filtered.filter((appointment) => appointmentLocalHour(appointment.start_at, appointment.branch_id) >= 12);
+  const label = document.querySelector<HTMLElement>('[data-admin-week-label]');
+  if (label) {
+    label.textContent = `${dateKeyLabel(anchors.day)} · ${filtered.length} appointment${filtered.length === 1 ? '' : 's'} · branch-local time`;
+  }
+  target.innerHTML = `<div class="admin-calendar-day">
+    <section class="admin-week-day is-today">
+      <header><span>${esc(dateKeyLabel(anchors.day))}</span>${anchors.day === centralTodayKey() ? '<span class="admin-week-today">Today</span>' : ''}<span class="admin-status">${filtered.length} job${filtered.length === 1 ? '' : 's'}</span></header>
+      <div class="admin-week-day__jobs">
+        ${weekSectionMarkup(anchors.day, 'Morning', morning)}
+        ${weekSectionMarkup(anchors.day, 'Afternoon', afternoon)}
+      </div>
+    </section>
+  </div>`;
+}
+
 function renderWeekBoard(appointments: Array<Record<string, unknown>>): void {
   const target = document.querySelector<HTMLElement>('[data-admin-week-board]');
   if (!target) return;
@@ -2221,7 +2444,47 @@ document.addEventListener('click', (event) => {
   const mobileDay = (event.target as HTMLElement).closest<HTMLElement>('[data-week-mobile-day]');
   if (mobileDay) {
     mobileDayKey = mobileDay.dataset.weekMobileDay ?? '';
-    renderWeekBoard(weekAppointments);
+    renderCalendarBoard(weekAppointments);
+    return;
+  }
+  const viewToggle = (event.target as HTMLElement).closest<HTMLElement>('[data-calendar-view-toggle]');
+  if (viewToggle) {
+    const requested = viewToggle.dataset.calendarViewToggle as CalendarViewMode | undefined;
+    if (!requested) return;
+    calendarViewMode = requested;
+    try {
+      window.localStorage.setItem('ss_admin_calendar_view', requested);
+    } catch {}
+    syncCalendarViewControls();
+    renderCalendarBoard(weekAppointments);
+    void loadCalendar(currentRequestView).catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  const monthDay = (event.target as HTMLElement).closest<HTMLElement>('[data-calendar-month-day]');
+  if (monthDay) {
+    calendarDayAnchor = monthDay.dataset.calendarMonthDay ?? centralTodayKey();
+    calendarViewMode = 'day';
+    try {
+      window.localStorage.setItem('ss_admin_calendar_view', 'day');
+    } catch {}
+    syncCalendarViewControls();
+    renderCalendarBoard(weekAppointments);
+    return;
+  }
+  const monthAppointment = (event.target as HTMLElement).closest<HTMLElement>('[data-calendar-month-appointment]');
+  if (monthAppointment) {
+    const requestId = monthAppointment.dataset.request ?? '';
+    const appointmentId = monthAppointment.dataset.calendarMonthAppointment ?? '';
+    if (requestId) void openRequest(requestId).catch((error) => setAppError(friendly(error)));
+    else if (appointmentId) void openCalendarJob(appointmentId).catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  const listOpen = (event.target as HTMLElement).closest<HTMLElement>('[data-calendar-list-open]');
+  if (listOpen) {
+    const requestId = listOpen.dataset.request ?? '';
+    const appointmentId = listOpen.dataset.calendarListOpen ?? '';
+    if (requestId) void openRequest(requestId).catch((error) => setAppError(friendly(error)));
+    else if (appointmentId) void openCalendarJob(appointmentId).catch((error) => setAppError(friendly(error)));
     return;
   }  const jobAction = (event.target as HTMLElement).closest<HTMLElement>('[data-calendar-job-action]');
   if (jobAction) {
@@ -2473,9 +2736,9 @@ function renderRequestRows(): void {
 
 async function loadCalendar(view = 'actionable', query = ''): Promise<void> {
   currentRequestView = view;
-  const days = weekDateKeys();
-  const weekFrom = `${addDateKey(days[0] ?? centralTodayKey(), -1)}T00:00:00.000Z`;
-  const weekTo = `${addDateKey(days[6] ?? centralTodayKey(), 1)}T23:59:59.999Z`;
+  const range = calendarViewRange();
+  const weekFrom = range.from;
+  const weekTo = range.to;
   const data = await api<{
     requests?: Array<Record<string, unknown>>;
     appointments?: Array<Record<string, unknown>>;
@@ -2491,7 +2754,7 @@ async function loadCalendar(view = 'actionable', query = ''): Promise<void> {
   }
   renderRequestRows();
   loadedAppointments = data.appointments ?? [];
-  renderWeekBoard(data.weekAppointments ?? data.appointments ?? []);
+  renderCalendarBoard(data.weekAppointments ?? data.appointments ?? []);
   appointmentPage = 0;
   renderUpcomingAppointments();
 }
@@ -6762,12 +7025,16 @@ async function loadManualContext(customerId: string): Promise<void> {
       : 'Branch and timezone are determined from the customer and service address.';
   }
   populateManualProperties();
-  const only = manualContext.properties[0];
+  const preferredProperty = manualSelectedLeadPropertyId
+    ? manualContext.properties.find((property) => String(property.id ?? '') === manualSelectedLeadPropertyId)
+    : null;
+  const only = preferredProperty ?? manualContext.properties[0];
   if (only) {
     const select = manualField<HTMLSelectElement>('propertyId');
     if (select) select.value = String(only.id);
     applyManualProperty();
   }
+  manualSelectedLeadPropertyId = '';
   void loadManualAgreements(customerId);
   syncManualAppointmentMode();
 }
@@ -6968,6 +7235,118 @@ function selectedManualTeam(): string[] {
   return [...document.querySelectorAll<HTMLInputElement>('[data-manual-staff-pick]:checked')].map((input) => input.value);
 }
 
+let manualSelectedLeadPropertyId = '';
+
+async function loadManualInquiries(): Promise<void> {
+  const select = document.querySelector<HTMLSelectElement>('[data-manual-lead-select]');
+  if (!select) return;
+  const current = select.value;
+  try {
+    const data = await api<{ leads?: Array<Record<string, unknown>> }>('/api/admin/leads?status=active&limit=50');
+    select.innerHTML = `<option value="">Choose an open inquiry to prefill the customer</option>${(data.leads ?? [])
+      .map((lead) => {
+        const name = [lead.first_name, lead.last_name].filter(Boolean).join(' ') || String(lead.company_name ?? 'Customer');
+        return `<option value="${esc(String(lead.id ?? ''))}">${esc(String(lead.quote_reference || 'Inquiry'))} · ${esc(name)} · ${esc(titleCase(String(lead.status ?? '')))}</option>`;
+      })
+      .join('')}`;
+    if (current) select.value = current;
+  } catch {
+    select.innerHTML = '<option value="">Open inquiries could not be loaded</option>';
+  }
+}
+
+document.querySelector<HTMLSelectElement>('[data-manual-lead-select]')?.addEventListener('change', (event) => {
+  const leadId = (event.target as HTMLSelectElement).value;
+  if (!leadId) return;
+  void (async () => {
+    setAppError();
+    try {
+      const data = await api<{ lead?: Record<string, unknown> }>(`/api/admin/leads?id=${encodeURIComponent(leadId)}`);
+      const lead = (data.lead ?? {}) as Record<string, unknown>;
+      const customerId = String(lead.customer_id ?? lead.linked_customer_id ?? '');
+      if (!customerId) {
+        setAppError('This inquiry is not linked to a customer yet. Open the inquiry record to create or link the customer, or create a new customer below.');
+        return;
+      }
+      const customerSelect = manualField<HTMLSelectElement>('customerId');
+      if (customerSelect) {
+        if (![...customerSelect.options].some((option) => option.value === customerId)) {
+          const name = [lead.first_name, lead.last_name].filter(Boolean).join(' ') || String(lead.company_name ?? 'Customer');
+          customerSelect.insertAdjacentHTML('beforeend', `<option value="${esc(customerId)}">${esc(name)}</option>`);
+        }
+        customerSelect.value = customerId;
+      }
+      manualSelectedLeadPropertyId = String(lead.property_id ?? '');
+      await loadManualContext(customerId);
+      await loadManualAgreements(customerId);
+      syncManualAppointmentMode();
+      setSuccess(`Inquiry ${String(lead.quote_reference ?? '')} loaded. Confirm the property, service and estimate details, then generate times.`);
+    } catch (error) {
+      setAppError(friendly(error));
+    }
+  })();
+});
+
+async function setupRecurringFromBookingIfRequested(created: ManualCreatedView): Promise<void> {
+  if (!manualChecked('setupRecurring')) return;
+  if (manualAppointmentType() !== 'scheduled') return;
+  const frequency = manualField<HTMLSelectElement>('frequency')?.value ?? '';
+  if (!['weekly', 'biweekly', 'monthly'].includes(frequency)) {
+    setAppError('Recurring plan setup was requested, but the selected frequency is one-time. The booking remains saved.');
+    return;
+  }
+  if (!recurringSchedulingAvailable) {
+    setAppError('Booking saved. The recurring plan was not created because recurring scheduling is disabled in this deployment.');
+    return;
+  }
+  const ongoingCents = manualQuote?.ongoingPerVisitCents ?? null;
+  if (!ongoingCents || ongoingCents <= 0) {
+    setAppError('Booking saved. The estimator did not return an ongoing per-visit price, so no recurring plan was created; add it from Recurring Plans after confirming pricing.');
+    return;
+  }
+  const customerId = manualField<HTMLSelectElement>('customerId')?.value ?? '';
+  const propertyId = manualField<HTMLSelectElement>('propertyId')?.value ?? '';
+  const date = manualField<HTMLInputElement>('date')?.value ?? '';
+  const slot = manualField<HTMLSelectElement>('slot');
+  const startIso = slot?.value ?? '';
+  const customer = manualContext?.customer ?? {};
+  const branchId = String(customer.primary_branch_id ?? '');
+  const timeZone = appointmentBranchZone(branchId);
+  const hour = appointmentLocalHour(startIso, branchId);
+  const localTime = Number.isFinite(Date.parse(startIso))
+    ? new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(startIso))
+    : '08:30';
+  const durationMinutes = manualQuote?.durationMinutes ?? 120;
+  const crewSize = Number(manualField<HTMLSelectElement>('crewSize')?.value ?? '1') || 1;
+  const target = document.querySelector<HTMLElement>('[data-manual-booking-followup]');
+  if (target) target.innerHTML = '<p class="admin-muted">Creating the matching recurring plan…</p>';
+  try {
+    const result = await api<{ planId?: string; scheduling?: string }>('/api/admin/operations', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'create_recurring',
+        customerId,
+        propertyId,
+        frequency,
+        startDate: date,
+        ongoingPrice: (ongoingCents / 100).toFixed(2),
+        window: hour < 12 ? 'morning' : 'afternoon',
+        startTime: localTime,
+        durationMinutes,
+        firstDurationMinutes: durationMinutes,
+        crewSize,
+      }),
+    });
+    const checkbox = manualField<HTMLInputElement>('setupRecurring');
+    if (checkbox) checkbox.checked = false;
+    if (target) {
+      target.innerHTML = `<div class="admin-record"><p><strong>Recurring plan ${result.scheduling === 'scheduled' ? 'created and scheduled' : 'saved with scheduling pending'}.</strong></p><p class="admin-muted">Booking ${esc(created.reference)} remains preserved. Manage future visits in Schedule → Recurring Plans.${result.planId ? ` Plan ${esc(result.planId)}` : ''}</p></div>`;
+    }
+  } catch (error) {
+    if (target) target.innerHTML = `<p class="admin-error">Booking ${esc(created.reference)} was saved, but the recurring plan could not be created: ${esc(friendly(error))}</p>`;
+  }
+}
+
 function renderManualCreated(): void {
   const target = document.querySelector<HTMLElement>('[data-manual-booking-result]');
   if (!target || !manualCreated) return;
@@ -7065,6 +7444,7 @@ async function saveManualBooking(mode: ManualBookingMode): Promise<void> {
     });
     manualCreated = created;
     renderManualCreated();
+    await setupRecurringFromBookingIfRequested(created);
     if (mode === 'confirm') {
       await confirmManualBooking(created.requestId);
       return;
@@ -7415,6 +7795,7 @@ async function loadManualBooking(): Promise<void> {
   if (quoteBox) quoteBox.innerHTML = '';
   const resultBox = document.querySelector<HTMLElement>('[data-manual-booking-result]');
   if (resultBox) resultBox.innerHTML = '';
+  await loadManualInquiries();
   await refreshManualCommitments();
 }
 
@@ -13065,7 +13446,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>('[data-job-vie
 }
 const mobileQuery = window.matchMedia('(max-width: 48rem)');
 mobileQuery.addEventListener('change', () => {
-  if (weekAppointments.length) renderWeekBoard(weekAppointments);
+  if (weekAppointments.length) renderCalendarBoard(weekAppointments);
 });
 
 manualField<HTMLSelectElement>('customerId')?.addEventListener('change', (event) => {
@@ -13359,10 +13740,11 @@ for (const [selector, setter] of [
   ['[data-admin-week-service]', (value: string) => { weekServiceFilter = value; }],
   ['[data-admin-week-status]', (value: string) => { weekStatusFilter = value; }],
   ['[data-admin-week-branch]', (value: string) => { weekBranchFilter = value; }],
+  ['[data-admin-week-conflicts]', (value: string) => { weekConflictFilter = value; }],
 ] as Array<[string, (value: string) => void]>) {
   document.querySelector<HTMLSelectElement>(selector)?.addEventListener('change', (event) => {
     setter((event.target as HTMLSelectElement).value);
-    renderWeekBoard(weekAppointments);
+    renderCalendarBoard(weekAppointments);
   });
 }
 
@@ -15926,15 +16308,34 @@ document.addEventListener('click', (event) => {
     renderUpcomingAppointments();
   }
   if (actionName === 'calendar-prev-week') {
-    weekOffset -= 1;
+    if (calendarViewMode === 'day') {
+      calendarDayAnchor = shiftDateKey(calendarAnchors().day, -1);
+    } else if (calendarViewMode === 'month') {
+      calendarMonthAnchor = shiftMonthKey(calendarAnchors().month, -1);
+    } else if (calendarViewMode === 'list') {
+      calendarListAnchor = shiftDateKey(calendarAnchors().list, -30);
+    } else {
+      weekOffset -= 1;
+    }
     void loadCalendar(currentRequestView).catch((error) => setAppError(friendly(error)));
   }
   if (actionName === 'calendar-next-week') {
-    weekOffset += 1;
+    if (calendarViewMode === 'day') {
+      calendarDayAnchor = shiftDateKey(calendarAnchors().day, 1);
+    } else if (calendarViewMode === 'month') {
+      calendarMonthAnchor = shiftMonthKey(calendarAnchors().month, 1);
+    } else if (calendarViewMode === 'list') {
+      calendarListAnchor = shiftDateKey(calendarAnchors().list, 30);
+    } else {
+      weekOffset += 1;
+    }
     void loadCalendar(currentRequestView).catch((error) => setAppError(friendly(error)));
   }
   if (actionName === 'calendar-today') {
     weekOffset = 0;
+    calendarDayAnchor = centralTodayKey();
+    calendarMonthAnchor = centralTodayKey().slice(0, 7);
+    calendarListAnchor = centralTodayKey();
     void loadCalendar(currentRequestView).catch((error) => setAppError(friendly(error)));
   }
   if (actionName === 'appointment-open') {
