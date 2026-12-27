@@ -1234,6 +1234,46 @@ async function loadOverview(): Promise<void> {
       )
       .join('');
   }
+  const priorityQueue = document.querySelector<HTMLElement>('[data-admin-priority-queue]');
+  if (priorityQueue) {
+    const items: Array<{ label: string; count: number; detail: string; view: string; filter?: string }> = [];
+    const overdueTasks = Number(summarize.overdue ?? 0);
+    const dueTasks = Number(summarize.dueToday ?? 0);
+    if (overdueTasks > 0) {
+      items.push({ label: 'Overdue follow-ups', count: overdueTasks, detail: 'Past due human tasks', view: 'leads' });
+    }
+    if (dueTasks > 0) {
+      items.push({ label: 'Tasks due today', count: dueTasks, detail: 'Complete or reschedule', view: 'leads' });
+    }
+    if (Number(counts.requests ?? 0) > 0) {
+      items.push({ label: 'Pending reservations', count: Number(counts.requests ?? 0), detail: 'Need approval or decline', view: 'calendar', filter: 'pending' });
+    }
+    if (Number(counts.unassignedJobs ?? 0) > 0) {
+      items.push({ label: 'Unassigned jobs', count: Number(counts.unassignedJobs ?? 0), detail: 'Upcoming with no crew', view: 'jobs' });
+    }
+    if (Number(counts.unsignedAgreements ?? 0) > 0) {
+      items.push({ label: 'Unsigned agreements', count: Number(counts.unsignedAgreements ?? 0), detail: 'Awaiting customer signature', view: 'documents' });
+    }
+    if (Number(counts.staffingPending ?? 0) > 0) {
+      items.push({ label: 'Staffing needed', count: Number(counts.staffingPending ?? 0), detail: 'Reservations short on crew', view: 'calendar' });
+    }
+    if (data.canViewFinance && finance?.canView) {
+      if (Number(finance.overdueCount ?? 0) > 0) {
+        items.push({ label: 'Overdue invoices', count: Number(finance.overdueCount ?? 0), detail: `${money(finance.overdueBalanceCents ?? 0)} past due`, view: 'finance' });
+      }
+      if (Number(finance.failedPaymentEvents ?? 0) > 0) {
+        items.push({ label: 'Payment failures', count: Number(finance.failedPaymentEvents ?? 0), detail: 'Need reconciliation or retry', view: 'finance' });
+      }
+    }
+    priorityQueue.innerHTML = items.length
+      ? `<div class="admin-card admin-priority-queue"><div class="admin-detail-head"><h2 class="admin-section-title">Needs attention now</h2><span class="admin-muted">${items.length} exception${items.length === 1 ? '' : 's'}</span></div><div class="admin-priority-grid">${items
+          .map(
+            (item) =>
+              `<button type="button" class="admin-priority-item" data-admin-action="overview-open" data-view="${esc(item.view)}"${item.filter ? ` data-filter="${esc(item.filter)}"` : ''}><span class="admin-priority-item__count">${esc(item.count)}</span><span><strong>${esc(item.label)}</strong><span class="admin-muted">${esc(item.detail)}</span></span></button>`,
+          )
+          .join('')}</div></div>`
+      : '';
+  }
   const todayDate = document.querySelector<HTMLElement>('[data-admin-today-date]');
   if (todayDate && data.today) {
     const parsed = new Date(`${data.today}T12:00:00Z`);
@@ -3049,6 +3089,9 @@ async function loadCustomers(query = customerPage.q): Promise<void> {
   const data = await api<{ customers?: Array<Record<string, unknown>>; total?: number; limit?: number; offset?: number }>(`/api/admin/customers?${params.toString()}`);
   const list = document.querySelector<HTMLElement>('[data-admin-customers]');
   const detail = document.querySelector<HTMLElement>('[data-admin-customer-detail]');
+  document.querySelector<HTMLElement>('[data-admin-view="customers"]')?.classList.remove('admin-customer-workspace-open');
+  const directory = document.querySelector<HTMLElement>('[data-customer-directory]');
+  if (directory) directory.hidden = false;
   if (!list) return;
   if (detail) { detail.hidden = true; detail.innerHTML = ''; }
   renderPager(document.querySelector<HTMLElement>('[data-admin-customers-pagination]'), data, 'customers-page');
@@ -3067,16 +3110,26 @@ async function loadCustomers(query = customerPage.q): Promise<void> {
     return renderEmpty(list, query ? 'No matching customers.' : label);
   }
   const seeFinance = can('finance.read');
-  list.innerHTML = `<div class="admin-table-scroll"><table class="admin-table admin-customer-directory"><thead><tr><th>Customer</th><th>Status</th><th>Contact</th><th>Recurring</th><th>Next appointment</th>${seeFinance ? '<th>Balance</th>' : ''}<th>Branch</th><th></th></tr></thead><tbody>${(data.customers ?? []).map((customer) => {
+  list.innerHTML = `<div class="admin-table-scroll"><table class="admin-table admin-customer-directory"><thead><tr><th>Customer</th><th>Contact</th><th>Service</th><th>Next service</th><th>Account readiness</th>${seeFinance ? '<th>Balance</th>' : ''}<th>Branch</th><th></th></tr></thead><tbody>${(data.customers ?? []).map((customer) => {
     const name = [customer.first_name, customer.last_name].filter(Boolean).join(' ') || customer.company_name || 'Customer';
     const anonymized = name === 'Deleted Customer';
     const recurring = String(customer.recurring_frequency ?? '');
     const balance = Number(customer.balance_cents ?? 0);
     const nextAppointment = String(customer.next_appointment_at ?? '');
+    const lastService = String(customer.last_service_at ?? '');
+    const unsignedDocs = Number(customer.unsigned_document_count ?? 0);
+    const dueTasks = Number(customer.due_task_count ?? 0);
     const contact = anonymized
       ? 'Removed for privacy'
       : [String(customer.email ?? ''), String(customer.phone ?? '')].filter(Boolean).join(' · ') || 'Not recorded';
-    return `<tr><td><strong>${esc(anonymized ? 'Anonymized customer record' : name)}</strong></td><td><span class="admin-status">${esc(anonymized ? 'Deleted' : titleCase(String(customer.status ?? 'active')))}</span></td><td>${esc(contact)}</td><td>${recurring ? `<span class="admin-status">${esc(titleCase(recurring))}</span>` : '<span class="admin-muted">—</span>'}</td><td>${nextAppointment ? `${esc(dateTime(nextAppointment))}` : '<span class="admin-muted">—</span>'}</td>${seeFinance ? `<td>${balance > 0 ? `<span class="admin-error">${esc(money(balance))}</span>` : '<span class="admin-muted">$0.00</span>'}</td>` : ''}<td>${esc(customer.branch_name)}</td><td><button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-open" data-id="${esc(customer.id)}">Open</button></td></tr>`;
+    const serviceLabel = anonymized
+      ? 'Removed'
+      : `${recurring ? `Recurring (${titleCase(recurring)})` : 'One-time / no active plan'}${lastService ? ` · last service ${shortDate(lastService)}` : ''}`;
+    const readiness: string[] = [];
+    if (unsignedDocs > 0) readiness.push(`${unsignedDocs} unsigned document${unsignedDocs === 1 ? '' : 's'}`);
+    if (dueTasks > 0) readiness.push(`${dueTasks} follow-up${dueTasks === 1 ? '' : 's'} due`);
+    if (seeFinance && balance > 0) readiness.push(`${money(balance)} balance`);
+    return `<tr><td><strong>${esc(anonymized ? 'Anonymized customer record' : name)}</strong><br /><span class="admin-status">${esc(anonymized ? 'Deleted' : titleCase(String(customer.status ?? 'active')))}</span></td><td>${esc(contact)}</td><td>${esc(serviceLabel)}</td><td>${nextAppointment ? `${esc(dateTime(nextAppointment))}` : '<span class="admin-muted">—</span>'}</td><td>${readiness.length ? `<span class="admin-status admin-status--warn">${esc(readiness.join(' · '))}</span>` : '<span class="admin-muted">Up to date</span>'}</td>${seeFinance ? `<td>${balance > 0 ? `<span class="admin-error">${esc(money(balance))}</span>` : '<span class="admin-muted">$0.00</span>'}</td>` : ''}<td>${esc(customer.branch_name)}</td><td><button class="btn btn--secondary btn--small" type="button" data-admin-action="customer-open" data-id="${esc(customer.id)}">Open workspace</button></td></tr>`;
   }).join('')}</tbody></table></div>`;
   void loadCustomerOptions();
 }
@@ -4307,32 +4360,47 @@ function customer360HeaderHtml(customerId: string, data: Record<string, unknown>
         : 'Not ready'
     : '';
   const hasPendingDocs = Number(header.pendingDocuments ?? 0) > 0;
+  const canWriteCustomer = can('customer.write');
   const actions = anonymized
     ? ''
     : `<button class="btn btn--ghost btn--small" type="button" data-customer-edit-btn>Edit customer</button>
-      <form class="admin-inline-form" data-form="customer-archive"><input type="hidden" name="customerId" value="${esc(customerId)}" /><input type="hidden" name="targetStatus" value="${customer.status === 'archived' ? 'active' : 'archived'}" /><button class="btn btn--ghost btn--small" type="submit">${customer.status === 'archived' ? 'Restore archived customer' : 'Archive customer'}</button></form>
-      ${actor?.role === 'owner' ? `<form class="admin-inline-form" data-form="customer-delete"><input type="hidden" name="customerId" value="${esc(customerId)}" /><button class="btn btn--danger btn--small" type="submit">Delete customer</button></form>` : ''}`;
+      <details class="admin-menu admin-customer-admin-menu">
+        <summary class="btn btn--ghost btn--small">Admin</summary>
+        <div class="admin-menu__panel">
+          <p class="admin-muted">Archive preserves every appointment, invoice, document and signature, and the customer can be restored. Permanent privacy erasure is owner-only, requires step-up verification and cannot be undone.</p>
+          ${canWriteCustomer ? `<form class="admin-inline-form" data-form="customer-archive"><input type="hidden" name="customerId" value="${esc(customerId)}" /><input type="hidden" name="targetStatus" value="${customer.status === 'archived' ? 'active' : 'archived'}" /><button class="btn btn--ghost btn--small" type="submit">${customer.status === 'archived' ? 'Restore archived customer' : 'Archive customer'}</button></form>` : ''}
+          ${actor?.role === 'owner' ? `<form class="admin-inline-form" data-form="customer-delete"><input type="hidden" name="customerId" value="${esc(customerId)}" /><button class="btn btn--danger btn--small" type="submit">Delete customer (privacy erasure)</button></form>` : ''}
+        </div>
+      </details>`;
   const quickActions = anonymized
     ? ''
     : `<div class="admin-actions admin-customer-quick-actions" data-customer-quick-actions>
         <button class="btn btn--secondary btn--small" type="button" data-customer-quick="booking">New Booking</button>
         <button class="btn btn--ghost btn--small" type="button" data-customer-quick="completed">Record Completed Cleaning</button>
         <button class="btn btn--ghost btn--small" type="button" data-customer-quick="estimate">New Estimate</button>
-        <button class="btn btn--ghost btn--small" type="button" data-customer-quick="invoice">Create Invoice</button>
-        <button class="btn btn--ghost btn--small" type="button" data-customer-quick="agreement">Send Agreement</button>
-        <button class="btn btn--ghost btn--small" type="button" data-customer-quick="task">Add Task</button>
-        <button class="btn btn--ghost btn--small" type="button" data-customer-quick="commercial-packet">Send Commercial Sales Packet</button>
-        ${email ? `<a class="btn btn--ghost btn--small" href="mailto:${esc(email)}">Email Customer</a>` : ''}
-        ${phone ? `<a class="btn btn--ghost btn--small" href="tel:${esc(String(phone).replace(/[^0-9+]/g, ''))}">Call Customer</a>` : ''}
+        <details class="admin-menu admin-customer-more-actions">
+          <summary class="btn btn--ghost btn--small">More actions</summary>
+          <div class="admin-menu__panel">
+            <div class="admin-actions">
+              <button class="btn btn--ghost btn--small" type="button" data-customer-quick="invoice">Create Invoice</button>
+              <button class="btn btn--ghost btn--small" type="button" data-customer-quick="agreement">Send Agreement</button>
+              <button class="btn btn--ghost btn--small" type="button" data-customer-quick="task">Add Task</button>
+              <button class="btn btn--ghost btn--small" type="button" data-customer-quick="commercial-packet">Send Commercial Sales Packet</button>
+              ${email ? `<a class="btn btn--ghost btn--small" href="mailto:${esc(email)}">Email Customer</a>` : ''}
+              ${phone ? `<a class="btn btn--ghost btn--small" href="tel:${esc(String(phone).replace(/[^0-9+]/g, ''))}">Call Customer</a>` : ''}
+            </div>
+          </div>
+        </details>
       </div>`;
   return `<div class="admin-card admin-customer-header" data-customer-header>
-    <div class="admin-detail-head">
-      <div>
+    <div class="admin-detail-head admin-customer-header__top">
+      <div class="admin-customer-header__identity">
+        <button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-close">← Back to customers</button>
         <h2 class="admin-section-title">${esc(name)}</h2>
         <p class="admin-customer-header__meta"><span class="admin-status">${esc(anonymized ? 'Deleted' : titleCase(String(customer.status ?? 'active')))}</span>${customer.branch_name ? ` <span class="admin-status">${esc(String(customer.branch_name))}</span>` : ''}${customer.archived_at ? ` <span class="admin-muted">Archived ${esc(dateTime(customer.archived_at))}</span>` : ''}</p>
         <p class="admin-muted">${anonymized ? 'Identifiers removed for privacy.' : `${email ? `Email: ${esc(email)}` : ''}${email && phone ? ' · ' : ''}${phone ? `Phone: ${esc(String(phone))}` : ''}${!email && !phone ? 'No contact details recorded.' : ''}`}</p>
       </div>
-      <div class="admin-actions">${actions}<button class="btn btn--ghost btn--small" type="button" data-admin-action="customer-close">Close</button></div>
+      <div class="admin-actions">${actions}</div>
     </div>
     ${quickActions}
     <div class="admin-customer-facts">
@@ -4852,6 +4920,9 @@ function renderCustomer360(customerId: string, data: Record<string, unknown>, ta
   const detail = document.querySelector<HTMLElement>('[data-admin-customer-detail]');
   if (!detail) return;
   detail.hidden = false;
+  document.querySelector<HTMLElement>('[data-admin-view="customers"]')?.classList.add('admin-customer-workspace-open');
+  const directory = document.querySelector<HTMLElement>('[data-customer-directory]');
+  if (directory) directory.hidden = true;
   const existing = detail.querySelector<HTMLElement>('[data-customer-workspace]');
   if (existing && existing.dataset.customerId === customerId) {
     renderCustomer360TabContent(customerId, data, tab);
@@ -4911,6 +4982,23 @@ async function openCustomer(
     setAppError(friendly(error));
   }
 }
+
+document.addEventListener('click', (event) => {
+  const savedView = (event.target as HTMLElement).closest<HTMLElement>('[data-customer-saved-view]');
+  if (savedView) {
+    const segment = savedView.dataset.customerSavedView ?? '';
+    const form = document.querySelector<HTMLFormElement>('[data-admin-customer-search]');
+    const statusSelect = form?.querySelector<HTMLSelectElement>('select[name="status"]');
+    const segmentSelect = form?.querySelector<HTMLSelectElement>('select[name="segment"]');
+    if (statusSelect) statusSelect.value = 'active';
+    if (segmentSelect) segmentSelect.value = segment;
+    customerPage.status = 'active';
+    customerPage.segment = segment;
+    customerPage.offset = 0;
+    void loadCustomers(customerPage.q).catch((error) => setAppError(friendly(error)));
+    return;
+  }
+});
 
 document.addEventListener('click', (event) => {
   const target = event.target as HTMLElement;
@@ -5070,6 +5158,8 @@ document.addEventListener('click', (event) => {
   const button = (event.target as HTMLElement).closest<HTMLElement>('[data-customer-quick]');
   if (!button) return;
   event.preventDefault();
+  const shell = button.closest<HTMLDetailsElement>('details.admin-menu');
+  if (shell) shell.open = false;
   void runCustomerQuickAction(openCustomerId, button.dataset.customerQuick ?? '').catch((error) =>
     setAppError(friendly(error)),
   );
@@ -5145,6 +5235,8 @@ interface GlobalSearchItem {
   view?: string;
   at?: string;
   amountCents?: number;
+  customerId?: string;
+  tab?: string;
 }
 
 const globalSearchInput = document.querySelector<HTMLInputElement>('[data-admin-global-search-input]');
@@ -5185,6 +5277,11 @@ async function openGlobalSearchResult(item: GlobalSearchItem): Promise<void> {
   } else if (item.type === 'document') {
     await loadView('documents');
     await openDocumentRequest(item.id);
+  } else if (item.type === 'property' || item.type === 'estimate' || item.type === 'recurring_plan') {
+    if (currentView !== 'customers') await loadView('customers');
+    if (item.customerId) {
+      await openCustomer(item.customerId, item.tab ?? 'overview');
+    }
   }
 }
 
@@ -5197,6 +5294,9 @@ function renderGlobalSearchResults(items: GlobalSearchItem[], query: string): vo
     job: 'Job',
     invoice: 'Invoice',
     document: 'Agreement',
+    property: 'Property',
+    estimate: 'Estimate',
+    recurring_plan: 'Recurring plan',
   };
   if (items.length === 0) {
     globalSearchResults.innerHTML = `<div class="admin-search-empty">No records match “${esc(query)}”.</div>`;
@@ -5423,28 +5523,15 @@ function pipelineCardHtml(lead: Record<string, unknown>): string {
       <div><strong>${esc(title)}</strong>${reference ? `<span class="admin-muted">${esc(reference)}</span>` : ''}</div>
       ${value > 0 ? `<span class="admin-pipeline-card__value">${esc(money(value))}</span>` : ''}
     </div>
-    <p class="admin-muted">${esc(service)} · ${esc(titleCase(source))}</p>
-    <p>${nextAction ? `<strong>Next:</strong> ${esc(nextAction)}` : '<span class="admin-muted">No next action recorded.</span>'}</p>
-    <p class="admin-muted">${due ? `<span class="${overdue ? 'admin-error' : ''}">${overdue ? 'Overdue ' : 'Follow up '}${esc(shortDate(due))}</span>` : 'No follow-up date'} · Owner: ${esc(owner)} · Last contact: ${esc(lastContact)}</p>
-    ${tasks > 0 ? `<p class="admin-muted">${esc(String(tasks))} open task(s)${nextTask ? ` · next ${esc(nextTask)}` : ''}</p>` : ''}
+    <p class="admin-pipeline-card__meta">${esc(service)} · ${esc(titleCase(source))}</p>
+    <p class="admin-pipeline-card__next">${nextAction ? `<strong>Next:</strong> ${esc(nextAction)}` : '<span class="admin-muted">No next action recorded.</span>'}</p>
+    <p class="admin-pipeline-card__meta">${due ? `<span class="${overdue ? 'admin-error' : ''}">${overdue ? 'Overdue ' : 'Follow up '}${esc(shortDate(due))}</span>` : 'No follow-up date'} · ${esc(owner)}${lastContact && lastContact !== 'No contact recorded' ? ` · ${esc(lastContact)}` : ''}</p>
+    ${tasks > 0 ? `<p class="admin-pipeline-card__meta">${esc(String(tasks))} open task(s)${nextTask ? ` · next ${esc(nextTask)}` : ''}</p>` : ''}
     ${lostReason ? `<p class="admin-error">Lost: ${esc(lostReason)}</p>` : ''}
-    <div class="admin-actions">
-      <button class="btn btn--ghost btn--small" type="button" data-admin-action="lead-open" data-id="${esc(id)}">Open</button>
-      ${canWritePipeline ? `<button class="btn btn--ghost btn--small" type="button" data-pipeline-task="${esc(id)}" data-pipeline-customer="${esc(String(lead.customer_id ?? ''))}" data-pipeline-title="${esc(title)}">Task</button>` : ''}
+    <div class="admin-pipeline-card__footer">
+      <button class="btn btn--secondary btn--small" type="button" data-pipeline-open="${esc(id)}">Open opportunity</button>
+      ${canWritePipeline ? `<label class="admin-pipeline-card__stage"><span class="admin-muted">Stage</span> <select data-pipeline-stage-select="${esc(id)}" data-current-stage="${esc(stage)}" aria-label="Move ${esc(title)} stage">${pipelineStageOptionsHtml(stage)}</select></label>` : ''}
     </div>
-    ${canWritePipeline ? `<div class="admin-pipeline-card__controls">
-      <label>Stage <select data-pipeline-stage-select="${esc(id)}" data-current-stage="${esc(stage)}" aria-label="Move ${esc(title)} stage">${pipelineStageOptionsHtml(stage)}</select></label>
-      <button class="btn btn--ghost btn--small" type="button" data-pipeline-log-contact="${esc(id)}">Log contact</button>
-      <details class="admin-detail-toggle"><summary>Edit follow-up</summary>
-        <form class="admin-form admin-pipeline-details" data-pipeline-details-form="${esc(id)}">
-          <label>Owner <select name="ownerAdminUserId"><option value="">Unassigned</option>${pipelineOwnerOptionsHtml(lead.owner_admin_user_id)}</select></label>
-          <label>Next action <input name="nextAction" maxlength="500" value="${esc(nextAction)}" /></label>
-          <label>Follow-up date <input name="followUpAt" type="date" value="${esc(due)}" /></label>
-          <label>Estimated value (USD) <input name="estimatedValue" type="number" min="0" step="0.01" value="${value > 0 ? esc((value / 100).toFixed(2)) : ''}" /></label>
-          <button class="btn btn--secondary btn--small" type="submit">Save follow-up</button>
-        </form>
-      </details>
-    </div>` : ''}
   </article>`;
 }
 
@@ -5503,7 +5590,7 @@ function renderPipeline(): void {
           <td>${value > 0 ? esc(money(value)) : '<span class="admin-muted">—</span>'}</td>
           <td>${esc(titleCase(String(lead.source ?? '') || 'Unknown'))}</td>
           <td>${lead.last_contact_at ? esc(dateTime(lead.last_contact_at)) : '<span class="admin-muted">—</span>'}</td>
-          <td><button class="btn btn--ghost btn--small" type="button" data-admin-action="lead-open" data-id="${esc(id)}">Open</button></td>
+          <td><button class="btn btn--secondary btn--small" type="button" data-pipeline-open="${esc(id)}">Open opportunity</button></td>
         </tr>`;
       })
       .join('')}</tbody></table></div>`;
@@ -5565,6 +5652,155 @@ document.querySelector<HTMLButtonElement>('[data-pipeline-refresh]')?.addEventLi
   void loadPipeline().catch((error) => setAppError(friendly(error)));
 });
 
+let activePipelineLeadId = '';
+let pipelineDrawerLoading = 0;
+
+function pipelineDrawerElement(): HTMLDialogElement | null {
+  return document.querySelector<HTMLDialogElement>('[data-pipeline-drawer]');
+}
+
+function closePipelineDrawer(): void {
+  const drawer = pipelineDrawerElement();
+  if (drawer?.open) drawer.close();
+  activePipelineLeadId = '';
+}
+
+function pipelineDrawerHtml(data: Record<string, unknown>): string {
+  const lead = asRecord(data.lead);
+  const id = String(lead.id ?? '');
+  const title = pipelineLeadTitle(lead);
+  const stage = String(lead.pipeline_stage ?? 'new');
+  const owner = String(lead.owner_admin_user_id ?? '');
+  const nextAction = String(lead.next_action ?? '');
+  const due = String(lead.follow_up_at ?? '').slice(0, 10);
+  const value = Number(lead.estimated_value_cents ?? 0) || 0;
+  const history = recordArray(data.history);
+  const tasks = recordArray(data.tasks);
+  const estimates = recordArray(data.estimates);
+  const communications = recordArray(data.communications);
+  const appointments = recordArray(data.appointments);
+  const canWrite = data.canWrite === true || pipelineData?.canWrite === true;
+  const customerId = String(lead.customer_id ?? '');
+  const propertyAddress = String(lead.property_address ?? '');
+  const customerName = String(lead.customer_name ?? '') || [lead.first_name, lead.last_name].filter(Boolean).join(' ');
+  const lostReason = stage === 'lost' ? String(lead.lost_reason ?? '') : '';
+  return `<div class="admin-pipeline-drawer__summary">
+      <div>
+        <h3>${esc(title)}</h3>
+        <p class="admin-muted">${esc(String(lead.quote_reference ?? ''))} · ${esc(String(lead.service_label ?? 'Cleaning inquiry'))}${value > 0 ? ` · ${esc(money(value))}` : ''}</p>
+        <p class="admin-muted">${esc(customerName || 'Unlinked inquiry')}${propertyAddress ? ` · ${esc(propertyAddress)}` : ''}</p>
+        ${lostReason ? `<p class="admin-error">Lost reason: ${esc(lostReason)}</p>` : ''}
+      </div>
+      <div class="admin-actions">
+        ${customerId ? `<button class="btn btn--primary btn--small" type="button" data-pipeline-drawer-customer="${esc(customerId)}">Open customer workspace</button>` : ''}
+        <button class="btn btn--secondary btn--small" type="button" data-pipeline-drawer-estimate="${esc(id)}" data-pipeline-customer="${esc(customerId)}">Create estimate</button>
+        <button class="btn btn--secondary btn--small" type="button" data-pipeline-drawer-booking="${esc(id)}" data-pipeline-customer="${esc(customerId)}">Convert to booking</button>
+        <button class="btn btn--ghost btn--small" type="button" data-admin-action="lead-open" data-id="${esc(id)}">Open inquiry record</button>
+      </div>
+    </div>
+    <div class="admin-pipeline-drawer__grid">
+      <section class="admin-pipeline-drawer__section">
+        <h4>Stage and ownership</h4>
+        ${canWrite ? `<form class="admin-form admin-form--grid" data-pipeline-details-form="${esc(id)}" style="max-width:none">
+          <label>Stage <select data-pipeline-stage-select="${esc(id)}" data-current-stage="${esc(stage)}" aria-label="Move stage">${pipelineStageOptionsHtml(stage)}</select></label>
+          <label>Owner <select name="ownerAdminUserId"><option value="">Unassigned</option>${pipelineOwnerOptionsHtml(owner)}</select></label>
+          <label class="admin-field--wide">Next action <input name="nextAction" maxlength="500" value="${esc(nextAction)}" /></label>
+          <label>Follow-up date <input name="followUpAt" type="date" value="${esc(due)}" /></label>
+          <label>Estimated value (USD) <input name="estimatedValue" type="number" min="0" step="0.01" value="${value > 0 ? esc((value / 100).toFixed(2)) : ''}" /></label>
+          <div class="admin-field--wide admin-actions"><button class="btn btn--secondary btn--small" type="submit">Save follow-up</button><button class="btn btn--ghost btn--small" type="button" data-pipeline-log-contact="${esc(id)}">Log contact</button><button class="btn btn--ghost btn--small" type="button" data-pipeline-task="${esc(id)}" data-pipeline-customer="${esc(customerId)}" data-pipeline-title="${esc(title)}">Add task</button></div>
+        </form>` : '<p class="admin-muted">Lead write permission is required to edit this opportunity.</p>'}
+      </section>
+      <section class="admin-pipeline-drawer__section">
+        <h4>Linked work</h4>
+        <p class="admin-muted"><strong>Estimates:</strong> ${estimates.length ? estimates.map((estimate) => `${esc(String(estimate.quote_reference ?? 'Estimate'))} (${esc(titleCase(String(estimate.status ?? '')))}, ${esc(money(Number(estimate.total_cents ?? 0)))})`).join(' · ') : 'None linked yet.'}</p>
+        <p class="admin-muted"><strong>Appointments:</strong> ${appointments.length ? appointments.map((appointment) => `${esc(String(appointment.reference ?? 'Job'))} (${esc(titleCase(String(appointment.status ?? '')))})`).join(' · ') : 'No booking yet.'}</p>
+        <p class="admin-muted"><strong>Tasks:</strong> ${tasks.length ? tasks.map((task) => `${esc(String(task.title ?? 'Task'))} (${esc(titleCase(String(task.status ?? 'open')))})`).join(' · ') : 'No linked tasks.'}</p>
+      </section>
+    </div>
+    <section class="admin-pipeline-drawer__section">
+      <h4>Contact history</h4>
+      ${communications.length ? communications.map((comm) => `<div class="admin-record"><p><strong>${esc(titleCase(String(comm.channel ?? 'email')))} ${esc(String(comm.direction ?? 'outbound'))}</strong> · ${esc(titleCase(String(comm.status ?? '')))} · ${esc(dateTime(String(comm.created_at ?? '')))}</p>${comm.subject ? `<p class="admin-muted">${esc(String(comm.subject))}</p>` : ''}</div>`).join('') : '<p class="admin-muted">No communication records linked to this customer yet.</p>'}
+    </section>
+    <section class="admin-pipeline-drawer__section">
+      <h4>Stage history</h4>
+      ${history.length ? history.map((entry) => `<div class="admin-record"><p><strong>${esc(titleCase(String(entry.from_stage ?? 'new').replaceAll('_', ' ')))} → ${esc(titleCase(String(entry.to_stage ?? '').replaceAll('_', ' ')))}</strong> · ${esc(dateTime(String(entry.created_at ?? '')))}</p><p class="admin-muted">${esc(String(entry.changed_by_name ?? 'System'))}${entry.note ? ` · ${esc(String(entry.note))}` : ''}${entry.lost_reason ? ` · Lost: ${esc(String(entry.lost_reason))}` : ''}</p></div>`).join('') : '<p class="admin-muted">No stage history recorded.</p>'}
+    </section>`;
+}
+
+async function openPipelineDrawer(leadId: string): Promise<void> {
+  const drawer = pipelineDrawerElement();
+  const body = drawer?.querySelector<HTMLElement>('[data-pipeline-drawer-body]');
+  const titleEl = drawer?.querySelector<HTMLElement>('[data-pipeline-drawer-title]');
+  if (!drawer || !body) return;
+  activePipelineLeadId = leadId;
+  const requestId = ++pipelineDrawerLoading;
+  body.innerHTML = '<p class="admin-muted">Loading opportunity…</p>';
+  if (!drawer.open) drawer.showModal();
+  try {
+    const data = await api<Record<string, unknown>>(`/api/admin/pipeline?id=${encodeURIComponent(leadId)}`);
+    if (requestId !== pipelineDrawerLoading || activePipelineLeadId !== leadId) return;
+    const lead = asRecord(data.lead);
+    if (titleEl) titleEl.textContent = pipelineLeadTitle(lead);
+    body.innerHTML = pipelineDrawerHtml(data);
+  } catch (error) {
+    body.innerHTML = `<p class="admin-error">${esc(friendly(error))}</p>`;
+  }
+}
+
+document.addEventListener('click', (event) => {
+  const target = event.target as HTMLElement;
+  const opener = target.closest<HTMLElement>('[data-pipeline-open]');
+  if (opener) {
+    event.preventDefault();
+    void openPipelineDrawer(opener.dataset.pipelineOpen ?? '').catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  if (target.closest('[data-pipeline-drawer-close]')) {
+    closePipelineDrawer();
+    return;
+  }
+  const customerButton = target.closest<HTMLElement>('[data-pipeline-drawer-customer]');
+  if (customerButton) {
+    const customerId = customerButton.dataset.pipelineDrawerCustomer ?? '';
+    closePipelineDrawer();
+    void (async () => {
+      await loadView('customers');
+      await openCustomer(customerId);
+    })().catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  const estimateButton = target.closest<HTMLElement>('[data-pipeline-drawer-estimate]');
+  if (estimateButton) {
+    const customerId = estimateButton.dataset.pipelineCustomer ?? '';
+    closePipelineDrawer();
+    void (async () => {
+      await loadView('quick-estimate');
+      if (customerId) {
+        const select = quickField<HTMLSelectElement>('customerId');
+        if (select) {
+          await ensureCustomerSelectOption(select, customerId);
+          select.value = customerId;
+          select.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
+    })().catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  const bookingButton = target.closest<HTMLElement>('[data-pipeline-drawer-booking]');
+  if (bookingButton) {
+    const customerId = bookingButton.dataset.pipelineCustomer ?? '';
+    closePipelineDrawer();
+    void (async () => {
+      if (!customerId) {
+        await loadView('leads');
+        setAppError('Link or convert this inquiry to a customer before creating a booking. The inquiry record remains available.');
+        return;
+      }
+      await runCustomerQuickAction(customerId, 'booking');
+    })().catch((error) => setAppError(friendly(error)));
+  }
+});
+
 document.addEventListener('change', (event) => {
   const select = (event.target as HTMLElement).closest<HTMLSelectElement>('[data-pipeline-stage-select]');
   if (!select) return;
@@ -5600,6 +5836,7 @@ document.addEventListener('change', (event) => {
         body: JSON.stringify({ action: 'update_stage', leadId, stage, lostReason }),
       });
       await Promise.all([loadPipeline(), loadLeads().catch(() => undefined)]);
+      if (activePipelineLeadId === leadId && pipelineDrawerElement()?.open) await openPipelineDrawer(leadId);
     } catch (error) {
       select.value = previous;
       setAppError(friendly(error));
@@ -5631,7 +5868,10 @@ document.addEventListener('submit', (event) => {
       estimatedValueCents: estimatedCents,
     }),
   })
-    .then(() => loadPipeline())
+    .then(async () => {
+      await loadPipeline();
+      if (activePipelineLeadId === leadId && pipelineDrawerElement()?.open) await openPipelineDrawer(leadId);
+    })
     .catch((error) => setAppError(friendly(error)));
 });
 
@@ -5667,6 +5907,7 @@ document.addEventListener('click', (event) => {
           }),
         });
         await Promise.all([loadPipeline(), loadSalesTasks().catch(() => undefined)]);
+        if (activePipelineLeadId === leadId && pipelineDrawerElement()?.open) await openPipelineDrawer(leadId);
       } catch (error) {
         setAppError(friendly(error));
       }
@@ -5692,6 +5933,7 @@ document.addEventListener('click', (event) => {
           body: JSON.stringify({ action: 'log_contact', leadId, note }),
         });
         await loadPipeline();
+        if (activePipelineLeadId === leadId && pipelineDrawerElement()?.open) await openPipelineDrawer(leadId);
       } catch (error) {
         setAppError(friendly(error));
       }
@@ -14879,6 +15121,9 @@ document.addEventListener('click', (event) => {
       detail.hidden = true;
       detail.innerHTML = '';
     }
+    const directory = document.querySelector<HTMLElement>('[data-customer-directory]');
+    if (directory) directory.hidden = false;
+    document.querySelector<HTMLElement>('[data-admin-view="customers"]')?.classList.remove('admin-customer-workspace-open');
     openCustomerId = '';
     activeCustomer360 = null;
     customer360State = null;
@@ -14889,7 +15134,10 @@ document.addEventListener('click', (event) => {
     void action('/api/admin/leads', { action: 'update', leadId: id, status: select?.value ?? '' });
   }
   if (actionName === 'lead-retry') void action('/api/admin/leads', { action: 'retry_notification', leadId: id });
-  if (actionName === 'lead-open') void openLead(id).catch((error) => setAppError(friendly(error)));
+  if (actionName === 'lead-open') {
+    closePipelineDrawer();
+    void openLead(id).catch((error) => setAppError(friendly(error)));
+  }
   if (actionName === 'lead-commercial-packet') {
     void loadView('commercial')
       .then(() => openCommercialPacketForCustomer(id, target.dataset.email ?? ''))

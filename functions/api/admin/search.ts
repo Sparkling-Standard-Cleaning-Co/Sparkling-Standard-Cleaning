@@ -8,13 +8,15 @@ import {
 interface Env extends AdminDbEnv {}
 
 interface SearchResult {
-  type: 'customer' | 'lead' | 'job' | 'invoice' | 'document';
+  type: 'customer' | 'lead' | 'job' | 'invoice' | 'document' | 'property' | 'estimate' | 'recurring_plan';
   id: string;
   title: string;
   subtitle: string;
   view: string;
   at?: string;
   amountCents?: number;
+  customerId?: string;
+  tab?: string;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -133,6 +135,111 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       );
     }
 
+    if (can(actor, 'customer.read')) {
+      searches.push(
+        (async () => {
+          const branch = scope(actor, 'c.primary_branch_id');
+          const rows = await db
+            .prepare(
+              `SELECT p.id, p.customer_id, p.label, p.line1, p.line2, p.city, p.state, p.postal_code, p.status,
+                      c.first_name, c.last_name, c.company_name
+               FROM properties p JOIN customers c ON c.id = p.customer_id
+               WHERE p.status <> 'archived' AND c.source <> 'financial_system'
+                 AND (
+                   instr(lower(COALESCE(p.label, '')), ?) > 0
+                   OR instr(lower(COALESCE(p.line1, '') || ' ' || COALESCE(p.line2, '') || ' ' || COALESCE(p.city, '') || ' ' || COALESCE(p.state, '') || ' ' || COALESCE(p.postal_code, '')), ?) > 0
+                   OR instr(lower(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')), ?) > 0
+                 )${branch.sql}
+               ORDER BY p.updated_at DESC LIMIT 5`,
+            )
+            .bind(needle, needle, needle, ...branch.bind)
+            .all<Record<string, unknown>>()
+            .catch(() => ({ results: [] as Array<Record<string, unknown>> }));
+          for (const row of rows.results ?? []) {
+            results.push({
+              type: 'property',
+              id: String(row.id),
+              title: `${String(row.label || 'Service property')} — ${String(row.line1 || '')}`.trim(),
+              subtitle: `${customerName(row)} · ${[row.city, row.state, row.postal_code].filter(Boolean).join(' ')}`.trim(),
+              view: 'customers',
+              customerId: String(row.customer_id),
+              tab: 'properties',
+            });
+          }
+        })(),
+      );
+      searches.push(
+        (async () => {
+          const branch = scope(actor, 'c.primary_branch_id');
+          const rows = await db
+            .prepare(
+              `SELECT rp.id, rp.customer_id, rp.frequency, rp.status, rp.ongoing_price_cents, rp.next_visit_date,
+                      c.first_name, c.last_name, c.company_name
+               FROM recurring_plans rp JOIN customers c ON c.id = rp.customer_id
+               WHERE c.source <> 'financial_system'
+                 AND (
+                   instr(lower(COALESCE(rp.frequency, '')), ?) > 0
+                   OR instr(lower(COALESCE(rp.service_code, '')), ?) > 0
+                   OR instr(lower(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')), ?) > 0
+                   OR instr(lower(COALESCE(c.company_name, '')), ?) > 0
+                 )${branch.sql}
+               ORDER BY rp.created_at DESC LIMIT 5`,
+            )
+            .bind(needle, needle, needle, needle, ...branch.bind)
+            .all<Record<string, unknown>>()
+            .catch(() => ({ results: [] as Array<Record<string, unknown>> }));
+          for (const row of rows.results ?? []) {
+            results.push({
+              type: 'recurring_plan',
+              id: String(row.id),
+              title: `Recurring ${label(row.frequency)} plan`,
+              subtitle: `${customerName(row)} · ${label(row.status)}${row.next_visit_date ? ` · next ${String(row.next_visit_date)}` : ''}`,
+              view: 'customers',
+              customerId: String(row.customer_id),
+              tab: 'schedule',
+            });
+          }
+        })(),
+      );
+    }
+
+    if (can(actor, 'finance.read')) {
+      searches.push(
+        (async () => {
+          const branch = scope(actor, 'c.primary_branch_id');
+          const rows = await db
+            .prepare(
+              `SELECT e.id, e.customer_id, e.quote_reference, e.status, e.total_cents, e.created_at,
+                      c.first_name, c.last_name, c.company_name
+               FROM estimates e JOIN customers c ON c.id = e.customer_id
+               WHERE c.source <> 'financial_system'
+                 AND (
+                   instr(lower(COALESCE(e.quote_reference, '')), ?) > 0
+                   OR instr(lower(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')), ?) > 0
+                   OR instr(lower(COALESCE(c.company_name, '')), ?) > 0
+                 )${branch.sql}
+               ORDER BY e.created_at DESC LIMIT 5`,
+            )
+            .bind(needle, needle, needle, ...branch.bind)
+            .all<Record<string, unknown>>()
+            .catch(() => ({ results: [] as Array<Record<string, unknown>> }));
+          for (const row of rows.results ?? []) {
+            results.push({
+              type: 'estimate',
+              id: String(row.id),
+              title: `Estimate ${String(row.quote_reference || '')}`.trim(),
+              subtitle: `${customerName(row)} · ${label(row.status)}`,
+              view: 'customers',
+              customerId: String(row.customer_id),
+              tab: 'overview',
+              at: String(row.created_at ?? ''),
+              amountCents: Number(row.total_cents ?? 0),
+            });
+          }
+        })(),
+      );
+    }
+
     if (can(actor, 'job.read') || can(actor, 'booking.read')) {
       searches.push(
         (async () => {
@@ -237,12 +344,15 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     const order: Record<SearchResult['type'], number> = {
       customer: 0,
       lead: 1,
-      job: 2,
-      invoice: 3,
-      document: 4,
+      property: 2,
+      recurring_plan: 3,
+      estimate: 4,
+      job: 5,
+      invoice: 6,
+      document: 7,
     };
     results.sort((left, right) => order[left.type] - order[right.type]);
-    return json({ ok: true, query: q, results: results.slice(0, 20) });
+    return json({ ok: true, query: q, results: results.slice(0, 25) });
   } catch (error) {
     return json(
       { ok: false, error: error instanceof AdminAuthError ? error.code : 'search_failed' },

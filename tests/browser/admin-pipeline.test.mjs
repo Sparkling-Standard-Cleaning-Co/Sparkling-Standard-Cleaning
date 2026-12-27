@@ -1,4 +1,4 @@
-// Sales pipeline browser coverage: board/list views, stage moves (including
+﻿// Sales pipeline browser coverage: board/list views, stage moves (including
 // lost-reason prompt), follow-up editing, filters, task creation and lead detail.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -308,14 +308,16 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
     );
     await page.locator('[data-pipeline-column="lost"] [data-pipeline-card="lead_new"]').getByText(/Chose another provider/).waitFor();
 
-    // Edit follow-up details on the second opportunity.
+    // Compact cards open the opportunity drawer for follow-up, contact and task actions.
     const quotedCard = page.locator('[data-pipeline-card="lead_quoted"]');
-    await quotedCard.locator('details.admin-detail-toggle summary').click();
-    await quotedCard.locator('select[name="ownerAdminUserId"]').selectOption('admin_owner');
-    await quotedCard.locator('input[name="nextAction"]').fill('Confirm walkthrough');
-    await quotedCard.locator('input[name="followUpAt"]').fill('2026-12-30');
-    await quotedCard.locator('input[name="estimatedValue"]').fill('325.50');
-    await quotedCard.locator('button[type="submit"]').click();
+    await quotedCard.locator('[data-pipeline-open]').click();
+    const drawer = page.locator('[data-pipeline-drawer][open]');
+    await drawer.locator('[data-pipeline-drawer-body]').getByText('Quinn Quoted').waitFor();
+    await drawer.locator('select[name="ownerAdminUserId"]').selectOption('admin_owner');
+    await drawer.locator('input[name="nextAction"]').fill('Confirm walkthrough');
+    await drawer.locator('input[name="followUpAt"]').fill('2026-12-30');
+    await drawer.locator('input[name="estimatedValue"]').fill('325.50');
+    await drawer.locator('button[type="submit"]').click();
     await page.waitForFunction(() => true);
     const detailPost = pipelinePosts.find((entry) => entry.action === 'update_details' && entry.leadId === 'lead_quoted');
     assert.ok(detailPost);
@@ -325,7 +327,7 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
     assert.equal(detailPost.estimatedValueCents, 32550);
 
     // Log contact creates a history record and updates last contact.
-    await page.locator('[data-pipeline-log-contact="lead_quoted"]').click();
+    await drawer.locator('[data-pipeline-log-contact="lead_quoted"]').click();
     await page.locator('[data-admin-dialog][open]').waitFor({ state: 'visible' });
     await page.locator('[data-admin-dialog-body] input').fill('Left voicemail');
     await page.locator('[data-admin-dialog-confirm]').click();
@@ -333,12 +335,14 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
     assert.ok(pipelinePosts.some((entry) => entry.action === 'log_contact' && entry.leadId === 'lead_quoted' && entry.note === 'Left voicemail'));
 
     // Create a pipeline task linked to the lead.
-    await page.locator('[data-pipeline-task="lead_quoted"]').click();
+    await drawer.locator('[data-pipeline-task="lead_quoted"]').click();
     await page.locator('[data-admin-dialog][open]').waitFor({ state: 'visible' });
     await page.locator('[data-admin-dialog-body] input').fill('Prepare estimate follow-up');
     await page.locator('[data-admin-dialog-confirm]').click();
     await page.waitForFunction(() => true);
     assert.ok(taskPosts.some((entry) => entry.action === 'create' && entry.leadId === 'lead_quoted' && entry.title === 'Prepare estimate follow-up'));
+
+    await drawer.locator('[data-pipeline-drawer-close]').click();
 
     // List view and filters use the same API and persist the view toggle.
     await page.locator('[data-pipeline-view-toggle="list"]').click();
@@ -362,8 +366,9 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
     await page.locator('[data-pipeline-filter-followup]').selectOption('');
     await page.locator('.admin-pipeline-list').getByText('Quinn Quoted').waitFor();
 
-    // Open lead detail shows pipeline context, linked tasks, estimates and history.
-    await page.locator('.admin-pipeline-list [data-admin-action="lead-open"]').first().click();
+    // The list opens the same opportunity drawer; the inquiry record remains one action away.
+    await page.locator('.admin-pipeline-list [data-pipeline-open]').first().click();
+    await page.locator('[data-pipeline-drawer][open] [data-admin-action="lead-open"]').click();
     const leadDetail = page.locator('[data-admin-lead-detail]');
     await leadDetail.locator('[data-lead-pipeline]').waitFor({ state: 'visible' });
     const detailText = (await leadDetail.innerText()) ?? '';

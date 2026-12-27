@@ -189,7 +189,7 @@ import {
             </div>
             <div class="admin-topbar__actions">
               <form class="admin-global-search" data-admin-global-search role="search" autocomplete="off">
-                <input type="search" id="admin-global-search-input" data-admin-global-search-input aria-label="Search customers, inquiries, jobs, invoices and documents" placeholder="Search records…" aria-controls="admin-global-search-results" aria-expanded="false" />
+                <input type="search" id="admin-global-search-input" data-admin-global-search-input aria-label="Search customers, properties, inquiries, estimates, recurring plans, jobs, invoices and documents" placeholder="Search records…" aria-controls="admin-global-search-results" aria-expanded="false" />
                 <div class="admin-search-results" id="admin-global-search-results" data-admin-global-search-results role="listbox" aria-label="Search results" hidden></div>
               </form>
               <div class="admin-create-menu" data-admin-create-menu-wrap>
@@ -237,7 +237,8 @@ import {
           <p class="admin-error" data-admin-app-error role="alert"></p>
 
           <section class="admin-view" data-admin-view="overview">
-            <div class="admin-grid" data-admin-kpis></div>
+            <div class="admin-kpi-grid" data-admin-kpis></div>
+            <div data-admin-priority-queue class="admin-priority-queue-wrap"></div>
             <div class="admin-today-grid" style="margin-top:1rem;">
               <div class="admin-card">
                 <div class="admin-detail-head">
@@ -461,22 +462,31 @@ import {
             </div>
           </section>
 
-          <section class="admin-view" data-admin-view="customers" hidden>
-            <div class="admin-card">
-              <h2 class="admin-section-title">Customers</h2>
-              <form class="admin-inline-form" data-admin-customer-search>
-                <label>View <select name="status" aria-label="Customer view"><option value="active" selected>Active customers</option><option value="archived">Archived customers</option><option value="deleted">Deleted / anonymized records</option><option value="">All customers</option></select></label>
-                <label>Segment <select name="segment" aria-label="Customer segment"><option value="" selected>All customers</option><option value="recurring">Recurring service</option><option value="upcoming">Upcoming appointment</option><option value="balance">Outstanding balance</option></select></label>
-                <label>Search <input name="q" type="search" placeholder="Name, email, phone or address" /></label>
-                <label>Sort <select name="sort"><option value="created_at">Newest first</option><option value="name">Name</option><option value="status">Status</option></select></label>
-                <label>Page size <select name="pageSize"><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label>
-                <button class="btn btn--secondary btn--small" type="submit">Search</button>
-                <button class="btn btn--ghost btn--small" type="button" data-admin-customer-new>New customer</button>
-              </form>
-              <div data-admin-customers style="margin-top:1rem;"></div>
-              <div data-admin-customers-pagination style="margin-top:.75rem;"></div>
-              <div class="admin-detail" data-admin-customer-detail hidden></div>
+          <section class="admin-view admin-customers-view" data-admin-view="customers" hidden>
+            <div data-customer-directory>
+              <div class="admin-card">
+                <h2 class="admin-section-title">Customers</h2>
+                <form class="admin-inline-form" data-admin-customer-search>
+                  <label>View <select name="status" aria-label="Customer view"><option value="active" selected>Active customers</option><option value="archived">Archived customers</option><option value="deleted">Deleted / anonymized records</option><option value="">All customers</option></select></label>
+                  <label>Segment <select name="segment" aria-label="Customer segment"><option value="" selected>All customers</option><option value="recurring">Recurring service</option><option value="one_time">One-time / no active plan</option><option value="upcoming">Upcoming appointment</option><option value="attention">Needs attention</option><option value="commercial">Commercial account</option><option value="balance">Outstanding balance</option></select></label>
+                  <label>Search <input name="q" type="search" placeholder="Name, email, phone or address" /></label>
+                  <label>Sort <select name="sort"><option value="created_at">Newest first</option><option value="name">Name</option><option value="status">Status</option></select></label>
+                  <label>Page size <select name="pageSize"><option value="25">25</option><option value="50">50</option><option value="100">100</option></select></label>
+                  <button class="btn btn--secondary btn--small" type="submit">Search</button>
+                  <button class="btn btn--ghost btn--small" type="button" data-admin-customer-new>New customer</button>
+                </form>
+                <div class="admin-view-chips" aria-label="Saved customer views">
+                  <button class="btn btn--ghost btn--small" type="button" data-customer-saved-view="recurring">Recurring customers</button>
+                  <button class="btn btn--ghost btn--small" type="button" data-customer-saved-view="upcoming">Upcoming service</button>
+                  <button class="btn btn--ghost btn--small" type="button" data-customer-saved-view="attention">Needs attention</button>
+                  <button class="btn btn--ghost btn--small" type="button" data-customer-saved-view="commercial">Commercial</button>
+                  <button class="btn btn--ghost btn--small" type="button" data-customer-saved-view="">All active</button>
+                </div>
+                <div data-admin-customers style="margin-top:1rem;"></div>
+                <div data-admin-customers-pagination style="margin-top:.75rem;"></div>
+              </div>
             </div>
+            <div class="admin-customer-workspace" data-admin-customer-detail hidden></div>
           </section>
 
           <section class="admin-view" data-admin-view="restrictions" hidden>
@@ -2406,6 +2416,18 @@ import {
           <button class="btn btn--primary btn--small" value="confirm" data-admin-dialog-confirm>Confirm</button>
         </div>
       </form>
+    </dialog>
+    <dialog class="admin-dialog admin-pipeline-drawer-dialog" data-pipeline-drawer aria-labelledby="admin-pipeline-drawer-title">
+      <div class="admin-pipeline-drawer">
+        <header class="admin-pipeline-drawer__head">
+          <div>
+            <p class="admin-muted" style="margin:0;">Sales opportunity</p>
+            <h2 id="admin-pipeline-drawer-title" data-pipeline-drawer-title>Opportunity</h2>
+          </div>
+          <button class="btn btn--ghost btn--small" type="button" data-pipeline-drawer-close>Close</button>
+        </header>
+        <div class="admin-pipeline-drawer__body" data-pipeline-drawer-body></div>
+      </div>
     </dialog>
     <div data-admin-calendar-dialog></div>
     <script>

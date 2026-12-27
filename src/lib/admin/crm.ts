@@ -98,6 +98,25 @@ function customerFilters(actor: AdminActor, input: CustomerListInput): { sql: st
   const segmentBind: unknown[] = [];
   if (segment === 'recurring') {
     segmentSql = " AND EXISTS (SELECT 1 FROM recurring_plans rp WHERE rp.customer_id = c.id AND rp.status = 'active')";
+  } else if (segment === 'one_time') {
+    segmentSql = " AND NOT EXISTS (SELECT 1 FROM recurring_plans rp WHERE rp.customer_id = c.id AND rp.status = 'active')";
+  } else if (segment === 'commercial') {
+    segmentSql =
+      " AND (EXISTS (SELECT 1 FROM commercial_proposals cp WHERE cp.customer_id = c.id) OR EXISTS (SELECT 1 FROM commercial_contracts cc WHERE cc.customer_id = c.id))";
+  } else if (segment === 'attention') {
+    const parts = [
+      "EXISTS (SELECT 1 FROM signing_requests sr WHERE sr.customer_id = c.id AND sr.status IN ('pending','partially_signed'))",
+    ];
+    if (canReadFinance(actor)) {
+      parts.push(
+        "EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id = c.id AND i.balance_cents > 0 AND i.status IN ('open','partially_paid','overdue'))",
+      );
+    }
+    parts.push(
+      "EXISTS (SELECT 1 FROM admin_tasks t WHERE t.customer_id = c.id AND t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date <= ?)",
+    );
+    segmentSql = ` AND (${parts.join(' OR ')})`;
+    segmentBind.push(nowIso.slice(0, 10));
   } else if (segment === 'balance') {
     segmentSql = canReadFinance(actor)
       ? " AND EXISTS (SELECT 1 FROM invoices i WHERE i.customer_id = c.id AND i.balance_cents > 0 AND i.status IN ('open','partially_paid','overdue'))"
@@ -140,6 +159,9 @@ export async function listCustomers(
   const financeColumn = canReadFinance(actor)
     ? `(SELECT COALESCE(SUM(i.balance_cents), 0) FROM invoices i WHERE i.customer_id = c.id AND i.balance_cents > 0 AND i.status IN ('open','partially_paid','overdue'))`
     : 'NULL';
+  const openInvoiceColumn = canReadFinance(actor)
+    ? `(SELECT COUNT(*) FROM invoices i WHERE i.customer_id = c.id AND i.balance_cents > 0 AND i.status IN ('open','partially_paid','overdue'))`
+    : 'NULL';
   const result = await db
     .prepare(
       `SELECT c.id, c.first_name, c.last_name, c.company_name, c.status, c.source,
@@ -149,14 +171,18 @@ export async function listCustomers(
               (SELECT value FROM customer_contacts cc WHERE cc.customer_id = c.id AND cc.kind = 'phone' ORDER BY cc.is_primary DESC LIMIT 1) AS phone,
               (SELECT COUNT(*) FROM properties p WHERE p.customer_id = c.id AND p.status = 'active') AS property_count,
               (SELECT MIN(a.start_at) FROM appointments a WHERE a.customer_id = c.id AND a.status IN ('pending','confirmed','in_progress') AND a.start_at >= ?) AS next_appointment_at,
+              (SELECT MAX(a.start_at) FROM appointments a WHERE a.customer_id = c.id AND a.status = 'completed') AS last_service_at,
               (SELECT rp.frequency FROM recurring_plans rp WHERE rp.customer_id = c.id AND rp.status = 'active' ORDER BY rp.created_at DESC LIMIT 1) AS recurring_frequency,
               (SELECT rp.next_visit_date FROM recurring_plans rp WHERE rp.customer_id = c.id AND rp.status = 'active' ORDER BY rp.created_at DESC LIMIT 1) AS recurring_next_visit_date,
+              (SELECT COUNT(*) FROM signing_requests sr WHERE sr.customer_id = c.id AND sr.status IN ('pending','partially_signed')) AS unsigned_document_count,
+              (SELECT COUNT(*) FROM admin_tasks t WHERE t.customer_id = c.id AND t.status IN ('open','in_progress') AND t.due_date IS NOT NULL AND t.due_date <= ?) AS due_task_count,
+              ${openInvoiceColumn} AS open_invoice_count,
               ${financeColumn} AS balance_cents
        FROM customers c LEFT JOIN branches b ON b.id = c.primary_branch_id
        ${filter.sql}
        ORDER BY ${CUSTOMER_SORTS[bounds.sort]} LIMIT ? OFFSET ?`,
     )
-    .bind(nowIso, ...filter.bind, bounds.limit, bounds.offset)
+    .bind(nowIso, nowIso.slice(0, 10), ...filter.bind, bounds.limit, bounds.offset)
     .all();
   return result.results ?? [];
 }

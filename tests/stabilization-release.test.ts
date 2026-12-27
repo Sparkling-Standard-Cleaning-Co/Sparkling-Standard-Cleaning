@@ -54,11 +54,12 @@ test('lead notification shows an access preference and never echoes legacy acces
   assert.doesNotMatch(source, /fields, 'access_notes'/);
 });
 
-test('admin customer Close returns to the list and gift register no longer links to the retired legacy page', () => {
+test('admin customer workspace returns cleanly to the filtered list and gift register no longer links to the retired legacy page', () => {
   const admin = read('src/scripts/admin.ts');
   assert.doesNotMatch(admin, /data-admin-action="customer-create">Close/);
-  assert.match(admin, /data-admin-action="customer-close">Close/);
+  assert.match(admin, /data-admin-action="customer-close">← Back to customers/);
   assert.match(admin, /actionName === 'customer-close'/);
+  assert.match(admin, /admin-customer-admin-menu/);
   const page = read('src/pages/admin/index.astro');
   assert.doesNotMatch(page, /href="\/gift-admin\/"/);
   assert.match(page, /Gift certificate balances are authoritative here/);
