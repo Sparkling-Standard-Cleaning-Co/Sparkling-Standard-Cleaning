@@ -298,6 +298,29 @@ for (const [name, browserType] of [
       assert.equal(adminErrors.length, 0, adminErrors.join('\n'));
       await adminContext.close();
 
+      // Mobile admin (phone drawer, record cards, Customer 360 tabs)
+      const mobileAdminContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+      const mobileAdminPage = await mobileAdminContext.newPage();
+      const mobileAdminErrors = attachErrors(mobileAdminPage);
+      await mockAdmin(mobileAdminPage);
+      await mobileAdminPage.goto(BASE + '/admin/', { waitUntil: 'load' });
+      await mobileAdminPage.locator('[data-admin-app]:not([hidden])').waitFor({ state: 'visible' });
+      assert.ok((await mobileAdminPage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1, 'mobile admin overview does not overflow');
+      await mobileAdminPage.locator('[data-admin-menu-toggle]').click();
+      await mobileAdminPage.waitForFunction(() => document.querySelector('.admin-sidebar')?.classList.contains('is-open'));
+      await mobileAdminPage.locator('[data-admin-primary="customers"]').click();
+      await mobileAdminPage.locator('[data-admin-view="customers"]:not([hidden])').waitFor({ state: 'visible' });
+      await mobileAdminPage.locator('[data-admin-customers]').getByText('Cross Browser').first().waitFor({ state: 'visible' });
+      assert.ok((await mobileAdminPage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1, 'mobile admin customer cards do not overflow');
+      await mobileAdminPage.locator('[data-admin-customers] button[data-admin-action="customer-open"]').first().click();
+      await mobileAdminPage.locator('[data-customer-header]').waitFor({ state: 'visible' });
+      assert.equal(await mobileAdminPage.locator('[data-customer-tab]').count(), 8);
+      await mobileAdminPage.locator('[data-customer-tab="properties"]').click();
+      await mobileAdminPage.locator('[data-customer-tabpanel]').getByText('100 Cross Way').waitFor({ state: 'visible' });
+      assert.ok((await mobileAdminPage.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 1, 'mobile Customer 360 does not overflow');
+      assert.equal(mobileAdminErrors.length, 0, mobileAdminErrors.join('\n'));
+      await mobileAdminContext.close();
+
       // Customer portal
       const portalContext = await browser.newContext({ viewport: { width: 390, height: 900 } });
       const portalPage = await portalContext.newPage();
