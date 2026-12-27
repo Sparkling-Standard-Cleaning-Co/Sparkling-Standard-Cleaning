@@ -13,7 +13,10 @@ the Tampa assessment/questionnaire at
 **2026-12-27 production activation release - deployed:** application code **`2dae0fd`** is live
 on `main` and `production-safe` in Cloudflare Pages production deployment
 **`c6c10a73-6a84-4728-a8ed-5094f97fb6ae`** (direct upload of the locally validated build after the
-Git-triggered build deployment failed at the Cloudflare Pages stage). Production D1 was backed up
+Git-triggered build deployment failed at the Cloudflare Pages stage). Follow-up docs/CI commit
+`d065f2e` then auto-deployed through Git integration as Production deployment
+**`8c42cabb-a080-41e5-a5b2-750737ed75e9`** with the same validated app asset; CI browser workflow
+was split from cross-browser and one test-only pipeline POST wait was stabilized. Production D1 was backed up
 first via successful run `52051744461` (archive `sparkling-standard-backup-2026-12-27T03-39-45-complete.ssbk`,
 291 files, 15,189,971 bytes, SHA-256 `e47c076cac25f97d2acf93110536357ce8188c7bc0a453faa811d5278b0739e8`,
 R2 + OneDrive verified, isolated restore passed) and then migrated by run `52052059007` from updated

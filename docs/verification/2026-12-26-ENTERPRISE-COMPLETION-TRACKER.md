@@ -3,7 +3,7 @@
 **Branch:** `production-safe` -> `main`
 **Session start HEAD:** `59cf815` (implementation `fb13995`); production release application commit **`2dae0fd`**
 **Production baseline before release:** source `5156a97`, Cloudflare Pages production deployment `2f2e495b-d34f-4985-b63b-6e97911e0de6`, 81 migrations
-**Active production deployment after 2026-12-27 activation:** `c6c10a73-6a84-4728-a8ed-5094f97fb6ae` (source `2dae0fd`)
+**Application release deployment:** `c6c10a73-6a84-4728-a8ed-5094f97fb6ae` (source `2dae0fd`; follow-up docs/CI commit `d065f2e` auto-deployed as `8c42cabb-a080-41e5-a5b2-750737ed75e9`)
 **Repository / production migrations:** **91** (`0082`-`0091` applied to production after verified backup)
 **Release status:** **PRODUCTION RELEASED 2026-12-27.** See `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`. Payment portal/admin-portal/refund gates enabled; legacy gift-admin retired; manual review templates, retention approval and readiness truth shipped; vault/Turnstile/escrow remain owner-deferred; Tampa Bay remains prelaunch inquiry-only (`docs/operations/TAMPA-BAY-READINESS-ASSESSMENT-2026-12-27.md`).
 

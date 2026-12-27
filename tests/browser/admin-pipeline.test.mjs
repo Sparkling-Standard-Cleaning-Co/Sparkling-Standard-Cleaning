@@ -12,6 +12,22 @@ const BASE = `http://localhost:${PORT}`;
 let server;
 let browser;
 
+async function waitForCondition(predicate, timeout = 10000) {
+  const deadline = Date.now() + timeout;
+  let lastError;
+  while (Date.now() < deadline) {
+    try {
+      if (predicate()) return;
+      lastError = undefined;
+    } catch (error) {
+      lastError = error;
+    }
+    await delay(50);
+  }
+  if (lastError) throw lastError;
+  assert.ok(predicate());
+}
+
 before(async () => {
   server = spawn(process.execPath, ['tests/browser/preview-server.mjs', 'preview', '--port', String(PORT)], {
     stdio: 'ignore',
@@ -287,7 +303,7 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
 
     // Move stage to contacted.
     await page.locator('[data-pipeline-stage-select="lead_new"]').selectOption('contacted');
-    await page.waitForFunction(() => true);
+    await waitForCondition(() => pipelinePosts.some((entry) => entry.action === 'update_stage' && entry.leadId === 'lead_new' && entry.stage === 'contacted'));
     assert.ok(pipelinePosts.some((entry) => entry.action === 'update_stage' && entry.leadId === 'lead_new' && entry.stage === 'contacted'));
     await page.locator('[data-pipeline-column="contacted"] [data-pipeline-card="lead_new"]').waitFor();
 
@@ -296,7 +312,7 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
     await page.locator('[data-admin-dialog][open]').waitFor({ state: 'visible' });
     await page.locator('[data-admin-dialog-body] input').fill('Chose another provider');
     await page.locator('[data-admin-dialog-confirm]').click();
-    await page.waitForFunction(() => true);
+    await waitForCondition(() => pipelinePosts.some((entry) => entry.action === 'update_stage' && entry.leadId === 'lead_new' && entry.stage === 'lost' && entry.lostReason === 'Chose another provider'));
     assert.ok(
       pipelinePosts.some(
         (entry) =>
@@ -318,7 +334,7 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
     await drawer.locator('input[name="followUpAt"]').fill('2026-12-30');
     await drawer.locator('input[name="estimatedValue"]').fill('325.50');
     await drawer.locator('button[type="submit"]').click();
-    await page.waitForFunction(() => true);
+    await waitForCondition(() => pipelinePosts.some((entry) => entry.action === 'update_details' && entry.leadId === 'lead_quoted'));
     const detailPost = pipelinePosts.find((entry) => entry.action === 'update_details' && entry.leadId === 'lead_quoted');
     assert.ok(detailPost);
     assert.equal(detailPost.ownerAdminUserId, 'admin_owner');
@@ -331,7 +347,7 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
     await page.locator('[data-admin-dialog][open]').waitFor({ state: 'visible' });
     await page.locator('[data-admin-dialog-body] input').fill('Left voicemail');
     await page.locator('[data-admin-dialog-confirm]').click();
-    await page.waitForFunction(() => true);
+    await waitForCondition(() => pipelinePosts.some((entry) => entry.action === 'log_contact' && entry.leadId === 'lead_quoted' && entry.note === 'Left voicemail'));
     assert.ok(pipelinePosts.some((entry) => entry.action === 'log_contact' && entry.leadId === 'lead_quoted' && entry.note === 'Left voicemail'));
 
     // Create a pipeline task linked to the lead.
@@ -339,7 +355,7 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
     await page.locator('[data-admin-dialog][open]').waitFor({ state: 'visible' });
     await page.locator('[data-admin-dialog-body] input').fill('Prepare estimate follow-up');
     await page.locator('[data-admin-dialog-confirm]').click();
-    await page.waitForFunction(() => true);
+    await waitForCondition(() => taskPosts.some((entry) => entry.action === 'create' && entry.leadId === 'lead_quoted' && entry.title === 'Prepare estimate follow-up'));
     assert.ok(taskPosts.some((entry) => entry.action === 'create' && entry.leadId === 'lead_quoted' && entry.title === 'Prepare estimate follow-up'));
 
     await drawer.locator('[data-pipeline-drawer-close]').click();
@@ -356,11 +372,11 @@ test('sales pipeline board and list manage stages, follow-ups, contacts, tasks a
 
     pipelineQueries.length = 0;
     await page.locator('[data-pipeline-filter-owner]').selectOption('unassigned');
-    await page.waitForFunction(() => true);
+    await waitForCondition(() => pipelineQueries.some((query) => query.includes('owner=unassigned')));
     assert.ok(pipelineQueries.some((query) => query.includes('owner=unassigned')));
     await page.locator('[data-pipeline-filter-owner]').selectOption('admin_owner');
     await page.locator('[data-pipeline-filter-followup]').selectOption('overdue');
-    await page.waitForFunction(() => true);
+    await waitForCondition(() => pipelineQueries.some((query) => query.includes('followUp=overdue')));
     assert.ok(pipelineQueries.some((query) => query.includes('followUp=overdue')));
     await page.locator('[data-pipeline-filter-owner]').selectOption('');
     await page.locator('[data-pipeline-filter-followup]').selectOption('');

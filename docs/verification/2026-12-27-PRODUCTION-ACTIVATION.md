@@ -4,7 +4,8 @@
 **Branch:** `production-safe` → `main`
 **Starting production source:** `5156a97` (Cloudflare Pages production deployment `2f2e495b-d34f-4985-b63b-6e97911e0de6`, production D1 at 81 migrations)
 **Application release commit:** `2dae0fdd6066e795ed2ec409ff15ccf05d9f79a9` (`2dae0fd`)
-**Active production deployment:** `c6c10a73-6a84-4728-a8ed-5094f97fb6ae` (Production, branch `main`, source `2dae0fd`, `https://c6c10a73.sparkling-standard-cleaning.pages.dev`)
+**Application release deployment:** `c6c10a73-6a84-4728-a8ed-5094f97fb6ae` (Production, branch `main`, source `2dae0fd`, `https://c6c10a73.sparkling-standard-cleaning.pages.dev`)
+**Follow-up docs/CI commit deployment:** `8c42cabb-a080-41e5-a5b2-750737ed75e9` (Production, branch `main`, source `d065f2e`, automatic Cloudflare Git integration deployment; built admin asset unchanged from validated application source)
 **Production D1:** `82af5623-e4a0-48c5-b5da-b3aea5e84105` — **91 migrations**, **152 tables**, zero foreign-key violations.
 
 ## Release scope delivered
@@ -61,7 +62,7 @@
 | `npm run smoke` | passed 21 pages |
 | New unit coverage | `admin-gifts.test.ts` (3), `admin-reviews-api.test.ts` (2), `review-templates.test.ts` (2), retention approval test (1) |
 
-CI note: initial production-safe `validate` run (`52051816114`) passed validate and cross-browser jobs; its Chromium browser job failed only because `test:browser` also runs the Firefox/WebKit cross-browser file without those browsers installed. Workflow corrected to exclude `cross-browser.test.mjs` from the Chromium job (the dedicated cross-browser job installs Firefox/WebKit and runs it).
+CI note: initial production-safe `validate` run (`52051816114`) passed validate and cross-browser jobs; its Chromium browser job failed only because `test:browser` also runs the Firefox/WebKit cross-browser file without those browsers installed. Workflow corrected to exclude `cross-browser.test.mjs` from the Chromium job (the dedicated cross-browser job installs Firefox/WebKit and runs it). On the follow-up `main` run (`52053244217`), validate and cross-browser passed and the Chromium job passed 313/314 with one test-timing flake in `admin-pipeline.test.mjs`; that test now polls for the mocked POST instead of an immediate no-op wait, and the focused test passes locally. No application runtime code was changed by the CI/test correction.
 
 ## Fresh encrypted backup before migrations
 
@@ -86,7 +87,8 @@ CI note: initial production-safe `validate` run (`52051816114`) passed validate 
 ## Deployment and live verification
 
 - Fast-forward pushed `production-safe` to `main` at `2dae0fd` (`5156a97..2dae0fd`).
-- Git-triggered production deployment `a917ff9e-dc5f-4a45-8ea3-cc58e69a594c` failed on the Cloudflare Pages build stage; the locally validated build was uploaded directly with Wrangler to the connected `main` production branch, producing active production deployment `c6c10a73-6a84-4728-a8ed-5094f97fb6ae`.
+- Git-triggered production deployment `a917ff9e-dc5f-4a45-8ea3-cc58e69a594c` failed on the Cloudflare Pages build stage; the locally validated build was uploaded directly with Wrangler to the connected `main` production branch, producing application release production deployment `c6c10a73-6a84-4728-a8ed-5094f97fb6ae`.
+- The subsequent documentation/CI follow-up commit `d065f2e` deployed automatically through the Git integration as Production deployment `8c42cabb-a080-41e5-a5b2-750737ed75e9`; live checks below were repeated successfully against that build.
 - Live checks against `https://sparkling-standard.com`:
   - `/` → 200.
   - `/gift-admin/` → 200 noindex redirect/notice to `/admin/?view=gift`; legacy login/dashboard/token controls absent.
