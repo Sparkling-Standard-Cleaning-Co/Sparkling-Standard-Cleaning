@@ -512,7 +512,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     // A single photo deletion is a routine owner action inside an authenticated
     // session. Bulk cleanup, exports and retention/legal-hold changes remain
     // step-up protected.
-    if (['photo_cleanup', 'save_retention_policy', 'create_legal_hold', 'release_legal_hold'].includes(action)) {
+    if (['photo_cleanup', 'save_retention_policy', 'set_retention_policy_status', 'create_legal_hold', 'release_legal_hold'].includes(action)) {
       requireStepUp(actor);
     }
     if (action === 'photo_delete') {
@@ -561,6 +561,51 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         detail: `eligible=${result.eligible};protected=${result.protectedEligible};deleted=${result.deleted}`,
       });
       return json({ ok: true, ...result });
+    }
+    if (action === 'set_retention_policy_status') {
+      const id = text(body.id, 120);
+      const status = text(body.status, 20).toLowerCase();
+      if (!id || !['draft', 'active', 'retired'].includes(status)) {
+        return json({ ok: false, error: 'retention_policy_status_invalid' }, 400);
+      }
+      const existing = await db
+        .prepare('SELECT id, record_type FROM retention_policies WHERE id = ? LIMIT 1')
+        .bind(id)
+        .first<{ id: string; record_type: string }>();
+      if (!existing) return json({ ok: false, error: 'retention_policy_not_found' }, 404);
+      const timestamp = new Date().toISOString();
+      if (status === 'active') {
+        await db
+          .prepare(
+            `UPDATE retention_policies
+             SET status = 'active', approved_by_admin_user_id = ?, approved_at = ?, updated_at = ?
+             WHERE id = ?`,
+          )
+          .bind(actor.id, timestamp, timestamp, id)
+          .run();
+      } else if (status === 'draft') {
+        await db
+          .prepare(
+            `UPDATE retention_policies
+             SET status = 'draft', approved_by_admin_user_id = NULL, approved_at = NULL, updated_at = ?
+             WHERE id = ?`,
+          )
+          .bind(timestamp, id)
+          .run();
+      } else {
+        await db
+          .prepare("UPDATE retention_policies SET status = 'retired', updated_at = ? WHERE id = ?")
+          .bind(timestamp, id)
+          .run();
+      }
+      await audit(db, {
+        actorUserId: actor.id,
+        action: `retention.policy_${status}`,
+        entityType: 'retention_policy',
+        entityId: existing.id,
+        detail: existing.record_type,
+      });
+      return json({ ok: true, id: existing.id, status });
     }
     if (action === 'save_retention_policy') {
       const recordType = text(body.recordType, 80).toLowerCase().replace(/[^a-z0-9_.-]/g, '_');

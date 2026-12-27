@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { alertEscalation, incidentOwner } from '../src/lib/admin/operational-ale
 import { reportCsv } from '../src/lib/admin/report-csv.ts';
 import { onRequestGet as reportsGet } from '../functions/api/admin/reports.ts';
 import { onRequestGet as readinessGet } from '../functions/api/admin/readiness.ts';
+import { onRequestPost as storagePost } from '../functions/api/admin/storage.ts';
 
 class SqlStatement implements D1PreparedStatement {
   private values: unknown[] = [];
@@ -146,6 +147,39 @@ test('owner readiness diagnostics expose non-secret configuration truth, branch 
   assert.equal(managerless.status, 401);
 });
 
+test('owner retention approval is explicit, audited and never deletes records', async () => {
+  const db = migratedDb();
+  const owner = await enrollOwner(db, {
+    email: 'retention-owner@example.test',
+    name: 'Retention Owner',
+    password: 'SyntheticOwner!2026',
+  });
+  const session = await createOpsSession(db, owner.id, new Request('https://example.test/api/admin/auth'));
+  const request = new Request('https://example.test/api/admin/storage', {
+    method: 'POST',
+    headers: {
+      Cookie: `__Host-ss_ops=${session.token}`,
+      Origin: 'https://example.test',
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': session.csrf,
+    },
+    body: JSON.stringify({ action: 'set_retention_policy_status', id: 'rpol_prop_leads', status: 'active' }),
+  });
+  const response = await storagePost({ request, env: { DB: db } });
+  assert.equal(response.status, 200);
+  const policy = db.raw
+    .prepare("SELECT status, approved_by_admin_user_id, approved_at FROM retention_policies WHERE id = 'rpol_prop_leads'")
+    .get() as { status: string; approved_by_admin_user_id: string | null; approved_at: string | null };
+  assert.equal(policy.status, 'active');
+  assert.equal(policy.approved_by_admin_user_id, owner.id);
+  assert.ok(policy.approved_at);
+  const audit = db.raw
+    .prepare("SELECT COUNT(*) AS count FROM admin_audit WHERE action = 'retention.policy_active' AND entity_id = 'rpol_prop_leads'")
+    .get() as { count: number };
+  assert.equal(audit.count, 1);
+  const remaining = db.raw.prepare("SELECT COUNT(*) AS count FROM retention_policies WHERE status = 'draft'").get() as { count: number };
+  assert.equal(remaining.count, 9, 'other draft proposals are preserved');
+});
 test('operations report CSV export and pure formatter include drilldown metrics without branch data leakage', async () => {
   const db = migratedDb();
   const owner = await enrollOwner(db, {

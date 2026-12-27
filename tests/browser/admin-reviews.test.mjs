@@ -1,4 +1,4 @@
-// Google Reviews admin surface: searchable completed cleanings, invitation
+﻿// Google Reviews admin surface: searchable completed cleanings, invitation
 // status, preview and no horizontal overflow on a phone-sized viewport.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -99,6 +99,10 @@ test('Google Reviews is usable at phone width and shows the owner controls', asy
   await page.locator('[data-review-eligible-list]').getByText('Google Customer').waitFor();
   assert.equal(await page.locator('input[name="appointmentId"]').count(), 0, 'no manual appointment ID entry');
   await page.getByRole('button', { name: 'Send Review Invitation' }).waitFor();
+  const templateSelect = page.locator('[data-review-template]');
+  await templateSelect.waitFor();
+  assert.equal(await templateSelect.locator('option').count(), 3);
+  await templateSelect.selectOption('concise');
   assert.match(await page.locator('[data-review-eligible-list]').textContent() ?? '', /Automation is off/);
   await page.getByRole('button', { name: 'Preview' }).waitFor();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

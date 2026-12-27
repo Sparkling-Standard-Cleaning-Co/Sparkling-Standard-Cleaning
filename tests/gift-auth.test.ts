@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+﻿import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
@@ -276,7 +276,7 @@ test('backup-email verification and recovery use one-time links and invalidate s
   };
 
   await withFetch(stub, async () => {
-    const first = /https:\/\/sparkling-standard\.com\/gift-admin\/\?verify=([^\s"<\\]+)/.exec(emails[0] ?? '');
+    const first = /https:\/\/sparkling-standard\.com\/admin\/\?verify=([^\s"<\\]+)/.exec(emails[0] ?? '');
     assert.ok(first, 'verification link');
     const verify = await authPost({
       request: request({ action: 'verify-email', token: decodeURIComponent(first[1]!) }, '198.51.100.30'),
@@ -291,7 +291,7 @@ test('backup-email verification and recovery use one-time links and invalidate s
       env: { PAYMENT_LEDGER: bucket, RESEND_API_KEY: 'resend_test' },
     } as never);
     assert.equal(recover.status, 200);
-    const reset = /https:\/\/sparkling-standard\.com\/gift-admin\/\?reset=([^\s"<\\]+)/.exec(emails[1] ?? '');
+    const reset = /https:\/\/sparkling-standard\.com\/admin\/\?reset=([^\s"<\\]+)/.exec(emails[1] ?? '');
     assert.ok(reset, 'reset link');
     const token = decodeURIComponent(reset[1]!);
     const resetResponse = await authPost({

@@ -21,7 +21,13 @@ import {
   setCustomerReviewState,
   type CustomerReviewAction,
 } from '../../../src/lib/reviews/service.ts';
-import { buildReviewRequestEmail, sendReviewRequestEmail, type ReviewEmailEnv } from '../../../src/lib/reviews/email.ts';
+import {
+  buildReviewRequestEmail,
+  normalizeReviewTemplateKey,
+  reviewTemplateOptions,
+  sendReviewRequestEmail,
+  type ReviewEmailEnv,
+} from '../../../src/lib/reviews/email.ts';
 
 interface Env extends AdminDbEnv, ReviewEmailEnv {}
 
@@ -55,13 +61,28 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       if (!appointmentId) return json({ ok: false, error: 'appointment_required' }, 400);
       const reviewContext = await reviewContextForAppointment(db, appointmentId);
       if (!reviewContext) return json({ ok: false, error: 'review_context_missing' }, 404);
+      if (
+        reviewContext.appointmentStatus !== 'completed' ||
+        reviewContext.source.includes('test') ||
+        reviewContext.source.includes('preview')
+      ) {
+        return json({ ok: false, error: 'review_not_eligible' }, 409);
+      }
       if (!reviewContext.reviewUrl) return json({ ok: false, error: 'review_url_missing' }, 409);
+      const templateKey = normalizeReviewTemplateKey(url.searchParams.get('templateKey'));
       const email = buildReviewRequestEmail({
         customerName: reviewContext.customerName,
         branchName: reviewContext.branchName,
         reviewUrl: reviewContext.reviewUrl,
+        templateKey,
       });
-      return json({ ok: true, ...email, recipient: reviewContext.customerEmail, branchName: reviewContext.branchName });
+      return json({
+        ok: true,
+        ...email,
+        recipient: reviewContext.customerEmail,
+        branchName: reviewContext.branchName,
+        templates: reviewTemplateOptions(),
+      });
     }
     if (url.searchParams.get('view') === 'state') {
       const customerId = (url.searchParams.get('customerId') ?? '').trim();
@@ -233,11 +254,13 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       if ((reviewContext.customerReviewInvitationCount ?? 0) > 0) {
         return json({ ok: false, error: 'customer_already_invited' }, 409);
       }
+      const templateKey = normalizeReviewTemplateKey(body.templateKey);
       const result = await sendReviewRequestEmail({
         to: reviewContext.customerEmail,
         customerName: reviewContext.customerName,
         branchName: reviewContext.branchName,
         reviewUrl: reviewContext.reviewUrl,
+        templateKey,
         env: context.env,
         idempotencyKey: `review-${id}`,
       });
@@ -253,7 +276,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         action: 'review.request_sent',
         entityType: 'review_request',
         entityId: id,
-        detail: result,
+        detail: `${templateKey}:${result}`,
       });
       return json({ ok: result === 'sent', result }, result === 'sent' ? 200 : 502);
     }

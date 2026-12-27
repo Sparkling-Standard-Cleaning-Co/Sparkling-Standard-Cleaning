@@ -1,4 +1,4 @@
-// Server-only administrative email delivery. Only the configured recovery
+﻿// Server-only administrative email delivery. Only the configured recovery
 // address receives security links; message bodies contain no customer data.
 
 export interface AdminEmailEnv {
@@ -56,7 +56,7 @@ function shell(title: string, body: string): string {
 }
 
 export function buildRecoveryEmail(env: AdminEmailEnv, token: string): AdminEmail {
-  const url = `${siteUrl(env)}/gift-admin/?reset=${encodeURIComponent(token)}`;
+  const url = `${siteUrl(env)}/admin/?reset=${encodeURIComponent(token)}`;
   return {
     subject: 'Reset your Sparkling Standard gift administrator password',
     html: shell(
@@ -70,7 +70,7 @@ export function buildRecoveryEmail(env: AdminEmailEnv, token: string): AdminEmai
 }
 
 export function buildVerifyEmail(env: AdminEmailEnv, token: string): AdminEmail {
-  const url = `${siteUrl(env)}/gift-admin/?verify=${encodeURIComponent(token)}`;
+  const url = `${siteUrl(env)}/admin/?verify=${encodeURIComponent(token)}`;
   return {
     subject: 'Verify your gift administrator recovery email',
     html: shell(
@@ -84,7 +84,7 @@ export function buildVerifyEmail(env: AdminEmailEnv, token: string): AdminEmail 
 }
 
 export function buildPasswordChangedEmail(env: AdminEmailEnv): AdminEmail {
-  const url = `${siteUrl(env)}/gift-admin/`;
+  const url = `${siteUrl(env)}/admin/`;
   return {
     subject: 'Your Sparkling Standard gift administrator password was changed',
     html: shell(

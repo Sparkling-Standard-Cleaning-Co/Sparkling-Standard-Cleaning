@@ -9905,20 +9905,24 @@ async function loadGifts(query = '', status = ''): Promise<void> {
     ['Partially redeemed', summary.partialCount ?? 0],
     ['Outstanding', money(summary.outstandingCents)],
     ['Redeemed', money(summary.redeemedCents)],
-  ].map(([label, value]) => `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`).join('')}</div><div style="margin-top:1rem;" data-admin-gift-table></div><div data-admin-gift-action style="margin-top:1rem;"></div>`;
+  ].map(([label, value]) => `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`).join('')}</div><div style="margin-top:1rem;" data-admin-gift-table></div><div data-admin-gift-action style="margin-top:1rem;"></div><p class="admin-status-message" data-admin-gift-status role="status" aria-live="polite"></p>`;
   const table = target.querySelector<HTMLElement>('[data-admin-gift-table]');
   if (table) {
-    renderTable(table, ['Code', 'Purchaser', 'Recipient', 'Value', 'Redeemed', 'Remaining', 'Valid from', 'State', 'Action'], (data.records ?? []).map((record) => [
-      esc(record.code),
-      esc(record.purchaserName),
-      esc(record.recipientName),
-      esc(money(record.valueCents)),
-      esc(money(record.redeemedCents)),
-      esc(money(record.remainingCents)),
-      esc(record.validFromDate),
-      `<span class="admin-status">${esc(titleCase(record.activationState))}</span>`,
-      `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-gift-code="${esc(record.code)}" data-gift-action="details">Details</button><button class="btn btn--ghost btn--small" type="button" data-gift-code="${esc(record.code)}" data-gift-action="redeem">Redeem</button><button class="btn btn--ghost btn--small" type="button" data-gift-code="${esc(record.code)}" data-gift-action="void">Void</button></div>`,
-    ]), 'No gift certificates match this filter.');
+    renderTable(table, ['Code', 'Purchaser', 'Recipient', 'Value', 'Redeemed', 'Remaining', 'Valid from', 'State', 'Action'], (data.records ?? []).map((record) => {
+      const active = String(record.status) === 'active';
+      const canRefund = active && Number(record.redeemedCents ?? 0) === 0;
+      return [
+        esc(record.code),
+        esc(record.purchaserName),
+        esc(record.recipientName),
+        esc(money(record.valueCents)),
+        esc(money(record.redeemedCents)),
+        esc(money(record.remainingCents)),
+        esc(record.validFromDate),
+        `<span class="admin-status">${esc(titleCase(record.activationState))}</span>`,
+        `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-gift-code="${esc(record.code)}" data-gift-action="details">Details</button>${active ? `<button class="btn btn--ghost btn--small" type="button" data-gift-code="${esc(record.code)}" data-gift-action="resend">Resend email</button>` : ''}<button class="btn btn--ghost btn--small" type="button" data-gift-code="${esc(record.code)}" data-gift-action="redeem">Redeem</button>${canRefund ? `<button class="btn btn--ghost btn--small" type="button" data-gift-code="${esc(record.code)}" data-gift-action="refund">Refund via Stripe</button>` : ''}<button class="btn btn--ghost btn--small" type="button" data-gift-code="${esc(record.code)}" data-gift-action="void">Void</button></div>`,
+      ];
+    }), 'No gift certificates match this filter.');
   }
 }
 
@@ -9958,7 +9962,25 @@ function renderGiftAction(code: string, action: string): void {
     if (detail) { detail.hidden = true; detail.innerHTML = ''; }
     return;
   }
-  target.innerHTML = `<div class="admin-card"><h3>${action === 'redeem' ? 'Redeem' : 'Void'} ${esc(code)}</h3><form class="admin-form" data-form="gift-action"><input type="hidden" name="code" value="${esc(code)}" /><input type="hidden" name="giftAction" value="${esc(action)}" />${action === 'redeem' ? '<label>Amount (USD) <input name="amount" type="number" min="0.01" step="0.01" required /></label><label>Apply to booking request (optional) <input name="bookingRequestId" placeholder="request_..." /></label><label>Reference <input name="reference" /></label>' : ''}<label>Reason / note <input name="note" /></label><label>Your password (step-up) <input name="password" type="password" autocomplete="current-password" required /></label><button class="btn btn--primary btn--small" type="submit">Confirm ${action === 'redeem' ? 'redemption' : 'void'}</button></form></div>`;
+  const labels: Record<string, string> = {
+    redeem: 'Redeem gift certificate',
+    void: 'Void gift certificate',
+    refund: 'Refund gift certificate through Stripe',
+    resend: 'Resend gift certificate email',
+  };
+  const title = labels[action] ?? 'Gift certificate action';
+  const record = giftRecords.find((entry) => entry.code === code);
+  const active = String(record?.status ?? '') === 'active';
+  const canRefund = active && Number(record?.redeemedCents ?? 0) === 0;
+  if (action === 'refund' && !canRefund) {
+    target.innerHTML = '<div class="admin-card"><p class="admin-error">Only an unused active certificate can be refunded through Stripe.</p></div>';
+    return;
+  }
+  if (action === 'resend' && !active) {
+    target.innerHTML = '<div class="admin-card"><p class="admin-error">Only an active certificate can be resent.</p></div>';
+    return;
+  }
+  target.innerHTML = `<div class="admin-card"><div class="admin-detail-head"><h3>${esc(title)} - ${esc(code)}</h3><button class="btn btn--ghost btn--small" type="button" data-gift-action="details-close">Close</button></div><form class="admin-form" data-form="gift-action"><input type="hidden" name="code" value="${esc(code)}" /><input type="hidden" name="giftAction" value="${esc(action)}" />${action === 'redeem' ? '<label>Amount (USD) <input name="amount" type="number" min="0.01" step="0.01" required /></label><label>Apply to invoice (optional) <input name="invoiceId" placeholder="inv_..." /></label><label>Apply to booking request (optional) <input name="bookingRequestId" placeholder="request_..." /></label><label>Reference <input name="reference" /></label>' : ''}${action === 'refund' ? '<p class="admin-warning">This refunds the original Stripe gift purchase in full. Redeemed or reserved certificates are rejected by the server. Stripe idempotency prevents a duplicate refund.</p><label>Reason / note <input name="note" /></label><label>Reference <input name="reference" /></label>' : ''}${action === 'void' ? '<label>Reason / note <input name="note" /></label><label>Reference <input name="reference" /></label>' : ''}${action === 'resend' ? '<p class="admin-muted">Sends the certificate email to the recipient on file, or the purchaser when no recipient email exists. No ledger value changes.</p>' : ''}${action === 'resend' ? '' : '<label>Your password (step-up) <input name="password" type="password" autocomplete="current-password" required /></label>'}<button class="btn btn--primary btn--small" type="submit">${esc(action === 'resend' ? 'Send email' : title)}</button></form></div>`;
 }
 
 async function loadReports(): Promise<void> {
@@ -10864,23 +10886,25 @@ async function loadSettings(): Promise<void> {
       const retention = asRecord(readiness.retention);
       const branches = recordArray(readiness.branches);
       const instructions = Array.isArray(readiness.setupInstructions) ? (readiness.setupInstructions as string[]) : [];
+      const deferredNotes = Array.isArray(readiness.deferredNotes) ? (readiness.deferredNotes as string[]) : [];
       const envLabels: Record<string, string> = {
-        turnstileConfigured: 'Turnstile bot protection configured',
+        turnstileConfigured: 'Turnstile bot protection (deferred)',
         emailProviderConfigured: 'Email provider (Resend) configured',
         stripeSecretConfigured: 'Stripe secret configured',
         stripeWebhookSecretConfigured: 'Stripe webhook secret configured',
-        propertyAccessVaultConfigured: 'Encrypted property-access vault key configured',
+        propertyAccessVaultConfigured: 'Property-access vault (deferred)',
         privatePhotoStorageConfigured: 'Private photo storage bound',
         photoOwnerTokenConfigured: 'Photo signing token configured',
         backupStatusEndpointConfigured: 'Backup alert token configured',
         backupControlConfigured: 'Backup control worker configured',
         firstPartyAnalyticsEnabled: 'First-party analytics enabled',
       };
+      const deferredEnvKeys = new Set(['turnstileConfigured', 'propertyAccessVaultConfigured']);
       readinessTarget.innerHTML = `<h3>Environment readiness</h3>
         <div class="admin-grid">${Object.entries(envLabels)
           .map(
             ([key, label]) =>
-              `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${environment[key] === true ? 'Ready' : 'Not set'}</p></div>`,
+              `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${environment[key] === true ? 'Ready' : deferredEnvKeys.has(key) ? 'Deferred' : 'Not set'}</p></div>`,
           )
           .join('')}</div>
         <h3 style="margin-top:1rem;">Payment gates</h3>
@@ -10889,6 +10913,11 @@ async function loadSettings(): Promise<void> {
           <dt>Saved cards</dt><dd>${gates.savedCards === true ? 'Enabled' : 'Disabled'}</dd>
           <dt>Off-session charges</dt><dd>${gates.offSession === true ? 'Enabled' : 'Disabled'}</dd>
           <dt>Automatic collection</dt><dd>${gates.automaticCollection === true ? 'Enabled' : 'Disabled'}</dd>
+          <dt>Admin Stripe portal</dt><dd>${gates.adminPortal === true ? 'Enabled' : 'Disabled'}</dd>
+          <dt>Customer portal billing</dt><dd>${gates.portalBilling === true ? 'Enabled' : 'Disabled'}</dd>
+          <dt>Admin Stripe refunds</dt><dd>${gates.adminRefunds === true ? 'Enabled' : 'Disabled'}</dd>
+          <dt>Public commercial checkout</dt><dd>${gates.commercialCheckout === true ? 'Enabled' : 'Disabled by owner policy'}</dd>
+          <dt>Commercial workflow</dt><dd>${esc(String(gates.commercialCheckoutPolicy ?? ''))}</dd>
           <dt>Acceptance status</dt><dd>${esc(String(gates.liveAcceptance ?? ''))}</dd>
         </dl>
         <h3 style="margin-top:1rem;">Branch configuration truth</h3>
@@ -10915,7 +10944,7 @@ async function loadSettings(): Promise<void> {
           <dt>Consent records (last year)</dt><dd>${recordArray(retention.consentRowsLastYear).map((row) => `${esc(titleCase(String(row.kind ?? '').replaceAll('_', ' ')))}: ${esc(String(row.count ?? 0))}`).join(' · ') || 'None'}</dd>
         </dl>
         <p class="admin-muted">${esc(String(retention.note ?? ''))}</p>
-        ${instructions.length ? `<div class="admin-warning"><strong>Setup still required:</strong><ul class="admin-result-list">${instructions.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>` : '<p class="admin-status-message">All optional integration keys reported here are configured.</p>'}`;
+        ${instructions.length ? `<div class="admin-warning"><strong>Required setup still pending:</strong><ul class="admin-result-list">${instructions.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>` : '<p class="admin-status-message">No required production setup blocker is reported here.</p>'}${deferredNotes.length ? `<div class="admin-card" style="margin-top:.75rem;"><strong>Owner-deferred integrations</strong><ul class="admin-result-list">${deferredNotes.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>` : ''}`;
     }
   }
   renderPager(document.querySelector<HTMLElement>('[data-admin-audit-pagination]'), audit, 'audit-page');
@@ -12678,7 +12707,12 @@ async function loadStorage(): Promise<void> {
     const holds = data.retention?.holds ?? [];
     retentionTarget.innerHTML = `<h3 style="font-size:.95rem;">Retention policies</h3>`
       + (policies.length
-        ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Record type</th><th>Retention</th><th>Automatic cleanup</th><th>Status</th><th>Approved</th></tr></thead><tbody>${policies.map((policy) => `<tr><td>${esc(titleCase(policy.record_type))}</td><td>${esc(policy.retention_months)} months</td><td>${Number(policy.automatic_cleanup) ? 'Review only' : 'No'}</td><td>${esc(titleCase(policy.status))}</td><td>${esc(dateTime(policy.approved_at))}</td></tr>`).join('')}</tbody></table></div>`
+        ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Record type</th><th>Retention</th><th>Automatic cleanup</th><th>Status</th><th>Approved</th><th>Action</th></tr></thead><tbody>${policies.map((policy) => {
+          const policyStatus = String(policy.status ?? 'draft');
+          const nextStatus = policyStatus === 'draft' ? 'active' : policyStatus === 'active' ? 'retired' : 'draft';
+          const nextLabel = nextStatus === 'active' ? 'Approve & activate' : nextStatus === 'retired' ? 'Retire' : 'Return to draft';
+          return `<tr><td>${esc(titleCase(policy.record_type))}</td><td>${esc(policy.retention_months)} months</td><td>${Number(policy.automatic_cleanup) ? 'Review only' : 'No'}</td><td>${esc(titleCase(policyStatus))}</td><td>${esc(dateTime(policy.approved_at))}</td><td><button class="btn btn--ghost btn--small" type="button" data-retention-policy-id="${esc(policy.id)}" data-retention-status="${nextStatus}" data-retention-label="${esc(titleCase(policy.record_type))}">${esc(nextLabel)}</button></td></tr>`;
+        }).join('')}</tbody></table></div>`
         : '<p class="admin-muted">No retention policies recorded.</p>')
       + `<h3 style="font-size:.95rem;margin-top:1rem;">Legal holds</h3>`
       + (holds.length
@@ -13064,6 +13098,38 @@ document.addEventListener('submit', (event) => {
     })
     .catch((error) => {
       if (status) status.textContent = friendly(error);
+    });
+});
+
+document.addEventListener('click', (event) => {
+  const control = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-retention-policy-id]');
+  if (!control) return;
+  const id = control.dataset.retentionPolicyId ?? '';
+  const status = control.dataset.retentionStatus ?? 'draft';
+  const label = control.dataset.retentionLabel ?? 'this policy';
+  if (!id) return;
+  const statusMessage = document.querySelector<HTMLElement>('[data-admin-retention-status]');
+  const title = status === 'active' ? 'Approve and activate this retention policy?' : status === 'retired' ? 'Retire this retention policy?' : 'Return this policy to draft?';
+  const body = status === 'active'
+    ? `<p><strong>${esc(label)}</strong> will be marked owner-approved. This records retention intent only; it does not delete, archive or anonymize any record.</p>`
+    : status === 'retired'
+      ? `<p><strong>${esc(label)}</strong> will be marked retired. Existing records are not deleted and legal holds remain in force.</p>`
+      : '<p>The policy returns to draft review and its owner approval timestamp is cleared. No records are changed.</p>';
+  void adminConfirm({ title, body, confirmLabel: status === 'active' ? 'Approve & activate' : status === 'retired' ? 'Retire policy' : 'Return to draft' })
+    .then(async (confirmed) => {
+      if (!confirmed) return;
+      if (statusMessage) statusMessage.textContent = 'Updating retention policy...';
+      try {
+        await api('/api/admin/storage', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'set_retention_policy_status', id, status }),
+        });
+        await loadStorage();
+        const refreshedStatus = document.querySelector<HTMLElement>('[data-admin-retention-status]');
+        if (refreshedStatus) refreshedStatus.textContent = 'Retention policy updated. No records were deleted.';
+      } catch (error) {
+        if (statusMessage) statusMessage.textContent = friendly(error);
+      }
     });
 });
 
@@ -13757,9 +13823,14 @@ function setReviewStatus(message: string): void {
   if (status) status.textContent = message;
 }
 
+function selectedReviewTemplate(): string {
+  const select = document.querySelector<HTMLSelectElement>('[data-review-template]');
+  return select?.value || 'standard';
+}
+
 async function openReviewPreview(appointmentId: string): Promise<void> {
-  const result = await api<{ subject: string; html: string; recipient?: string }>(
-    `/api/admin/reviews?view=preview&appointmentId=${encodeURIComponent(appointmentId)}`,
+  const result = await api<{ subject: string; html: string; recipient?: string; templateLabel?: string }>(
+    `/api/admin/reviews?view=preview&appointmentId=${encodeURIComponent(appointmentId)}&templateKey=${encodeURIComponent(selectedReviewTemplate())}`,
   );
   const preview = window.open('', '_blank');
   if (!preview) {
@@ -13792,7 +13863,7 @@ async function sendReviewInvitation(appointmentId: string): Promise<void> {
     if (!queued.id) throw new Error(queued.reason || 'review_request_required');
     await api('/api/admin/reviews', {
       method: 'POST',
-      body: JSON.stringify({ action: 'send', id: queued.id }),
+      body: JSON.stringify({ action: 'send', id: queued.id, templateKey: selectedReviewTemplate() }),
     });
     setReviewStatus(`The email provider accepted the review invitation for ${recipient}. Confirm it arrived in the customer inbox.`);
     await Promise.all([loadReviews(), loadReviewEligible()]);
@@ -13827,6 +13898,9 @@ document.querySelector<HTMLSelectElement>('[data-review-branch]')?.addEventListe
 document.querySelector<HTMLSelectElement>('[data-review-status]')?.addEventListener('change', () => {
   void loadReviews().catch((error) => setAppError(friendly(error)));
 });
+document.querySelector<HTMLSelectElement>('[data-review-template]')?.addEventListener('change', () => {
+  setReviewStatus('The selected approved template will be used for Preview and Send Review Invitation.');
+});
 
 document.querySelector<HTMLElement>('[data-admin-review-list]')?.addEventListener('click', (event) => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-review-action]');
@@ -13854,7 +13928,7 @@ document.querySelector<HTMLElement>('[data-admin-review-list]')?.addEventListene
       confirmLabel: 'Send review invitation',
     }).then((confirmed) => {
       if (!confirmed) return;
-      void api('/api/admin/reviews', { method: 'POST', body: JSON.stringify({ action: 'send', id }) })
+      void api('/api/admin/reviews', { method: 'POST', body: JSON.stringify({ action: 'send', id, templateKey: selectedReviewTemplate() }) })
         .then(() => loadReviews())
         .catch((error) => setAppError(friendly(error)));
     });
@@ -14406,15 +14480,43 @@ document.addEventListener('submit', (event) => {
     }).catch((error) => setAppError(friendly(error)));
   }
   if (kind === 'gift-action') {
-    void action('/api/admin/gifts', {
-      action: value('giftAction'),
-      code: value('code'),
-      amountCents: Math.round(Number(value('amount')) * 100),
-      bookingRequestId: value('bookingRequestId'),
-      note: value('note'),
-      reference: value('reference'),
-      password: value('password'),
-    }).then(() => loadGifts());
+    const giftAction = value('giftAction');
+    const giftStatus = document.querySelector<HTMLElement>('[data-admin-gift-status]');
+    if (giftStatus) giftStatus.textContent = 'Working on the gift certificate...';
+    setAppError();
+    void api<{ ok?: boolean; already?: boolean; refundId?: string; sent?: boolean; to?: string }>('/api/admin/gifts', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: giftAction,
+        code: value('code'),
+        amountCents: Math.round(Number(value('amount')) * 100),
+        invoiceId: value('invoiceId'),
+        bookingRequestId: value('bookingRequestId'),
+        note: value('note'),
+        reference: value('reference'),
+        password: value('password'),
+      }),
+    })
+      .then(async (result) => {
+        await loadGifts();
+        const status = document.querySelector<HTMLElement>('[data-admin-gift-status]');
+        if (status) {
+          status.textContent =
+            giftAction === 'refund'
+              ? `Refund completed in Stripe${result.refundId ? ` (${result.refundId})` : ''}${result.already ? ' - already recorded' : ''}.`
+              : giftAction === 'resend'
+                ? `Gift certificate email sent to ${result.to || 'the recipient on file'}.`
+                : giftAction === 'redeem'
+                  ? `Redemption recorded${result.already ? ' - already applied' : ''}.`
+                  : 'Gift certificate updated.';
+        }
+      })
+      .catch((error) => {
+        const status = document.querySelector<HTMLElement>('[data-admin-gift-status]');
+        const message = friendly(error);
+        if (status) status.textContent = message;
+        setAppError(message);
+      });
   }
   const iso = (raw: string): string => {
     const parsed = new Date(raw);

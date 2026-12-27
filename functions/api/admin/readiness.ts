@@ -17,6 +17,10 @@ interface Env extends AdminDbEnv, AccessVaultEnv {
   ADMIN_STRIPE_SAVED_CARDS_ENABLED?: string;
   ADMIN_STRIPE_OFF_SESSION_ENABLED?: string;
   ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED?: string;
+  ADMIN_STRIPE_PORTAL_ENABLED?: string;
+  ADMIN_STRIPE_REFUNDS_ENABLED?: string;
+  PORTAL_BILLING_ENABLED?: string;
+  COMMERCIAL_CHECKOUT_ACTIVATED?: string;
   PHOTOS_BUCKET?: unknown;
   PHOTO_OWNER_TOKEN?: string;
   OPS_ALERT_TOKEN?: string;
@@ -154,6 +158,12 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         savedCards: context.env.ADMIN_STRIPE_SAVED_CARDS_ENABLED === 'true',
         offSession: context.env.ADMIN_STRIPE_OFF_SESSION_ENABLED === 'true',
         automaticCollection: context.env.ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED === 'true',
+        adminPortal: context.env.ADMIN_STRIPE_PORTAL_ENABLED === 'true',
+        portalBilling: context.env.PORTAL_BILLING_ENABLED === 'true',
+        adminRefunds: context.env.ADMIN_STRIPE_REFUNDS_ENABLED === 'true',
+        commercialCheckout: context.env.COMMERCIAL_CHECKOUT_ACTIVATED === 'true',
+        commercialCheckoutPolicy:
+          'Public commercial checkout is intentionally disabled by owner policy. Commercial work moves through a confirmed proposal, signed agreement and owner-issued invoice payment link.',
         liveAcceptance:
           'Local isolated test-mode simulation covers authorization, enrollment, collection, declines, authentication and uncertainty. Live Stripe acceptance remains an owner-authorized gate (F-04).',
       },
@@ -181,9 +191,11 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         note: 'Draft retention proposals never delete data. Active cleanup requires explicit owner/counsel approval.',
       },
       setupInstructions: [
-        ...(context.env.TURNSTILE_SECRET_KEY?.trim() ? [] : ['Bot protection: configure TURNSTILE_SECRET_KEY and the public Turnstile site key to challenge public lead and photo forms.']),
-        ...(vaultConfigured(context.env) ? [] : ['Encrypted access vault: configure a 32-byte PROPERTY_ACCESS_VAULT_KEY before storing any access credential.']),
-        ...(context.env.STRIPE_SECRET_KEY?.trim() ? [] : ['Stripe: configure STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in the deployment environment for any test-mode/live payment verification.']),
+        ...(context.env.STRIPE_SECRET_KEY?.trim() ? [] : ['Stripe: configure STRIPE_SECRET_KEY and STRIPE_WEBHOOK_SECRET in the deployment environment for payment operations.']),
+      ],
+      deferredNotes: [
+        ...(context.env.TURNSTILE_SECRET_KEY?.trim() ? [] : ['Bot protection (Turnstile) is deferred by owner decision; public forms remain operational with existing server validation and rate limits.']),
+        ...(vaultConfigured(context.env) ? [] : ['Encrypted property-access vault is deferred by owner decision; vault operations stay fail-closed and ordinary operations do not require the key.']),
       ],
     });
   } catch (error) {

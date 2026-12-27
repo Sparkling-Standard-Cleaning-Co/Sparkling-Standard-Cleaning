@@ -1,4 +1,4 @@
-// Admin operations UI: the timekeeping board and gift-certificate detail view.
+﻿// Admin operations UI: the timekeeping board and gift-certificate detail view.
 // APIs are mocked; no real account, employee or gift record is touched.
 
 import { test, before, after } from 'node:test';
@@ -239,6 +239,8 @@ test('gift certificates expose purchaser, recipient, balance and redemption hist
   try {
     await openAdminView(page, 'gift');
     await page.locator('[data-admin-view="gift"]').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('[data-gift-action="resend"]').count(), 1);
+    assert.equal(await page.locator('[data-gift-action="refund"]').count(), 0, 'a partially redeemed certificate cannot be refunded through Stripe');
     await page.locator('[data-gift-action="details"]').click();
     const detail = page.locator('[data-admin-gift-detail]');
     await detail.waitFor({ state: 'visible' });
