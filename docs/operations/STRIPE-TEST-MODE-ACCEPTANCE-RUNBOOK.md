@@ -1,15 +1,20 @@
 # Stripe Test-Mode Acceptance Runbook and Simulation Evidence
 
-**Status:** Local isolated simulation passes on fictional records and mocked Stripe HTTP responses. No live or test-mode network charge was created in this session. Production gates were not changed.
+**Status:** Local isolated simulation passes on fictional records and mocked Stripe HTTP responses. No live or test-mode network charge was created in this session. **2026-12-27 production update:** production legitimate payment capabilities were enabled (`PORTAL_BILLING_ENABLED=true`, `ADMIN_STRIPE_PORTAL_ENABLED=true`, `ADMIN_STRIPE_REFUNDS_ENABLED=true`) alongside the existing four gates; production `/api/estimate-checkout` reports `mode:"live"` and all checks true. No live charge, refund, saved-card enrollment or customer portal session was performed; first live acceptance remains owner action. `COMMERCIAL_CHECKOUT_ACTIVATED` remains intentionally false: public commercial checkout is withdrawn by owner policy, and commercial work uses the proposal -> signed agreement -> owner-issued invoice payment-link workflow. See `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`.
 
-## Existing production gates (unchanged)
+## Production gates as of 2026-12-27
 
-The four owner-controlled gates remain as configured in production:
+Enabled in production Pages:
 
 - `ADMIN_STRIPE_BILLING_ENABLED`
 - `ADMIN_STRIPE_SAVED_CARDS_ENABLED`
 - `ADMIN_STRIPE_OFF_SESSION_ENABLED`
 - `ADMIN_STRIPE_AUTOMATIC_COLLECTION_ENABLED`
+- `PORTAL_BILLING_ENABLED` (newly enabled)
+- `ADMIN_STRIPE_PORTAL_ENABLED` (newly enabled)
+- `ADMIN_STRIPE_REFUNDS_ENABLED` (newly enabled)
+
+`COMMERCIAL_CHECKOUT_ACTIVATED` is intentionally absent/false for public commercial checkout (see above).
 
 ## Implemented workflow
 

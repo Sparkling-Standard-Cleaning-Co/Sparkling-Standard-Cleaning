@@ -65,8 +65,11 @@ jobs:
       - run: npm ci
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
-      - name: Browser regression suite (builds the site first)
-        run: npm run test:browser
+      - name: Browser regression suite (Chromium only; cross-browser runs separately)
+        run: |
+          npm run build
+          files=$(find tests/browser -name '*.test.mjs' ! -name 'cross-browser.test.mjs' -print)
+          node --test --test-concurrency=4 $files
 
   cross-browser:
     runs-on: ubuntu-latest

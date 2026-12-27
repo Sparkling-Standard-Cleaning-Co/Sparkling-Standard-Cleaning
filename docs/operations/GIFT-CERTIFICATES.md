@@ -5,6 +5,8 @@ fixed amount covers a complete cleaning; the service, scope and price are confir
 recipient exactly as for any customer. The public configuration lives in
 `src/config/gift-certificates.ts`.
 
+> **2026-12-27 owner administration consolidated:** The standalone `/gift-admin/` password/setup interface is retired and redirects to Finance at `/admin/?view=gift`. Administrator sign-in and recovery use the canonical `/admin/` account flow. `/api/admin/gifts` provides owner-authenticated inventory, lookup/details, resend, redemption, Stripe refund and void with finance permission, CSRF, password/MFA step-up, audit and idempotent Stripe/ledger safeguards. Production secrets `ADMIN_SETUP_CODE`, `GIFT_ADMIN_SETUP_CODE` and `STRIPE_TEST_SECRET` were removed. See `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`.
+
 **Current public state: sales are ENABLED (owner directive 2026-10-29).** The public page sells
 the approved denominations and custom amounts through Stripe-hosted Checkout. The webhook issues
 and emails the certificate only after verified payment. A live purchase has not yet been run.
@@ -95,7 +97,7 @@ No live Stripe refund or void has been performed.
 | Printable certificate + working QR (owner tool) | `scripts/gift-certificate.mjs` (`npm run gift:certificate`) | **Working**, QR self-verified |
 | Stripe Checkout session creator | `functions/api/gift-checkout.ts` | **Built**, amounts/delivery/email/valid-from validated; dormant behind `enabled: false` |
 | Stripe webhook (signature-verified payment confirmation) | `functions/api/stripe-webhook.ts` | **Built**, idempotent issuance, immediate delivery and midnight-Central activation |
-| Owner gift register | `/gift-admin/` + `/api/gift-admin` | **Built**, noindex; password login, secure session, inventory/search/filter/pagination, lookup, redemption, refund/void/resend |
+| Owner gift register | `/admin/?view=gift` (legacy `/gift-admin/` redirects) + `/api/admin/gifts` | **Live in Finance**; owner auth, inventory/search/filter, details/history, resend, redemption, Stripe refund, void; financial actions require step-up and audit |
 | Fulfillment notification (paid → owner alert with code) | `src/lib/gift/fulfillment.ts` | **Built**, unit-tested |
 
 ## 2. Purchase lifecycle

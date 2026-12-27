@@ -1,10 +1,11 @@
-# Enterprise CRM Completion Tracker — Final State 2026-12-26
+# Enterprise CRM Completion Tracker — Final State 2026-12-27
 
-**Branch:** `production-safe`  
-**Session start HEAD:** `59cf815` (implementation `fb13995`)  
-**Production baseline (unchanged; no push/deploy performed):** source `5156a97`, Cloudflare Pages deployment `2f2e495b-d34f-4985-b63b-6e97911e0de6`, 81 migrations  
-**Repository migrations:** **91** (`0082`–`0091` unapplied to production)  
-**Release status:** local, fully validated release candidate awaiting explicit owner production-release approval.
+**Branch:** `production-safe` -> `main`
+**Session start HEAD:** `59cf815` (implementation `fb13995`); production release application commit **`2dae0fd`**
+**Production baseline before release:** source `5156a97`, Cloudflare Pages production deployment `2f2e495b-d34f-4985-b63b-6e97911e0de6`, 81 migrations
+**Active production deployment after 2026-12-27 activation:** `c6c10a73-6a84-4728-a8ed-5094f97fb6ae` (source `2dae0fd`)
+**Repository / production migrations:** **91** (`0082`-`0091` applied to production after verified backup)
+**Release status:** **PRODUCTION RELEASED 2026-12-27.** See `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`. Payment portal/admin-portal/refund gates enabled; legacy gift-admin retired; manual review templates, retention approval and readiness truth shipped; vault/Turnstile/escrow remain owner-deferred; Tampa Bay remains prelaunch inquiry-only (`docs/operations/TAMPA-BAY-READINESS-ASSESSMENT-2026-12-27.md`).
 
 ## Final validation results (executed 2026-12-26)
 
@@ -42,12 +43,12 @@
 | F-01 | Completed and verified (local RC) | Encrypted vault, audited time-limited reveals, redaction, scan/purge + cleanup plan; production key setup/cleanup at owner release |
 | F-02 | Implemented; awaiting production acceptance + legal sign-off | Plan-specific authorization generation/reconciliation/link rotation + guided UI; owner/counsel approval remains |
 | F-03 | Completed; production post-deploy observation remains | Existing fixes + tests; observe next scheduled worker run after deployment |
-| F-04 | Blocked by unavailable Stripe live/test credentials (owner) | Isolated mocked Stripe simulation passes end to end; runbook with exact env config provided |
-| F-05 | Implemented; active cleanup requires owner/counsel decision | Draft policies only (`automatic_cleanup=0`), consent writes/exports, legal holds, readiness visibility |
+| F-04 | Production payment gates enabled; live charge/refund acceptance remains owner action | `PORTAL_BILLING_ENABLED`, `ADMIN_STRIPE_PORTAL_ENABLED` and `ADMIN_STRIPE_REFUNDS_ENABLED` enabled in production; existing billing/saved-card/off-session/automatic-collection gates preserved; isolated mocked Stripe simulation passes. No live/test charge, refund or card enrollment performed by release. |
+| F-05 | Implemented and released; active cleanup remains owner/counsel decision | Draft policies only (`automatic_cleanup=0`), owner approve/retire/draft-back workflow + audit, consent exports, legal holds, readiness visibility; all 10 seeded proposals remain draft and nothing deleted. |
 | F-06 | Completed and verified | Astro 7.5.3/overrides, `npm audit` 0, CI audit gate |
 | F-07 | Blocked on GitHub admin access/owner decision | Branch protection/secret scanning/visibility external |
-| F-08 | Implemented diagnostics; stale secret removal needs Cloudflare owner action | Branch effective origin/calendar source + precedence diagnostics; removal of obsolete secrets requires owner account access |
-| F-09 | Explicit owner business decision (deferred) | `/gift-admin/` legacy page still present; retirement requires owner approval (existing browser coverage expects surface) |
+| F-08 | Completed in production | Obsolete `ADMIN_SETUP_CODE`, `GIFT_ADMIN_SETUP_CODE` and `STRIPE_TEST_SECRET` removed after verifying active admin; branch effective origin/calendar source + precedence diagnostics remain. Vault/Turnstile explicitly reported as owner-deferred. |
+| F-09 | Completed in production | `/gift-admin/` now noindex redirect/notice to `/admin/?view=gift`; standalone UI removed; refund/resend parity in `/api/admin/gifts` + Finance UI; tests and docs updated. |
 | F-10 | Implemented; awaiting portal customer pilot (O-01) | Complete portal features/tests; real-customer pilot is owner action |
 | F-11 | Completed (first-party scope) | 24h alert escalation, owner labels, worker verification, observability summary; no paid APM added (zero-budget) |
 | F-12 | Blocked on owner Cloudflare Turnstile keys | Server verification exists; readiness reports missing key and setup instruction |
@@ -82,9 +83,9 @@
 
 ## Owner decisions / external gates remaining
 
-1. Authorize production release: apply migrations `0082`–`0091` after fresh verified backup, push `production-safe` to `main`, deploy, then observe a normal scheduled recurring-worker run.
-2. Configure production `PROPERTY_ACCESS_VAULT_KEY` before using vault; approve historical access-note cleanup.
-3. Stripe test-mode/live acceptance authorization and credentials; legal/counsel sign-off on customer-specific recurring authorization terms before autopay rollout.
-4. Turnstile Cloudflare keys; GitHub branch protection/secret scanning/repo visibility access; removal of obsolete Cloudflare secrets (`ADMIN_SETUP_CODE`, `GIFT_ADMIN_SETUP_CODE`, `STRIPE_TEST_SECRET`).
-5. Recovery-key escrow custody and clean-machine restore rehearsal; second bookable crew/backup admin.
-6. Legacy `/gift-admin/` retirement; retention policy approval/activation (no automatic deletion without approval); Tampa activation; portal/review pilots; accounting export decision.
+1. ~~Authorize production release and apply migrations~~ — **completed 2026-12-27**: encrypted backup verified, migrations `0082`–`0091` applied, `production-safe`/`main` released, active production deployment `c6c10a73`, payment portal/admin portal/refunds enabled; observe normal scheduled recurring/integration worker runs as routine monitoring.
+2. Encrypted vault activation (`PROPERTY_ACCESS_VAULT_KEY`) and historical access-note cleanup remain **owner-deferred**; Turnstile keys remain **owner-deferred**.
+3. First live payment/refund/saved-card acceptance remains an owner action; no charge/refund test was performed. Commercial public checkout remains intentionally off by policy; commercial uses proposal → signed agreement → invoice payment link.
+4. Recovery-key external escrow/clean-machine restore rehearsal remains owner-deferred; legal holds and retention activation remain owner/counsel decisions (no automatic deletion).
+5. Tampa Bay remains **inquiry-only prelaunch**. Complete owner questionnaire and code/business gates in `docs/operations/TAMPA-BAY-READINESS-ASSESSMENT-2026-12-27.md` before public booking/payment/indexing.
+6. GitHub branch protection/visibility/secret history and accounting export selection remain separate owner decisions. Manual review sending is operational, automatic review sending remains off, and no real review invitation was sent.

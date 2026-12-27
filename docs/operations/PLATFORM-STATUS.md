@@ -4,12 +4,37 @@ The **single authoritative place for current external-platform status**. Update 
 owner confirmation or direct external verification, and date every change. Never convert an
 owner-reported setting into a code-verified fact. Historical records stay historical.
 
-Last reviewed: **2026-12-26** (enterprise CRM completion release-candidate preparation).
-See also the full implementation tracker at
-`docs/verification/2026-12-26-ENTERPRISE-COMPLETION-TRACKER.md` and the release-candidate
-report at `Downloads/Sparkling-Standard-Release-Candidate-2026-12-26/`.
+Last reviewed: **2026-12-27** (production activation release).
+See the release evidence at `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`, the
+implementation tracker at `docs/verification/2026-12-26-ENTERPRISE-COMPLETION-TRACKER.md`, and
+the Tampa assessment/questionnaire at
+`docs/operations/TAMPA-BAY-READINESS-ASSESSMENT-2026-12-27.md`.
 
-**2026-12-26 enterprise CRM completion release candidate - local only, NOT pushed/deployed:** branch
+**2026-12-27 production activation release - deployed:** application code **`2dae0fd`** is live
+on `main` and `production-safe` in Cloudflare Pages production deployment
+**`c6c10a73-6a84-4728-a8ed-5094f97fb6ae`** (direct upload of the locally validated build after the
+Git-triggered build deployment failed at the Cloudflare Pages stage). Production D1 was backed up
+first via successful run `52051744461` (archive `sparkling-standard-backup-2026-12-27T03-39-45-complete.ssbk`,
+291 files, 15,189,971 bytes, SHA-256 `e47c076cac25f97d2acf93110536357ce8188c7bc0a453faa811d5278b0739e8`,
+R2 + OneDrive verified, isolated restore passed) and then migrated by run `52052059007` from updated
+`production-safe` source: **91 migrations**, 152 tables, 0 foreign-key violations; business counts
+unchanged. Enabled production payment capabilities `PORTAL_BILLING_ENABLED=true`,
+`ADMIN_STRIPE_PORTAL_ENABLED=true`, `ADMIN_STRIPE_REFUNDS_ENABLED=true` while preserving the four
+existing Stripe gates; removed stale `ADMIN_SETUP_CODE`, `GIFT_ADMIN_SETUP_CODE`, `STRIPE_TEST_SECRET`.
+Retired `/gift-admin/` with a noindex redirect to Finance (`/admin/?view=gift`), added refund/resend
+parity to admin gifts, added three selectable manual review-request templates (automatic review
+sending remains off), added explicit owner retention-policy approve/retire/draft controls (all 10
+seeded policies remain draft; no records deleted), and updated readiness truth so vault/Turnstile
+are reported as owner-deferred. `COMMERCIAL_CHECKOUT_ACTIVATED` remains intentionally false:
+public commercial checkout is withdrawn by owner policy and commercial work uses proposal ->
+signed agreement -> owner-issued invoice payment link. No live charge, refund, saved-card enrollment,
+customer/review message, booking, signature or calendar event was created. Validation: `astro check`
+0 errors, build 45 pages, validate 2,847 links/45 pages, unit **1,404 tests (1,403 pass, 1
+pre-existing skip, 0 fail)**, browser **316/316**, migration rehearsal 39 checks, performance budget
+9 checks, smoke 21 pages, audit 0 vulnerabilities. Evidence:
+`docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`.
+
+**2026-12-26 enterprise CRM completion release candidate - superseded by 2026-12-27 production activation:** branch
 `production-safe` contains the modernization completion work on top of `59cf815` (production
 baseline remains recorded source `5156a97` / deployment `2f2e495b-d34f-4985-b63b-6e97911e0de6`,
 81 production migrations). Repository migrations are **91** (`0082`–`0091` unapplied to

@@ -33,7 +33,7 @@ It does **not** replace:
 - the public website's estimate and request forms;
 - the Stripe dashboard;
 - the Google Calendar itself;
-- the private gift register at `/gift-admin/`.
+- Gift Certificates inside the Finance workspace (the standalone `/gift-admin/` sign-in is retired and redirects to `/admin/?view=gift`).
 
 ### What is deliberately disabled
 
@@ -431,9 +431,9 @@ branch scope.
 
 ### 4.8 Gift Certificates
 
-The console shows gift totals and certificates. Redemption and void actions require your password
-and are recorded in the existing gift register. For deeper adjustments, open the gift register from
-the same page.
+The console shows gift totals and certificates. Details, resend, redemption, Stripe refund and void
+actions are performed in Finance - Gift Certificates and recorded in the existing gift register.
+Financial actions require your password.
 
 ### 4.9 Reports
 

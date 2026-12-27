@@ -118,7 +118,8 @@ cross-company infrastructure is explicitly out of scope.
 ### Gifts, reports and settings
 
 - Unified gift-certificate summary and certificate list read directly from the existing private R2
-  gift ledger; existing `/gift-admin/` remains authoritative for redemption, refund and void.
+  gift ledger; Finance -> Gift Certificates (`/admin/?view=gift`) is the owner interface for details,
+  resend, redemption, Stripe refund and void. The standalone `/gift-admin/` route redirects to Finance.
 - Reports for customers, leads, jobs, recurring plans, invoices, collected payments, payment mix,
   monthly revenue and gift activity.
 - scripts/admin/reconcile-r2-ledgers.mjs converts exported R2 gift and booking-request JSON into

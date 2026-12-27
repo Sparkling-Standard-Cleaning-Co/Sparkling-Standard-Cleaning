@@ -1,5 +1,7 @@
 ﻿# Tampa Bay launch state
 
+> **2026-12-27 readiness assessment:** See `docs/operations/TAMPA-BAY-READINESS-ASSESSMENT-2026-12-27.md` for the current verified production state, remaining code/business gates and owner questionnaire. Tampa remains an inquiry-only prelaunch branch and is not ready for public booking or payment.
+
 ## Current state
 
 - Branch ID: `branch_tampa`.
