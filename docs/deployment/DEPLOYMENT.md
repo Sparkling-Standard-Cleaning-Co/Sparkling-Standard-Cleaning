@@ -28,7 +28,7 @@ production deployment: treat every commit to `main` as publishing.
 | Build command | `npm run build` |
 | Build output directory | `dist` |
 | Root directory | `/` (repository root) |
-| Node.js | 22.16.0 via the committed `.node-version` file (Pages V3 image default; equivalent to setting `NODE_VERSION=22.16.0`) |
+| Node.js | 22.23.4 via the committed `.node-version` file (minimum required by Astro 7.5.3; equivalent to setting `NODE_VERSION=22.23.4`) |
 | Functions | `functions/` at the repository root is picked up automatically (`/api/lead`, `/api/travel`, `/api/geocode`) |
 | Build cache | May be enabled; no adverse effect |
 
@@ -96,7 +96,7 @@ Do these in order, stopping when the branch list appears.
 
 ## 3. Runtime requirements
 
-- Node.js ≥ 20 for the build (pinned to 22.16.0 by `.node-version`).
+- Node.js ≥ 22.23.4 for the build (pinned to 22.23.4 by `.node-version`; Astro 7.5.3 requires this minimum).
 - No database, no server framework, no paid add-ons.
 - Three Pages Functions (all configured on production as of 2026-10-02):
   - `POST /api/lead` — validates and relays form submissions to Web3Forms using the runtime
@@ -315,7 +315,7 @@ deployment as successful from the dashboard status alone.
 | --- | --- | --- |
 | "Production branch → No labels found" | GitHub App lacks repository access, wrong GitHub account, or stale branch cache | Section 2 |
 | Build fails on `npm ci` / missing files | Repository not fully pushed, or wrong branch than `main` | Check the build log's commit SHA against `git ls-remote origin refs/heads/main` |
-| Build fails on Node version | Build image Node older than engines | `.node-version` is committed (22.16.0); optionally set `NODE_VERSION=22.16.0` as a Text variable |
+| Build fails on Node version | Build image Node older than engines | `.node-version` is committed (22.23.4); optionally set `NODE_VERSION=22.23.4` as a Text variable |
 | `/api/lead` or `/api/travel` returns 404 | Functions not included in the deployment | Confirm `functions/` exists at the repository root; for direct uploads run Wrangler from the repo root; check `npx wrangler pages deployment tail` |
 | Forms show the honest fallback instead of sending | `PUBLIC_WEB3FORMS_ACCESS_KEY` (build-time) missing, and/or `WEB3FORMS_ACCESS_KEY` (runtime) missing | Set both to the same key, then redeploy |
 | `503 not_configured` from `/api/lead` | Runtime secret not set for this environment (Production vs Preview are separate) | Add the secret to the environment being deployed |
@@ -357,7 +357,7 @@ one.
 
 | File | Purpose |
 | --- | --- |
-| `.node-version` | Pins the build Node version (22.16.0) |
+| `.node-version` | Pins the build Node version (22.23.4) |
 | `.env.example` | Every local variable, documented (template only) |
 | `deploy/cloudflare-public-vars.example.json` | Reference list of public dashboard values (not an import file) |
 | `deploy/secrets.env.example` | Template for the runtime-secret bulk file (git-ignored when populated) |

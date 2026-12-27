@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Marketing, estimate, and lead system for Sparkling Standard, serving the Pensacola and Cantonment area.",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.23.4"
   },
   "scripts": {
     "dev": "astro dev",

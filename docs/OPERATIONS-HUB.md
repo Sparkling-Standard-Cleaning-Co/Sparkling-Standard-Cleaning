@@ -83,7 +83,7 @@ Every arrow maps to an authoritative document — see §10.
 
 - Astro 5, `output: 'static'`, strict TypeScript; no framework, no CMS, no database.
 - **Deployment:** GitHub `main` → the company's own Cloudflare Pages project
-  (`sparkling-standard-cleaning`). Build `npm run build`, output `dist`, Node 22.16.0
+  (`sparkling-standard-cleaning`). Build `npm run build`, output `dist`, Node 22.23.4
   (`.node-version`). Pages Functions in `functions/` deploy automatically.
 - **Deployment status: live and indexable (owner-approved 2026-10-01).**
   `https://sparkling-standard.com` serves the Git-connected project; every push to `main`
