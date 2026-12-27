@@ -36,7 +36,7 @@ import {
   FREQUENCY_RHYTHMS,
 } from '../lib/estimate/labels';
 import { serviceAsksFrequency, serviceSupportsFrequency } from '../lib/estimate/service-matrix';
-import { loadPublishedPricingOnce } from '../lib/pricing/client';
+import { loadPublishedPricing, loadPublishedPricingOnce } from '../lib/pricing/client';
 import { ENGINE_STEPS, parseResidentialServiceParam } from '../lib/estimate/engines';
 import type { EstimateInput, EstimateInputDraft, EstimateResult, RoutedTravelInfo, ServiceType } from '../lib/estimate/types';
 import { locationKey, formatLocationLine, type ConfirmedLocation } from '../lib/location/location';
@@ -376,6 +376,7 @@ function initEstimateWizard(form: HTMLFormElement): void {
   let currentStep = 1;
   let location: ConfirmedLocation | null = null;
   let routed: RoutedTravelInfo | undefined;
+let resolvedBranchId = 'branch_pensacola';
   let routedKey: string | null = null;
   let latestResult: EstimateResult | null = null;
   let latestQuote: InstantQuote | null = null;
@@ -560,6 +561,9 @@ function initEstimateWizard(form: HTMLFormElement): void {
           surrounding: pricing.travel.zoneAdjustments.surrounding.value,
         },
         maxInstantDistanceMiles: pricing.travel.clientDefaults.maxInstantDistanceMiles.value,
+        ...(typeof routedForDestination?.travelLimitMiles === 'number' && routedForDestination.travelLimitMiles > 0
+          ? { maxOneWayMiles: routedForDestination.travelLimitMiles }
+          : {}),
         maxDrivingMinutes: pricing.drivingPolicy.maxDrivingMinutes.value,
         reviewBandMinutes: pricing.drivingPolicy.reviewBandMinutes.value,
       },
@@ -2033,7 +2037,13 @@ function initEstimateWizard(form: HTMLFormElement): void {
     try {
       const cached = window.sessionStorage.getItem(travelCacheKey(key));
       if (cached) {
-        applyIfCurrent(JSON.parse(cached) as RoutedTravelInfo);
+        const cachedData = JSON.parse(cached) as RoutedTravelInfo;
+        if (cachedData.branchId && cachedData.branchId !== resolvedBranchId) {
+          resolvedBranchId = cachedData.branchId;
+          await loadPublishedPricing(resolvedBranchId);
+          form.dispatchEvent(new Event('estimate:pricing-updated'));
+        }
+        applyIfCurrent(cachedData);
         return;
       }
     } catch {
@@ -2052,6 +2062,11 @@ function initEstimateWizard(form: HTMLFormElement): void {
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const data = (await response.json()) as RoutedTravelInfo;
+      if (data.branchId && data.branchId !== resolvedBranchId) {
+        resolvedBranchId = data.branchId;
+        await loadPublishedPricing(resolvedBranchId);
+        form.dispatchEvent(new Event('estimate:pricing-updated'));
+      }
       if (typeof data.oneWayMiles === 'number' && data.oneWayMiles >= 0 && data.verified === true) {
         applyIfCurrent(data);
         try {
@@ -3199,7 +3214,7 @@ function initEstimateWizard(form: HTMLFormElement): void {
             // server uses, so a smaller offer can never replace a better one.
             cleaningAmountCents: Math.round(latestQuote.amount * 100) + automaticDiscountCents(),
             serviceType: currentServiceType(),
-            branchId: 'branch_pensacola',
+            branchId: resolvedBranchId,
             frequency: textValue('frequency') ?? 'one_time',
             quoteReference: latestQuote.reference,
             holdId: textValue('booking_hold_id') ?? '',

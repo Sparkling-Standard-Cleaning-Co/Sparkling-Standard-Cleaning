@@ -22,7 +22,21 @@ interface BranchSettings {
   services: Record<'residential' | 'str' | 'commercial' | 'church', string>;
   gbpStatus: string;
   gbpUrl: string;
+  gbpProfileId?: string;
+  gbpMapsUrl?: string;
   reviewUrl: string;
+  managerAdminUserId?: string;
+  managerName?: string;
+  planningCrews?: number;
+  hours?: {
+    label: string;
+    workdayStart: string;
+    workdayEnd: string;
+    workdays: number[];
+    holidays: string[];
+  };
+  staffSummary?: { activeBookable?: number };
+  pricingSummary?: { latestVersion?: number; status?: string; fingerprint?: string; publishedAt?: string | null } | null;
   reviewRequestsEnabled: boolean;
   reviewRequestDelayHours: number;
   reviewRequestMaxPerCustomer: number;
@@ -52,6 +66,7 @@ interface BranchSettings {
       environmentVariable: string;
       savedOriginConfigured: boolean;
       savedAddress: string;
+      savedCoordinatesVerifiedAt?: string;
       environmentConfigured: boolean;
       savedMatchesEnvironment: boolean | null;
       publicBookingPrecedence: string;
@@ -74,9 +89,11 @@ interface BranchSettings {
 interface BranchResponse {
   ok: boolean;
   branches: BranchSettings[];
+  managers?: Array<{ id: string; display_name: string; email: string; role_id: string; branch_id?: string | null }>;
 }
 
 let branches: BranchSettings[] = [];
+let managers: BranchResponse['managers'] = [];
 let selectedId = 'branch_pensacola';
 let bound = false;
 
@@ -98,6 +115,14 @@ function status(message: string, kind: 'ok' | 'error' | 'info' = 'info'): void {
 
 function selected(): BranchSettings | null {
   return branches.find((branch) => branch.id === selectedId) ?? null;
+}
+
+function titleRole(value: string): string {
+  return value === 'owner' ? 'Owner' : value === 'manager' ? 'Manager' : value;
+}
+
+function titleCase(value: string): string {
+  return String(value ?? '').replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 function field<T extends HTMLElement>(name: string): T | null {
@@ -130,8 +155,8 @@ function renderZipEditor(zips: string[]): void {
   const inventory = document.querySelector<HTMLElement>('[data-branch-area-inventory]');
   const summary = document.querySelector<HTMLElement>('[data-branch-area-summary]');
   if (selectedId !== 'branch_pensacola') {
-    if (inventory) inventory.innerHTML = `<p class="admin-muted">${zips.length} saved ZIP code(s). County inventory is defined for the Pensacola branch.</p>`;
-    if (summary) summary.innerHTML = `<span class="admin-status">${zips.length} saved ZIP code(s)</span>`;
+    if (inventory) inventory.innerHTML = `<p class="admin-muted">${zips.length} saved ZIP code(s). Approved Tampa Bay coverage is Pasco, Pinellas and Hillsborough Counties; cross-county ZIPs and actual drive time are checked at the address level.</p>`;
+    if (summary) summary.innerHTML = `<span class="admin-status">${zips.length} saved ZIP code(s)</span> <span class="admin-status">Pasco / Pinellas / Hillsborough</span>`;
     return;
   }
   const counts = pensacolaServiceAreaSummary(zips);
@@ -163,10 +188,10 @@ function renderCalendarBinding(branch: BranchSettings): void {
       : 'Not configured';
   const origin = branch.configDiagnostics?.origin;
   const originSource = origin
-    ? origin.source === 'environment'
-      ? 'Server environment travel origin'
-      : origin.source === 'branch_settings'
-        ? 'Saved branch origin only (environment not configured)'
+    ? origin.source === 'branch_settings'
+      ? 'Saved branch dispatch origin (authoritative)'
+      : origin.source === 'environment'
+        ? 'Legacy Pensacola environment fallback only'
         : 'Not configured'
     : 'Status unavailable';
   target.innerHTML = `<dl class="admin-definition">
@@ -177,7 +202,8 @@ function renderCalendarBinding(branch: BranchSettings): void {
     <dt>Saved calendar matches environment</dt><dd>${binding.configured && binding.source === 'branch_settings' ? (binding.savedValueMatchesEnvironment ? 'Yes' : 'No — branch setting overrides the environment') : 'Not applicable'}</dd>
     <dt>Public booking origin source</dt><dd>${esc(originSource)}</dd>
     <dt>Saved operating origin</dt><dd>${origin?.savedOriginConfigured ? esc(origin.savedAddress || 'Saved coordinates') : 'Not saved on this branch'}</dd>
-    <dt>Saved origin matches environment</dt><dd>${origin?.savedMatchesEnvironment === null || origin?.savedMatchesEnvironment === undefined ? 'Not comparable' : origin.savedMatchesEnvironment ? 'Yes' : 'No — values differ'}</dd>
+    <dt>Origin verification</dt><dd>${origin?.savedOriginConfigured ? esc(origin.savedCoordinatesVerifiedAt || 'Coordinates saved; verify address before launch') : 'Not configured'}</dd>
+    <dt>Saved origin matches legacy environment</dt><dd>${origin?.savedMatchesEnvironment === null || origin?.savedMatchesEnvironment === undefined ? 'Not comparable' : origin.savedMatchesEnvironment ? 'Yes' : 'No - branch origin is authoritative'}</dd>
   </dl>
   ${origin?.publicBookingPrecedence ? `<p class="admin-muted">${esc(origin.publicBookingPrecedence)}</p>` : ''}
   ${origin?.warning ? `<p class="admin-warning">${esc(origin.warning)}</p>` : ''}`;
@@ -200,7 +226,34 @@ function fillForm(): void {
   set('hoursLabel', branch.hoursLabel);
   set('gbpStatus', branch.gbpStatus);
   set('gbpUrl', branch.gbpUrl);
+  set('gbpProfileId', branch.gbpProfileId ?? '');
+  set('gbpMapsUrl', branch.gbpMapsUrl ?? '');
   set('reviewUrl', branch.reviewUrl);
+  set('planningCrews', String(branch.planningCrews ?? 1));
+  set('managerAdminUserId', branch.managerAdminUserId ?? '');
+  set('workdayStart', branch.hours?.workdayStart ?? '07:00');
+  set('workdayEnd', branch.hours?.workdayEnd ?? '19:00');
+  set('holidays', (branch.hours?.holidays ?? []).join(', '));
+  for (const box of document.querySelectorAll<HTMLInputElement>('[data-branch-form] input[name="branchWorkdays"]')) {
+    box.checked = (branch.hours?.workdays ?? [0, 1, 2, 3, 4, 5, 6]).includes(Number(box.value));
+  }
+  const managerSelect = field<HTMLSelectElement>('managerAdminUserId');
+  if (managerSelect) {
+    managerSelect.innerHTML = '<option value="">Owner / unassigned</option>' +
+      (managers ?? []).map((manager) => `<option value="${esc(manager.id)}">${esc(manager.display_name)} (${esc(titleRole(manager.role_id))})${manager.email ? ` - ${esc(manager.email)}` : ''}</option>`).join('');
+    managerSelect.value = branch.managerAdminUserId ?? '';
+  }
+  const summaryTarget = document.querySelector<HTMLElement>('[data-branch-operational-summary]');
+  if (summaryTarget) {
+    const pricing = branch.pricingSummary;
+    summaryTarget.innerHTML = `<dl class="admin-definition">
+      <dt>Manager</dt><dd>${esc(branch.managerName || 'Active owner account can manage')}</dd>
+      <dt>Active bookable staff assigned</dt><dd>${esc(String(branch.staffSummary?.activeBookable ?? 0))}</dd>
+      <dt>Branch price book</dt><dd>${pricing ? `${esc(String(pricing.status ?? ''))} version ${esc(String(pricing.latestVersion ?? ''))}${pricing.publishedAt ? ` (published ${esc(String(pricing.publishedAt).slice(0, 10))})` : ''}` : 'Source baseline active; create a branch draft to customize'}</dd>
+      <dt>Public website status</dt><dd>${esc(branch.lifecycle === 'live' ? 'Live / potentially indexable' : branch.lifecycle === 'paused' || branch.lifecycle === 'retired' ? titleCase(branch.lifecycle) : 'Prelaunch (noindex)')}</dd>
+      <dt>Operating hours</dt><dd>${esc(branch.hours?.workdayStart ?? '07:00')}-${esc(branch.hours?.workdayEnd ?? '19:00')} ${esc(branch.timezone)}</dd>
+    </dl>`;
+  }
   set('reviewRequestDelayHours', String(branch.reviewRequestDelayHours));
   set('reviewRequestMaxPerCustomer', String(branch.reviewRequestMaxPerCustomer));
   set('calendarId', branch.calendarId);
@@ -367,6 +420,7 @@ async function load(): Promise<void> {
   const data = (await response.json().catch(() => ({}))) as BranchResponse & { error?: string };
   if (!response.ok || data.ok !== true) throw new Error(data.error ?? 'Branch settings could not be loaded.');
   branches = data.branches ?? [];
+  managers = data.managers ?? managers;
   if (!branches.some((branch) => branch.id === selectedId)) {
     selectedId = branches[0]?.id ?? 'branch_pensacola';
   }
@@ -410,7 +464,15 @@ async function save(): Promise<void> {
     hoursLabel: data.get('hoursLabel'),
     gbpStatus: data.get('gbpStatus'),
     gbpUrl: data.get('gbpUrl'),
+    gbpProfileId: data.get('gbpProfileId'),
+    gbpMapsUrl: data.get('gbpMapsUrl'),
     reviewUrl: data.get('reviewUrl'),
+    managerAdminUserId: data.get('managerAdminUserId'),
+    planningCrews: data.get('planningCrews'),
+    workdayStart: data.get('workdayStart'),
+    workdayEnd: data.get('workdayEnd'),
+    workdays: data.getAll('branchWorkdays').map((value) => Number(value)).filter(Number.isFinite),
+    holidays: String(data.get('holidays') ?? ''),
     reviewRequestsEnabled: data.get('reviewRequestsEnabled') === 'on',
     reviewRequestDelayHours: data.get('reviewRequestDelayHours'),
     reviewRequestMaxPerCustomer: data.get('reviewRequestMaxPerCustomer'),

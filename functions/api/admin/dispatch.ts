@@ -57,7 +57,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     const actor = await requireActor(db, context.request, 'job.read');
     const url = new URL(context.request.url);
     const branchId = branchFor(actor, url.searchParams.get('branchId'));
-    const dashboard = await dispatchDashboard(db, actor, branchId);
+    const dashboard = await dispatchDashboard(db, actor, branchId, context.env);
     return json({
       ...dashboard,
       metadata: {

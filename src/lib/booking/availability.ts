@@ -261,10 +261,9 @@ async function evaluateResource(
     }
   }
 
-  // A cleaner is ready at the start of their configured workday. Public slots
-  // must not be delayed by travel from a home/origin before the first job.
-  // Travel and buffers apply only when a real previous appointment must be
-  // finished first.
+  // The first appointment uses the employee's applicable starting origin
+  // (default branch origin, verified employee address, alternate or temporary
+  // override). Subsequent appointments use the previous appointment's location.
   let earliestStart = dayStart;
   if (previousJob) {
     if (!previousJob.location) {
@@ -275,6 +274,12 @@ async function evaluateResource(
       return { resourceId: resource.id, feasible: false, busyMinutes, reason: 'travel_unavailable' };
     }
     earliestStart = addMinutes(previousJob.end, bufferMinutes + fromTravel);
+  } else {
+    const startTravel = await travel(resource.origin, request.destination);
+    if (startTravel === null) {
+      return { resourceId: resource.id, feasible: false, busyMinutes, reason: 'travel_unavailable' };
+    }
+    earliestStart = addMinutes(dayStart, startTravel);
   }
   if (candidateStart < earliestStart) {
     return { resourceId: resource.id, feasible: false, busyMinutes, reason: 'blocked' };

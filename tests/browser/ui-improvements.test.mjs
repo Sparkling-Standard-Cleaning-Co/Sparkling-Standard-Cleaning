@@ -212,7 +212,7 @@ test('Tampa ON preview: the page automatically renders both regions and all thre
     assert.match(text, /Pensacola \/ Northwest Florida/);
     assert.match(text, /Tampa Bay \/ Central Florida/);
     assert.match(text, /Pasco, Pinellas and Hillsborough/);
-    assert.match(text, /20 miles or less/);
+    assert.match(text, /current Tampa Bay service range/);
     assert.equal(await page.locator('.area-map').count(), 3, 'overview, Pensacola and Tampa maps render');
     assert.equal(await page.locator('.area-map--overview').count(), 1);
     assert.equal(await page.locator('.area-map--regional').count(), 1);

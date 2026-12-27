@@ -31,6 +31,8 @@ export interface TravelCalculationInput {
   referenceGasPrice: number;
   zoneAdjustments: { core: number; surrounding: number };
   maxInstantDistanceMiles: number;
+  /** Branch-specific one-way travel limit (editable owner setting). */
+  maxOneWayMiles?: number | undefined;
   /** Ordinary driving-time boundary in minutes (defaults to the shared config). */
   maxDrivingMinutes?: number | undefined;
   /** Additional review band beyond the boundary (defaults to the shared config). */
@@ -107,6 +109,16 @@ export function calculateTravelAdjustment(input: TravelCalculationInput): Travel
       if (requiresManualConfirmation) {
         reason = `Route distance (${Math.round(input.routed.oneWayMiles)} mi one way) exceeds the instant-estimate range; travel is confirmed personally.`;
       }
+    }
+    if (
+      typeof input.maxOneWayMiles === 'number' &&
+      Number.isFinite(input.maxOneWayMiles) &&
+      input.maxOneWayMiles > 0 &&
+      input.routed.oneWayMiles > input.maxOneWayMiles
+    ) {
+      drivingTimeStatus = 'beyond';
+      requiresManualConfirmation = true;
+      reason = `This branch's current one-way travel limit is ${Math.round(input.maxOneWayMiles)} miles; this address is ${Math.round(input.routed.oneWayMiles)} miles away and needs personal confirmation.`;
     }
 
     return {

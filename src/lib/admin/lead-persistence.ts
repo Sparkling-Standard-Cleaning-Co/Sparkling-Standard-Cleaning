@@ -213,7 +213,7 @@ export async function persistLeadSubmission(
     const fallbackStart = zonedTimeToUtc(
       requestedDate,
       `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
-      bookingConfig.timeZone,
+      fields.branch_id === 'branch_tampa' ? 'America/New_York' : bookingConfig.timeZone,
     ).toISOString();
     const slotStart = (fields.booking_slot_start ?? '').trim();
     const slotEnd = (fields.booking_slot_end ?? '').trim();

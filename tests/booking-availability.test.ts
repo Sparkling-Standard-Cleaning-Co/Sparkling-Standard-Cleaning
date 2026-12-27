@@ -77,17 +77,17 @@ test('public booking starts are limited to the morning and afternoon windows', (
   assert.equal(localMinutesOfDay(zonedTimeToUtc('2026-11-10', '14:30', tz), tz), 14 * 60 + 30);
 });
 
-test('a free day offers slots from the workday start without a home-origin delay', async () => {
+test('a free day offers slots after first-job travel from the employee starting origin', async () => {
   const result = await calculateAvailability(request(), label);
   assert.equal(result.enabled, true);
   assert.equal(result.available, true);
   const first = result.slots[0]!;
-  assert.equal(label(new Date(first.start)), '8:00 AM');
+  assert.equal(label(new Date(first.start)), '8:30 AM');
   const last = result.slots.at(-1)!;
   assert.ok(new Date(last.end) <= zonedTimeToUtc('2026-11-10', '18:00', tz));
 });
 
-test('origin travel never delays the first job of the day, including 7:00 and 7:15', async () => {
+test('the first appointment uses the employee starting origin travel time', async () => {
   const result = await calculateAvailability(
     request({
       workdayStart: '07:00',
@@ -98,8 +98,8 @@ test('origin travel never delays the first job of the day, including 7:00 and 7:
     label,
   );
   assert.equal(result.available, true);
-  assert.equal(label(new Date(result.slots[0]!.start)), '7:00 AM');
-  assert.ok(result.slots.some((slot) => label(new Date(slot.start)) === '7:15 AM'));
+  assert.equal(label(new Date(result.slots[0]!.start)), '7:30 AM');
+  assert.equal(result.slots.some((slot) => label(new Date(slot.start)) === '7:00 AM'), false);
 });
 
 test('a nearby previous job consumes travel time before the new job', async () => {
@@ -211,7 +211,7 @@ test('a job assigned to one cleaner leaves the other cleaner available', async (
   );
   assert.equal(result.available, true);
   const first = result.slots[0]!;
-  assert.equal(label(new Date(first.start)), '8:00 AM');
+  assert.equal(label(new Date(first.start)), '8:30 AM');
   assert.deepEqual(first.resourceIds, ['family-cleaner']);
 });
 

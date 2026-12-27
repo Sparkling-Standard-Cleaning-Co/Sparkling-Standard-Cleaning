@@ -50,6 +50,8 @@ export interface EstimateContext {
     referenceGasPrice: number;
     zoneAdjustments: { core: number; surrounding: number };
     maxInstantDistanceMiles: number;
+    /** Optional branch-specific one-way travel limit. */
+    maxOneWayMiles?: number;
     /** Optional policy overrides (default to the shared travel config). */
     maxDrivingMinutes?: number;
     reviewBandMinutes?: number;

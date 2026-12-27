@@ -1003,10 +1003,18 @@ import {
                 </fieldset>
                 <label>Regular shift start <input name="workdayStart" type="time" step="900" /></label>
                 <label>Regular shift end <input name="workdayEnd" type="time" step="900" /></label>
+                <label>Preferred starting origin
+                  <select name="preferredOrigin">
+                    <option value="registered">Registered / documented employee address</option>
+                    <option value="branch">Branch default dispatch origin</option>
+                    <option value="alternate">Alternate / temporary starting location</option>
+                  </select>
+                </label>
+                <label class="admin-check"><input type="checkbox" name="personalOriginEligible" checked /> Eligible personal dispatch origin (registered address)</label>
                 <div class="admin-field--wide admin-address-block" data-admin-address-block>
                   <div class="admin-address-grid">
-                    <label class="admin-field--wide">Dispatch origin
-                      <input name="addressLine1" maxlength="200" autocomplete="off" data-admin-address-input placeholder="Start typing the approved dispatch address" />
+                    <label class="admin-field--wide">Registered / personal address (private)
+                      <input name="addressLine1" maxlength="200" autocomplete="off" data-admin-address-input placeholder="Start typing the employee's documented starting address" />
                     </label>
                     <label>City <input name="city" maxlength="120" data-admin-address-city /></label>
                     <label>State <select name="state" data-admin-address-state><option value="FL">Florida</option><option value="AL">Alabama</option></select></label>
@@ -1015,6 +1023,24 @@ import {
                     <input type="hidden" name="longitude" data-admin-address-lng />
                     <input type="hidden" name="precision" data-admin-address-precision />
                     <input type="hidden" name="placeId" data-admin-address-place-id />
+                  </div>
+                  <p class="admin-address-status" data-admin-address-status role="status" aria-live="polite"></p>
+                </div>
+                <div class="admin-field--wide admin-address-block" data-admin-address-block data-alt-address-block>
+                  <p class="admin-muted" style="margin:0;">Alternate or temporary employee starting location (optional; private, active during the dates below).</p>
+                  <div class="admin-address-grid">
+                    <label class="admin-field--wide">Alternate address
+                      <input name="altAddressLine1" maxlength="200" autocomplete="off" data-admin-address-line1 data-admin-address-input placeholder="Start typing an approved alternate dispatch address" />
+                    </label>
+                    <label>City <input name="altCity" maxlength="120" data-admin-address-city /></label>
+                    <label>State <select name="altState" data-admin-address-state><option value="FL">Florida</option><option value="AL">Alabama</option></select></label>
+                    <label>ZIP <input name="altPostalCode" inputmode="numeric" maxlength="10" data-admin-address-zip data-admin-address-postalCode /></label>
+                    <label>Active from <input name="altOriginStartsAt" type="date" /></label>
+                    <label>Active through <input name="altOriginEndsAt" type="date" /></label>
+                    <input type="hidden" name="altLatitude" data-admin-address-lat />
+                    <input type="hidden" name="altLongitude" data-admin-address-lng />
+                    <input type="hidden" name="altPrecision" data-admin-address-precision />
+                    <input type="hidden" name="altPlaceId" data-admin-address-place-id />
                   </div>
                   <p class="admin-address-status" data-admin-address-status role="status" aria-live="polite"></p>
                 </div>
@@ -2091,7 +2117,34 @@ import {
                   <label>Region label <input name="regionLabel" maxlength="200" /></label>
                   <label>Time zone <input name="timezone" maxlength="80" /></label>
                   <label>Hours label <input name="hoursLabel" maxlength="200" /></label>
+                  <label>Operations manager
+                    <select name="managerAdminUserId">
+                      <option value="">Owner / unassigned</option>
+                    </select>
+                  </label>
+                  <label>Planning crews (fallback capacity only; 0 = actual staff only)
+                    <input name="planningCrews" type="number" min="0" max="20" step="1" value="1" />
+                  </label>
                 </div>
+                <div class="admin-form admin-form--grid" style="margin-top:.75rem;">
+                  <label>Opens <input name="workdayStart" type="time" step="900" /></label>
+                  <label>Closes <input name="workdayEnd" type="time" step="900" /></label>
+                  <label class="admin-field--wide">Closed dates (holidays, YYYY-MM-DD separated by commas or lines)
+                    <textarea name="holidays" rows="2" placeholder="2026-12-25, 2027-01-01"></textarea>
+                  </label>
+                </div>
+                <fieldset class="admin-field--wide admin-form-section__plain">
+                  <legend>Operating days</legend>
+                  <div class="admin-check-grid">
+                    <label class="admin-check"><input type="checkbox" name="branchWorkdays" value="0" /> Sunday</label>
+                    <label class="admin-check"><input type="checkbox" name="branchWorkdays" value="1" /> Monday</label>
+                    <label class="admin-check"><input type="checkbox" name="branchWorkdays" value="2" /> Tuesday</label>
+                    <label class="admin-check"><input type="checkbox" name="branchWorkdays" value="3" /> Wednesday</label>
+                    <label class="admin-check"><input type="checkbox" name="branchWorkdays" value="4" /> Thursday</label>
+                    <label class="admin-check"><input type="checkbox" name="branchWorkdays" value="5" /> Friday</label>
+                    <label class="admin-check"><input type="checkbox" name="branchWorkdays" value="6" /> Saturday</label>
+                  </div>
+                </fieldset>
               </section>
 
               <section class="admin-form-section">
@@ -2109,9 +2162,17 @@ import {
                       <option value="paused">Paused</option>
                     </select>
                   </label>
+                  <label>Google Business Profile identifier <input name="gbpProfileId" maxlength="200" placeholder="Profile/place identifier from Google" /></label>
                   <label>Google Business Profile URL <input name="gbpUrl" type="url" maxlength="500" /></label>
+                  <label>Google Maps URL <input name="gbpMapsUrl" type="url" maxlength="500" placeholder="https://maps.google.com/..." /></label>
                   <label class="admin-field--wide">Google review link <input name="reviewUrl" type="url" maxlength="500" placeholder="https://g.page/r/.../review" /></label>
                 </div>
+              </section>
+
+              <section class="admin-form-section">
+                <h3>Staff, pricing and operational status</h3>
+                <div data-branch-operational-summary></div>
+                <p class="admin-muted">Assign employees to this location and configure their documented starting address, alternate origin, availability, qualifications and equipment in the Team workspace or the Dispatch &amp; Coverage profile. Public availability uses actual employee capacity and schedule; set planning crews to 0 to avoid non-personnel fallback capacity.</p>
               </section>
 
               <section class="admin-form-section">

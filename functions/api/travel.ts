@@ -33,6 +33,7 @@ interface Env {
   EIA_API_KEY?: string;
   REFERENCE_GAS_PRICE?: string;
   TRAVEL_CACHE_SECONDS?: string;
+  DB?: import('../../src/lib/admin/d1.ts').D1Database;
 }
 
 import { zoneForZip } from '../../src/config/geography.ts';
@@ -42,10 +43,11 @@ import {
   configuredReferenceGasPrice,
   gulfCoastGasPrice,
   isUsableLatLng,
-  parseLatLng,
   resolveRoute,
   type LatLng,
 } from '../../src/lib/travel/server-routing.ts';
+import { resolveServiceBranchForPoint, resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
+import { branchTravelOrigin } from '../../src/lib/branches/operations.ts';
 
 // ZIP reference data lives in src/config/geography.ts (shared single source).
 // It is preliminary location data, never treated as a precise customer address.
@@ -62,6 +64,8 @@ interface RoutePayload {
   method: 'route' | 'straight_line_estimate';
   verified: boolean;
   zone: string;
+  branchId: string;
+  travelLimitMiles: number;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -130,11 +134,6 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     return json({ ok: false, error: 'rate_limited' }, 429);
   }
 
-  const origin = parseLatLng(env.TRAVEL_ORIGIN);
-  if (!origin) {
-    return json({ ok: false, error: 'origin_not_configured' }, 503);
-  }
-
   let zip = '';
   let coordinates: LatLng | null = null;
   try {
@@ -165,9 +164,24 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     zone = reference.zone;
   }
 
-  const cacheKey = coordinates
+  const branchResolution = normalized
+    ? await resolveServiceBranchStrict(env.DB ?? null, { zip: normalized })
+    : coordinates
+      ? await resolveServiceBranchForPoint(env.DB ?? null, coordinates)
+      : { branch: null, reason: 'location_missing' as const };
+  const branch = branchResolution.branch;
+  if (!branch) {
+    return json({ ok: false, error: 'service_area_unavailable', reason: branchResolution.reason }, 400);
+  }
+  const resolvedOrigin = await branchTravelOrigin(env.DB ?? null, branch.id, env);
+  const origin = resolvedOrigin.origin;
+  if (!origin) {
+    return json({ ok: false, error: 'origin_not_configured', branch: branch.id }, 503);
+  }
+
+  const cacheKey = `${branch.id}:${resolvedOrigin.source}:${origin.lat.toFixed(4)},${origin.lng.toFixed(4)}:${coordinates
     ? `geo:${destination.lat.toFixed(4)},${destination.lng.toFixed(4)}:${normalized}`
-    : `zip:${normalized}`;
+    : `zip:${normalized}`}`;
 
   const cacheSeconds = Math.max(
     60,
@@ -192,6 +206,8 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     method: distance.method,
     verified: distance.verified,
     zone,
+    branchId: branch.id,
+    travelLimitMiles: branch.travelLimitMiles,
   };
 
   routeCache.set(cacheKey, { expires: Date.now() + cacheSeconds * 1000, value: payload });

@@ -284,4 +284,8 @@ export interface RoutedTravelInfo {
   method?: 'route' | 'straight_line_estimate';
   /** Server-reported verification flag; true only for a live provider route. */
   verified?: boolean;
+  /** Server-resolved branch that priced this route. */
+  branchId?: string;
+  /** Editable branch one-way travel limit applied to this route. */
+  travelLimitMiles?: number;
 }

@@ -87,8 +87,7 @@ const tampaZips = [
   '33705', '33706', '33707', '33708', '33709', '33710', '33711', '33712', '33713', '33714',
   '33715', '33716', '33744', '33755', '33756', '33759', '33760', '33761', '33762', '33763',
   '33764', '33765', '33767', '33770', '33771', '33772', '33773', '33774', '33776', '33777',
-  '33778', '33781', '33782', '33785', '33786', '33809', '33810', '33849', '33860', '34610',
-  '34609', '34637', '34638', '34639', '34652', '34653', '34654', '34655', '34667', '34668', '34669',
+  '33778', '33781', '33782', '33785', '33786', '33809', '33810', '33849', '33860', '34610', '34637', '34638', '34639', '34652', '34653', '34654', '34655', '34667', '34668', '34669',
   '34677', '34679', '34681', '34683', '34684', '34685', '34688', '34689', '34690', '34691',
   '34695', '34698',
 ] as const;
@@ -144,10 +143,10 @@ export const branchConfigs: Readonly<Record<BranchId, BranchPublicConfig>> = {
   },
   [BRANCH_TAMPA]: {
     id: BRANCH_TAMPA,
-    name: 'Tampa Bay (future)',
+    name: 'Tampa Bay',
     publicName: 'Tampa Bay',
     publicSlug: 'tampa-bay',
-    regionLabel: 'Tampa Bay prelaunch',
+    regionLabel: 'Tampa Bay: Pasco, Pinellas and Hillsborough Counties',
     timezone: 'America/New_York',
     lifecycle: 'setup',
     publicPage: true,
@@ -156,10 +155,10 @@ export const branchConfigs: Readonly<Record<BranchId, BranchPublicConfig>> = {
     paymentsEnabled: false,
     publishedPricingAllowed: true,
     services: {
-      residential: 'request_only',
-      str: 'disabled',
-      commercial: 'request_only',
-      church: 'request_only',
+      residential: 'bookable',
+      str: 'estimate_enabled',
+      commercial: 'estimate_enabled',
+      church: 'estimate_enabled',
     },
     capabilities: {
       marketing: true,
@@ -176,14 +175,14 @@ export const branchConfigs: Readonly<Record<BranchId, BranchPublicConfig>> = {
     serviceStates: ['FL'],
     serviceCounties: ['Pasco County, FL', 'Pinellas County, FL', 'Hillsborough County, FL'],
     travelLimitMiles: 20,
-    publicPhone: '',
+    publicPhone: '(850) 426-8479',
     publicEmail: EMAIL_ROUTING.customerService,
-    hoursLabel: 'By appointment after launch',
+    hoursLabel: sevenDays,
     gbpStatus: 'not_created',
     gbpUrl: '',
     reviewUrl: '',
     launchNote:
-      'Tampa Bay is preparing for a future launch. No online booking, payment, published pricing or local Google Business Profile is active yet.',
+      'Tampa Bay is configured for launch readiness. Public booking and pricing remain disabled until the owner completes readiness and activates the branch.',
   },
 };
 

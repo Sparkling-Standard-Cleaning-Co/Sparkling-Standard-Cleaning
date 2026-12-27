@@ -2,31 +2,83 @@
 import BaseLayout from '../../layouts/BaseLayout.astro';
 import Breadcrumbs from '../../components/Breadcrumbs.astro';
 import TampaInquiryForm from '../../components/TampaInquiryForm.astro';
+import { business, contactPhone } from '../../config/business.ts';
+
+const phone = contactPhone();
+const faqSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'FAQPage',
+  mainEntity: [
+    {
+      '@type': 'Question',
+      name: 'Which Tampa Bay areas does Sparkling Standard serve?',
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: 'Approved coverage is focused on Pasco, Pinellas and Hillsborough Counties. Every address is confirmed individually against approved ZIP coverage, actual drive time from our Tampa Bay dispatch area and current staffing capacity.',
+      },
+    },
+    {
+      '@type': 'Question',
+      name: 'Can I book an online estimate and appointment in Tampa Bay?',
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: 'Online estimates and booking are available when the Tampa Bay branch is active and real staff availability is configured. When online booking is not available, send a Tampa Bay inquiry and we will confirm scope, timing and availability personally.',
+      },
+    },
+    {
+      '@type': 'Question',
+      name: 'What services are offered in Tampa Bay?',
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: 'Approved services are recurring residential cleaning, deep cleaning, move-in and move-out cleaning, short-term rental turnover cleaning, and personalized commercial and church cleaning proposals.',
+      },
+    },
+    {
+      '@type': 'Question',
+      name: 'Is commercial or church cleaning booked instantly online?',
+      acceptedAnswer: {
+        '@type': 'Answer',
+        text: 'No. Commercial and church cleaning are handled through a personalized proposal, scope review, agreement and invoicing workflow.',
+      },
+    },
+  ],
+};
 ---
 
 <BaseLayout
-  title="Tampa Bay Cleaning Service | Sparkling Standard Cleaning Co."
-  description="Sparkling Standard is preparing residential and commercial cleaning for the Tampa Bay area. Contact us about upcoming availability, commercial accounts, churches and property-management needs."
+  title="Tampa Bay Cleaning Services | Sparkling Standard"
+  description="Sparkling Standard provides residential, recurring, deep, move-in/move-out, short-term rental and proposal-based commercial and church cleaning in approved Tampa Bay communities. Confirm your address and availability with us."
   noindex={true}
+  schema={[faqSchema]}
 >
   <section class="section section--tight">
     <div class="container container--narrow">
       <Breadcrumbs trail={[{ name: 'Home', path: '/' }, { name: 'Tampa Bay', path: '/locations/tampa-bay/' }]} />
       <p class="eyebrow mt-4">Tampa Bay</p>
-      <h1>Exceptional cleaning is coming to Tampa Bay.</h1>
+      <h1>Sparkling Standard cleaning in Tampa Bay.</h1>
       <p class="lead">
-        Sparkling Standard Cleaning Co. is preparing to bring our residential and commercial
-        cleaning standards to the Tampa Bay area. We are speaking with homeowners, churches,
-        offices, property managers and rental hosts now so the first Tampa Bay schedules are
-        built around real needs, not promises.
+        The same owner-operated standards serving Pensacola are expanding across approved Pasco, Pinellas and
+        Hillsborough County communities for residential and commercial customers. Sparkling Standard LLC is one
+        company, with local Tampa Bay staffing, scheduling and customer care built around real capacity.
       </p>
-      <div class="hero__actions mt-4">
-        <a class="btn btn--primary" href="#inquiry">Start a Tampa Bay Conversation</a>
-        <a class="btn btn--secondary" href="/locations/pensacola/">See Pensacola Operations</a>
+      <div class="hero__actions mt-4" data-tampa-live hidden>
+        <a class="btn btn--primary" href="/estimate/residential/">Get a Tampa Bay Estimate</a>
+        <a class="btn btn--secondary" href="#inquiry">Ask About Your Address</a>
+      </div>
+      <div class="hero__actions mt-4" data-tampa-prelaunch>
+        <a class="btn btn--primary" href="#inquiry">Request Tampa Bay Service</a>
+        {phone && <a class="btn btn--secondary" href={`tel:${phone.e164}`}>Call {phone.display}</a>}
+      </div>
+      <div class="card" style="margin-top:1.25rem;" data-tampa-prelaunch>
+        <h2 class="card__title">Now accepting Tampa Bay inquiries.</h2>
+        <p class="card__text">
+          Online booking opens only after real staff availability is ready. Send an inquiry now and we will confirm
+          whether your address is within our practical service area, what scope fits, and the earliest available start.
+        </p>
       </div>
       <p class="small text-muted mt-4">
-        Tampa Bay inquiries are being accepted. A service date, price and availability are
-        confirmed personally; this page does not create a booking.
+        Approved coverage includes Pasco, Pinellas and Hillsborough Counties, subject to address-level travel and
+        staffing review. County-wide approval is not a promise that every address is immediately serviceable.
       </p>
     </div>
   </section>
@@ -34,59 +86,106 @@ import TampaInquiryForm from '../../components/TampaInquiryForm.astro';
   <section class="section section--alt">
     <div class="container">
       <div class="section-head section-head--center">
-        <p class="eyebrow">Built for the way Tampa Bay works</p>
-        <h2>Residential care. Commercial reliability. One standard.</h2>
-        <p class="lead">The same owner-operated attention that shapes our Pensacola work will shape Tampa Bay.</p>
+        <p class="eyebrow">Services in Tampa Bay</p>
+        <h2>Residential care, rental turnovers and facility proposals.</h2>
+        <p class="lead">Choose the service that matches the space. Every scope is confirmed before the first visit.</p>
       </div>
       <div class="grid grid--3">
         <div class="card">
-          <h3 class="card__title">Residential cleaning</h3>
-          <p class="card__text">Recurring home care, deep cleaning and move-in or move-out cleaning, with the scope agreed before the first visit.</p>
+          <h3 class="card__title">Recurring residential cleaning</h3>
+          <p class="card__text">Weekly, biweekly or monthly home care with a defined checklist. New recurring arrangements begin with a Deep Cleaning first visit so the ongoing rhythm starts from a clean baseline.</p>
+          <a class="card__link" href="/recurring-cleaning/">Explore recurring cleaning</a>
         </div>
         <div class="card">
-          <h3 class="card__title">Commercial &amp; offices</h3>
-          <p class="card__text">Professional suites, retail, salons, gyms and shared workspaces cleaned around your hours and access rules.</p>
+          <h3 class="card__title">Deep cleaning</h3>
+          <p class="card__text">A detailed one-time reset for kitchens, bathrooms, baseboards, fixtures and the buildup areas a routine clean does not cover.</p>
+          <a class="card__link" href="/deep-cleaning/">See deep cleaning scope</a>
         </div>
         <div class="card">
-          <h3 class="card__title">Churches &amp; institutions</h3>
-          <p class="card__text">Sanctuary, fellowship hall, classroom, office and restroom scopes built around your event calendar.</p>
+          <h3 class="card__title">Move-in &amp; move-out cleaning</h3>
+          <p class="card__text">One-time empty-home cleaning for closings, lease turnovers and moving day, with interior fixtures and detailed surfaces included in the agreed scope.</p>
+          <a class="card__link" href="/move-in-move-out-cleaning/">See move-out cleaning</a>
         </div>
         <div class="card">
-          <h3 class="card__title">Property management</h3>
-          <p class="card__text">Common areas, model units and turnover support for managers who need a clear, accountable scope.</p>
+          <h3 class="card__title">Short-term rental turnovers</h3>
+          <p class="card__text">Turnover cleaning planned around guest check-out and check-in windows, with optional linen and laundry preferences captured up front.</p>
+          <a class="card__link" href="/short-term-rental-cleaning/">See STR turnover cleaning</a>
         </div>
         <div class="card">
-          <h3 class="card__title">STR &amp; rental hosts</h3>
-          <p class="card__text">Turnover cleaning planned around check-out and check-in windows, with linen and laundry preferences captured up front.</p>
+          <h3 class="card__title">Commercial cleaning proposals</h3>
+          <p class="card__text">Personalized proposals for offices, retail, salons, gyms and shared workspaces. We review your facilities, schedule and access needs before pricing.</p>
+          <a class="card__link" href="/commercial-cleaning/">Request a commercial proposal</a>
         </div>
         <div class="card">
-          <h3 class="card__title">Realtor partnerships</h3>
-          <p class="card__text">Move-out, move-in and listing-preparation cleaning for clients who need a reliable referral and a real scope.</p>
+          <h3 class="card__title">Church cleaning proposals</h3>
+          <p class="card__text">Sanctuary, fellowship hall, classroom and restroom scopes prepared around your ministry and event calendar through a personalized proposal.</p>
+          <a class="card__link" href="/church-cleaning/">Request a church proposal</a>
         </div>
       </div>
     </div>
   </section>
 
-  <section class="section" id="inquiry">
+  <section class="section">
+    <div class="container split">
+      <div>
+        <p class="eyebrow">Service area</p>
+        <h2>Tampa Bay coverage built around real travel and staffing.</h2>
+        <p class="lead">
+          We accept requests from approved addresses in Pasco, Pinellas and Hillsborough Counties. Availability is
+          confirmed against actual drive time from our Tampa Bay dispatch area, assigned staff and current demand.
+        </p>
+        <ul class="checklist mt-4">
+          <li><strong>Pasco County</strong> — including Port Richey, New Port Richey, Wesley Chapel, Zephyrhills and surrounding approved ZIPs.</li>
+          <li><strong>Pinellas County</strong> — including Clearwater, St. Petersburg, Largo, Palm Harbor, Dunedin and surrounding approved ZIPs.</li>
+          <li><strong>Hillsborough County</strong> — including Tampa, Brandon, Riverview, Plant City, Valrico and surrounding approved ZIPs.</li>
+          <li>Travel-time and staffing limits apply, and some addresses near county edges may require a personal review.</li>
+        </ul>
+        <div class="btn-row mt-4">
+          <a class="btn btn--primary" href="#inquiry">Check Your Address</a>
+          <a class="btn btn--secondary" href="/service-area/">View Service Area</a>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h3 class="card__title">How service starts</h3>
+          <ol class="mt-3">
+            <li><strong>Tell us about the space.</strong> Send the address, service type and timing.</li>
+            <li><strong>We confirm coverage.</strong> We review the approved territory, travel time and staffing.</li>
+            <li><strong>Agree the scope.</strong> Residential customers can receive an instant estimate when online booking is active; commercial and church customers receive a personalized proposal.</li>
+            <li><strong>Schedule with confidence.</strong> You receive clear confirmation, arrival details and preparation instructions before the visit.</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--tight" id="inquiry">
     <div class="container split">
       <div>
         <p class="eyebrow">Tampa Bay inquiry</p>
-        <h2>Tell us what you are planning.</h2>
+        <h2>Tell us about your property.</h2>
         <p class="lead">
-          Share the property, service category and approximate timing. We will review the request
-          personally and tell you honestly what is available.
+          Share the service address, what you need cleaned and your ideal timing. We will review your request
+          personally and tell you honestly whether your address is within range and what is available.
         </p>
         <ul class="checklist mt-4">
-          <li>Residential and recurring home cleaning interest</li>
-          <li>Commercial offices, retail, salons, gyms and facilities</li>
-          <li>Church and institutional walkthroughs</li>
-          <li>Property-management and apartment portfolios</li>
-          <li>Short-term rental turnovers and realtor referrals</li>
+          <li>Recurring residential cleaning</li>
+          <li>Deep cleaning</li>
+          <li>Move-in and move-out cleaning</li>
+          <li>Short-term rental turnovers</li>
+          <li>Commercial and church cleaning proposals</li>
         </ul>
         <p class="small text-muted mt-4">
-          Serving the Pensacola area today. Tampa Bay coverage is being confirmed by address and
-          capacity; no neighborhood is promised until we verify it with you.
+          This is an inquiry, not a confirmed appointment or booking. We confirm service area, scope, price,
+          availability and any required agreement with you before scheduling.
         </p>
+        <div class="card" style="margin-top:1rem;" data-tampa-prelaunch>
+          <h3 class="card__title">Why book online is temporarily paused</h3>
+          <p class="card__text">
+            Tampa Bay scheduling is being enabled with real local staff and availability. Send your inquiry now and
+            we will contact you as soon as your date and service can be confirmed.
+          </p>
+        </div>
       </div>
       <div>
         <TampaInquiryForm />
@@ -94,12 +193,48 @@ import TampaInquiryForm from '../../components/TampaInquiryForm.astro';
     </div>
   </section>
 
-  <section class="section section--tight">
+  <section class="section section--alt">
     <div class="container container--narrow">
-      <p class="small text-muted">
-        Prefer to start with our live branch? Visit <a href="/locations/pensacola/">Pensacola operations</a>
-        or call <a href="tel:+18504268479">(850) 426-8479</a>.
+      <div class="section-head section-head--center">
+        <p class="eyebrow">Tampa Bay questions</p>
+        <h2>Straight answers before you request service.</h2>
+      </div>
+      <details class="faq-item" open>
+        <summary>Do you serve my Tampa Bay address?</summary>
+        <p>Approved coverage is focused on Pasco, Pinellas and Hillsborough Counties. We confirm each address against our approved ZIP list, practical travel time and current staffing before accepting a booking.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Can I get an instant price and book online right now?</summary>
+        <p data-tampa-prelaunch>Online booking for Tampa Bay is enabled only when real local staff availability is configured. Send an inquiry now and we will confirm scope and availability personally in the meantime.</p>
+        <p data-tampa-live hidden>Yes — once your address is confirmed, the residential estimator provides an instant proposed price and real appointment availability drawn from our Tampa Bay staff and calendar.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Are commercial and church cleanings priced online?</summary>
+        <p>No. Commercial and church work stays proposal-based: we review the facility, scope, access and schedule and provide a personalized proposal and agreement.</p>
+      </details>
+      <details class="faq-item">
+        <summary>What hours are available?</summary>
+        <p>Sparkling Standard operates seven days a week, 7:00 a.m.–7:00 p.m. local Eastern Time in Tampa Bay. Appointment starts are confirmed based on actual availability and drive time.</p>
+      </details>
+      <details class="faq-item">
+        <summary>Do you require a long-term contract for residential cleaning?</summary>
+        <p>No long-term contract is required for standard residential visits. Recurring service is scheduled at the agreed rhythm and scope, and commercial or church arrangements are documented separately in their proposal and agreement.</p>
+      </details>
+      <p class="small text-muted mt-4">
+        Existing customer in Northwest Florida? Visit <a href="/locations/pensacola/">Pensacola operations</a>.
       </p>
+    </div>
+  </section>
+
+  <section class="section section--tight">
+    <div class="container container--narrow text-center">
+      <h2>One company. One standard. Now serving approved Tampa Bay addresses.</h2>
+      <p class="lead" style="margin-inline:auto;">Questions about your property or timing? We are glad to help.</p>
+      <div class="btn-row mt-4" style="justify-content:center;">
+        <a class="btn btn--primary" href="#inquiry">Send a Tampa Bay Inquiry</a>
+        {phone && <a class="btn btn--secondary" href={`tel:${phone.e164}`}>Call {phone.display}</a>}
+        <a class="btn btn--ghost" href={`mailto:${business.customerServiceEmail}`}>Email Us</a>
+      </div>
     </div>
   </section>
 </BaseLayout>

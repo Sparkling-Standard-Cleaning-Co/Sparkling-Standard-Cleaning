@@ -118,7 +118,9 @@ export async function selectAvailableCrew(
        FROM team_members tm
        WHERE tm.status = 'active' AND tm.is_bookable = 1 AND tm.booking_resource_id <> ''
          AND (tm.is_solo = 1 OR tm.is_lead = 1)
-         AND (? IS NULL OR tm.branch_id IS NULL OR tm.branch_id = ?)
+         AND (? IS NULL OR tm.branch_id IS NULL OR tm.branch_id = ? OR EXISTS (
+           SELECT 1 FROM team_member_branches mb WHERE mb.team_member_id = tm.id AND mb.branch_id = ?
+         ))
          AND NOT EXISTS (
            SELECT 1 FROM appointment_resources ar
            JOIN appointments a ON a.id = ar.appointment_id
@@ -128,7 +130,7 @@ export async function selectAvailableCrew(
          )
        ORDER BY tm.is_solo DESC, tm.is_lead DESC, tm.display_name`,
     )
-    .bind(branchId, branchId, excludeAppointmentId, endAt, startAt)
+    .bind(branchId, branchId, branchId, excludeAppointmentId, endAt, startAt)
     .all<{ id: string; is_solo: number; is_lead: number }>();
   const available = members.results ?? [];
   const wanted = Math.max(1, Math.min(bookingConfig.maxCrewSize, Math.round(crewSize)));
@@ -151,10 +153,13 @@ async function assertNoOverlap(
     for (const memberId of unique) {
       const member = await db
         .prepare(
-          `SELECT id, is_solo, is_lead FROM team_members
-           WHERE id = ? AND status = 'active' AND is_bookable = 1`,
+          `SELECT id, is_solo, is_lead FROM team_members tm
+           WHERE tm.id = ? AND tm.status = 'active' AND tm.is_bookable = 1
+             AND (? IS NULL OR tm.branch_id IS NULL OR tm.branch_id = ? OR EXISTS (
+               SELECT 1 FROM team_member_branches mb WHERE mb.team_member_id = tm.id AND mb.branch_id = ?
+             ))`,
         )
-        .bind(memberId)
+        .bind(memberId, branchId, branchId, branchId)
         .first<{ id: string; is_solo: number; is_lead: number }>();
       if (!member) throw new AdminAuthError(400, 'team_member_invalid');
       const conflict = await db

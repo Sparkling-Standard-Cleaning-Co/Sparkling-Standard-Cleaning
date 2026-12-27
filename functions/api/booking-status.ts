@@ -3,17 +3,20 @@
 // calendar display name/timezone and event counts. It never returns credentials,
 // calendar IDs, customer names, addresses or event details.
 import { bookingConfig } from '../../src/config/booking.ts';
-import { BRANCH_PENSACOLA } from '../../src/config/branches.ts';
+import { BRANCH_PENSACOLA, BRANCH_TAMPA, branchByPublicSlug, branchConfig, type BranchId } from '../../src/config/branches.ts';
 import {
   availabilityForDate,
   type BookingEnv,
 } from '../../src/lib/booking/service.ts';
 import {
+  calendarEnvForBranchWithDb,
   calendarJobsForDate,
   calendarStatus,
+  calendarTimeZoneForBranch,
   googleConfigured,
   type GoogleCalendarEnv,
 } from '../../src/lib/booking/google-calendar.ts';
+import { branchPlanningCrews, branchTravelOrigin } from '../../src/lib/branches/operations.ts';
 import { bookingStore, type BookingStorageEnv } from '../../src/lib/booking/holds.ts';
 import type { RoutingEnv } from '../../src/lib/travel/server-routing.ts';
 import type { D1Database } from '../../src/lib/admin/d1.ts';
@@ -44,9 +47,9 @@ function throttled(request: Request): boolean {
   return entry.count > 20;
 }
 
-function localDate(offsetDays: number): string {
+function localDate(offsetDays: number, timeZone: string = bookingConfig.timeZone): string {
   return new Intl.DateTimeFormat('en-CA', {
-    timeZone: bookingConfig.timeZone,
+    timeZone,
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
@@ -57,71 +60,96 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
   const { request, env } = context;
   if (throttled(request)) return json({ ok: false, error: 'rate_limited' }, 429);
 
+  const requestedBranch = new URL(request.url).searchParams.get('branch')?.trim() ?? '';
+  const branch: BranchId = requestedBranch === BRANCH_TAMPA || branchByPublicSlug(requestedBranch)?.id === BRANCH_TAMPA
+    ? BRANCH_TAMPA
+    : BRANCH_PENSACOLA;
+  const branchMeta = branchConfig(branch);
+  const timeZone = branchMeta?.timezone ?? calendarTimeZoneForBranch(branch);
+  const boundCalendarEnv = await calendarEnvForBranchWithDb(env, env.DB, branch);
+  const effectiveCalendarEnv = boundCalendarEnv ?? env;
+  const origin = (await branchTravelOrigin(env.DB ?? null, branch, env)).origin;
+
   const configured = {
-    GOOGLE_CALENDAR_ID: Boolean(env.GOOGLE_CALENDAR_ID?.trim()),
+    GOOGLE_CALENDAR_ID: Boolean(
+      branch === BRANCH_TAMPA
+        ? env.GOOGLE_CALENDAR_ID_TAMPA?.trim()
+        : env.GOOGLE_CALENDAR_ID_PENSACOLA?.trim() || env.GOOGLE_CALENDAR_ID?.trim(),
+    ),
+    branch_calendar_bound: Boolean(boundCalendarEnv),
     GOOGLE_CLIENT_ID: Boolean(env.GOOGLE_CLIENT_ID?.trim()),
     GOOGLE_CLIENT_SECRET: Boolean(env.GOOGLE_CLIENT_SECRET?.trim()),
     GOOGLE_REFRESH_TOKEN: Boolean(env.GOOGLE_REFRESH_TOKEN?.trim()),
     BOOKING_OWNER_TOKEN: Boolean(env.BOOKING_OWNER_TOKEN?.trim()),
     booking_store: Boolean(bookingStore(env)),
-    travel_origin: Boolean(env.TRAVEL_ORIGIN?.trim()),
+    travel_origin: Boolean(origin),
   };
   const roster = env.DB
     ? await env.DB
         .prepare(
           `SELECT COUNT(*) AS total,
-                  SUM(CASE WHEN status = 'active' AND is_bookable = 1 AND booking_resource_id <> '' THEN 1 ELSE 0 END) AS bookable,
-                  SUM(CASE WHEN status = 'active' AND is_bookable = 1 AND booking_resource_id <> ''
-                            AND (is_solo = 1 OR is_lead = 1) THEN 1 ELSE 0 END) AS anchors
-           FROM team_members`,
+                  SUM(CASE WHEN tm.status = 'active' AND tm.is_bookable = 1 AND tm.booking_resource_id <> '' THEN 1 ELSE 0 END) AS bookable,
+                  SUM(CASE WHEN tm.status = 'active' AND tm.is_bookable = 1 AND tm.booking_resource_id <> ''
+                            AND (tm.is_solo = 1 OR tm.is_lead = 1) THEN 1 ELSE 0 END) AS anchors
+           FROM team_members tm
+           WHERE tm.branch_id = ? OR EXISTS (
+             SELECT 1 FROM team_member_branches mb
+             WHERE mb.team_member_id = tm.id AND mb.branch_id = ?
+           )`,
         )
+        .bind(branch, branch)
         .first<{ total: number; bookable: number; anchors: number }>()
         .catch(() => null)
     : null;
   const realAnchors = Math.max(0, Number(roster?.anchors ?? 0));
+  const plannedCrews = await branchPlanningCrews(env.DB ?? null, branch);
   const scheduling = {
+    branch,
+    timezone: timeZone,
     realBookableResources: Math.max(0, Number(roster?.bookable ?? 0)),
     realAnchorCrews: realAnchors,
-    minimumPlanningCrews: bookingConfig.minimumPlanningCrews,
-    planningCrews: Math.max(bookingConfig.minimumPlanningCrews, realAnchors),
+    minimumPlanningCrews: plannedCrews,
+    planningCrews: Math.max(plannedCrews, realAnchors),
     rosterReadable: Boolean(roster),
   };
-  if (!googleConfigured(env)) {
+  if (!googleConfigured(effectiveCalendarEnv)) {
     return json({
       ok: true,
       enabled: bookingConfig.enabled,
+      branch,
       configured,
       scheduling,
-      calendar: { connected: false, reason: 'not_configured' },
+      calendar: { connected: false, configured: false, reason: 'not_configured' },
     });
   }
-  const status = await calendarStatus(env);
+  const status = await calendarStatus(effectiveCalendarEnv);
   if (!status.connected) {
     return json({
       ok: true,
       enabled: bookingConfig.enabled,
+      branch,
       configured,
       scheduling,
-      calendar: { connected: false, reason: status.reason ?? 'calendar_unavailable' },
+      calendar: { connected: false, configured: true, reason: status.reason ?? 'calendar_unavailable' },
     });
   }
-  const today = localDate(0);
-  const tomorrow = localDate(1);
+  const today = localDate(0, timeZone);
+  const tomorrow = localDate(1, timeZone);
   const [todayEvents, tomorrowEvents] = await Promise.all([
-    calendarJobsForDate(env, today, bookingConfig.timeZone),
-    calendarJobsForDate(env, tomorrow, bookingConfig.timeZone),
+    calendarJobsForDate(effectiveCalendarEnv, today, timeZone),
+    calendarJobsForDate(effectiveCalendarEnv, tomorrow, timeZone),
   ]);
   const probeRequested = new URL(request.url).searchParams.get('probe') === '1';
   let probe: Record<string, unknown> | null = null;
   if (probeRequested) {
-    const probeDate = localDate(2);
+    const probeDate = localDate(2, timeZone);
     try {
       const result = await availabilityForDate(env as BookingEnv, {
         date: probeDate,
         durationMinutes: 120,
         laborHours: 8,
-        destination: { lat: 30.4213, lng: -87.2169 },
-        branchId: BRANCH_PENSACOLA,
+        destination: branch === BRANCH_TAMPA ? { lat: 28.28, lng: -82.72 } : { lat: 30.4213, lng: -87.2169 },
+        branchId: branch,
         planningCapacity: true,
       });
       probe = {
@@ -148,12 +176,15 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
   return json({
     ok: true,
     enabled: bookingConfig.enabled,
+    branch,
     configured,
     scheduling,
     calendar: {
       connected: true,
-      name: status.calendarName ?? bookingConfig.calendarName,
+      configured: true,
+      name: status.calendarName ?? branchMeta?.publicName ?? bookingConfig.calendarName,
       timeZone: status.timeZone ?? null,
+      expectedTimeZone: timeZone,
       today,
       tomorrow,
       todayEventCount: todayEvents.ok ? todayEvents.jobs.length : null,

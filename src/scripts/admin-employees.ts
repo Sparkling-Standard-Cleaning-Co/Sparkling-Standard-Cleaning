@@ -336,7 +336,11 @@ function renderEmployeeMember(): void {
       <label>Name <input name="displayName" value="${escE(member.display_name)}" required /></label>
       <label>Email <input name="email" type="email" value="${escE(member.email)}" /></label>
       <label>Phone <input name="phone" value="${escE(member.phone)}" /></label>
-      <label>Branch <select name="branchId"><option value="branch_pensacola"${member.branch_id === 'branch_pensacola' ? ' selected' : ''}>Pensacola</option><option value="branch_tampa"${member.branch_id === 'branch_tampa' ? ' selected' : ''}>Tampa</option></select></label>
+      <label>Primary branch <select name="branchId"><option value="branch_pensacola"${member.branch_id === 'branch_pensacola' ? ' selected' : ''}>Pensacola</option><option value="branch_tampa"${member.branch_id === 'branch_tampa' ? ' selected' : ''}>Tampa Bay</option></select></label>
+      <fieldset class="admin-field--wide"><legend>Can be assigned to branches</legend>
+        <label class="admin-check"><input type="checkbox" name="branchIds" value="branch_pensacola"${(Array.isArray(member.branch_ids) ? (member.branch_ids as string[]) : [String(member.branch_id)]).includes('branch_pensacola') ? ' checked' : ''} /> Pensacola</label>
+        <label class="admin-check"><input type="checkbox" name="branchIds" value="branch_tampa"${(Array.isArray(member.branch_ids) ? (member.branch_ids as string[]) : [String(member.branch_id)]).includes('branch_tampa') ? ' checked' : ''} /> Tampa Bay</label>
+      </fieldset>
       <label>Status <select name="status"><option value="active"${member.status === 'active' ? ' selected' : ''}>Active</option><option value="inactive"${member.status === 'inactive' ? ' selected' : ''}>Inactive</option></select></label>
       <label class="admin-field--wide">Qualifications (comma separated) <input name="dispatchServices" value="${escE(JSON.parse(String(member.dispatch_services_json ?? '[]')).join(', '))}" /></label>
       <label><input type="checkbox" name="isBookable"${Number(member.is_bookable) === 1 ? ' checked' : ''} /> Bookable</label>
@@ -532,9 +536,11 @@ document.querySelector<HTMLElement>('[data-admin-view="employees"]')?.addEventLi
     payload[key] = value;
   });
   for (const checkbox of form.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')) {
+    if (checkbox.name === 'branchIds') continue;
     payload[checkbox.name] = checkbox.checked;
   }
   if (kind === 'profile') {
+    payload.branchIds = [...form.querySelectorAll<HTMLInputElement>('input[name="branchIds"]:checked')].map((box) => box.value);
     employeePost({ action: 'update_profile', ...payload })
       .then(() => {
         setEmployeeStatus('Employee profile saved.', 'success');

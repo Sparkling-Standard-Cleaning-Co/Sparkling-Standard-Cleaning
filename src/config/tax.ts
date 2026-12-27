@@ -12,10 +12,11 @@
  *  - A church is exempt only with a current Florida Consumer's Certificate of
  *    Exemption (Form DR-14) received before the sale and direct payment by the
  *    exempt organization. Rule 12A-1.038; GT-800015.
- *  - County surtax rates below are the calendar-year 2026 DR-15DSS rates.
- *    Santa Rosa's current components are shown by FDOR as expiring
- *    2026-12-31; the table therefore fails closed for dates after 2026-12-31
- *    until the owner verifies the next year's rates.
+ *  - County surtax rates below are verified against the FDOR calendar-year
+ *    2026 and 2027 DR-15DSS tables. The table fails closed for dates after
+ *    2027-12-31 until the next year's rates are verified.
+ *  - Hillsborough: 1.5% total surtax (3 x 0.5%), Pasco: 1%, Pinellas: 1%.
+ *    See FDOR DR-15DSS 2026/2027 and TIP 26A01-21/25/16.
  *
  * Alabama rules (official):
  *  - Alabama sales tax applies to retail sales of tangible personal property
@@ -41,6 +42,8 @@
  */
 
 export type TaxTreatment = 'not_taxable' | 'taxable' | 'exempt' | 'review_required';
+
+import { tampaZipTaxJurisdictions } from './tax-zip-counties.ts';
 
 export type TaxServiceCategory = 'residential' | 'str' | 'commercial' | 'church' | 'unknown';
 
@@ -70,7 +73,7 @@ export const taxConfig = {
   /** Engine switch. Turn off only to force every quote to review_required. */
   enabled: true,
   /** The table is verified only through this date; later dates fail closed. */
-  ratesVerifiedThrough: '2026-12-31',
+  ratesVerifiedThrough: '2027-12-31',
   /** Alabama cleaning services are outside the Alabama sales-tax base. */
   alabamaServiceTaxable: false,
   /** Church exemption requires an owner-verified DR-14 on file. */
@@ -80,6 +83,10 @@ export const taxConfig = {
       'https://floridarevenue.com/Forms_library/current/brochure/gt800015.pdf',
     floridaCleaningRule: 'https://www.flrules.org/gateway/ruleNo.asp?id=12A-1.0091',
     floridaSurtax2026: 'https://floridarevenue.com/Forms_library/current/dr15dss_26.pdf',
+    floridaSurtax2027: 'https://floridarevenue.com/Forms_library/current/dr15dss_27.pdf',
+    hillsboroughSurtaxTip: 'https://floridarevenue.com/taxes/tips/Documents/TIP_26A01-21.pdf',
+    escambiaSurtaxTip: 'https://floridarevenue.com/taxes/tips/Documents/TIP_26A01-16.pdf',
+    santaRosaSurtaxTip: 'https://floridarevenue.com/taxes/tips/Documents/TIP_26A01-25.pdf',
     floridaSurtaxTable:
       'https://pointmatch.floridarevenue.com/General/DiscretionarySalesSurtaxRates.aspx',
     alabamaSalesTax: 'https://www.revenue.alabama.gov/tax-types/sales-tax',
@@ -88,7 +95,7 @@ export const taxConfig = {
   },
 } as const;
 
-/** Calendar-year 2026 Florida surtax rates for the approved service counties. */
+/** Calendar-year 2026-2027 Florida surtax rates for the approved service counties. */
 export const floridaCountyTaxRates: Record<string, CountyTaxRate> = {
   'FL-Escambia': {
     state: 'FL',
@@ -97,8 +104,8 @@ export const floridaCountyTaxRates: Record<string, CountyTaxRate> = {
     countySurtaxPercent: 1.5,
     combinedRatePercent: 7.5,
     effectiveFrom: '2026-01-01',
-    effectiveThrough: '2026-12-31',
-    source: 'FDOR Form DR-15DSS (calendar year 2026)',
+    effectiveThrough: '2027-12-31',
+    source: 'FDOR Form DR-15DSS 2026/2027 and TIP 26A01-16',
   },
   'FL-Santa Rosa': {
     state: 'FL',
@@ -107,8 +114,38 @@ export const floridaCountyTaxRates: Record<string, CountyTaxRate> = {
     countySurtaxPercent: 1,
     combinedRatePercent: 7,
     effectiveFrom: '2026-01-01',
-    effectiveThrough: '2026-12-31',
-    source: 'FDOR Form DR-15DSS (calendar year 2026)',
+    effectiveThrough: '2027-12-31',
+    source: 'FDOR Form DR-15DSS 2026/2027 and TIP 26A01-25',
+  },
+  'FL-Hillsborough': {
+    state: 'FL',
+    county: 'Hillsborough',
+    stateRatePercent: 6,
+    countySurtaxPercent: 1.5,
+    combinedRatePercent: 7.5,
+    effectiveFrom: '2026-01-01',
+    effectiveThrough: '2027-12-31',
+    source: 'FDOR Form DR-15DSS 2026/2027 and TIP 26A01-21',
+  },
+  'FL-Pasco': {
+    state: 'FL',
+    county: 'Pasco',
+    stateRatePercent: 6,
+    countySurtaxPercent: 1,
+    combinedRatePercent: 7,
+    effectiveFrom: '2026-01-01',
+    effectiveThrough: '2027-12-31',
+    source: 'FDOR Form DR-15DSS 2026/2027',
+  },
+  'FL-Pinellas': {
+    state: 'FL',
+    county: 'Pinellas',
+    stateRatePercent: 6,
+    countySurtaxPercent: 1,
+    combinedRatePercent: 7,
+    effectiveFrom: '2026-01-01',
+    effectiveThrough: '2027-12-31',
+    source: 'FDOR Form DR-15DSS 2026/2027',
   },
 };
 
@@ -160,4 +197,6 @@ export const zipTaxJurisdictions: Record<string, ZipTaxJurisdiction> = {
   // Escambia County, Alabama
   '36426': { state: 'AL', county: 'Escambia', key: 'AL-Escambia' },
   '36502': { state: 'AL', county: 'Escambia', key: 'AL-Escambia' },
+  // Approved Tampa Bay counties: Hillsborough, Pasco, Pinellas (Census ZCTA relationship).
+  ...tampaZipTaxJurisdictions,
 };

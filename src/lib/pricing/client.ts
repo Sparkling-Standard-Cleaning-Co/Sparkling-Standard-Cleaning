@@ -16,12 +16,12 @@ export interface ActivePricingInfo {
   fingerprint: string | null;
 }
 
-export async function loadPublishedPricing(): Promise<ActivePricingInfo> {
+export async function loadPublishedPricing(branchId = 'branch_pensacola'): Promise<ActivePricingInfo> {
   if (typeof fetch !== 'function') {
     return { active: false, source: true, version: null, fingerprint: null };
   }
   try {
-    const response = await fetch('/api/pricing', {
+    const response = await fetch(`/api/pricing${branchId ? `?branch=${encodeURIComponent(branchId)}` : ''}`, {
       headers: { Accept: 'application/json' },
       cache: 'no-store',
     });

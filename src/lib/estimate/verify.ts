@@ -30,6 +30,7 @@ import {
   isUsableLatLng,
   parseLatLng,
   resolveRoute,
+  type LatLng,
   type RoutingEnv,
 } from '../travel/server-routing.ts';
 import { googleGeocode, googleMapsKey, resolveAddress, reverseGeocode, type GeocodeEnv } from '../location/server-geocode.ts';
@@ -227,7 +228,12 @@ export function isConfirmedPropertyPin(fields: Record<string, string>): boolean 
   );
 }
 
-function buildEstimateContext(routed: RoutedTravelInfo | undefined, fields: Record<string, string>, config: PricingConfig): EstimateContext {
+function buildEstimateContext(
+  routed: RoutedTravelInfo | undefined,
+  fields: Record<string, string>,
+  config: PricingConfig,
+  maxOneWayMiles?: number | null,
+): EstimateContext {
   return {
     pricingConfig: config,
     travel: {
@@ -241,6 +247,7 @@ function buildEstimateContext(routed: RoutedTravelInfo | undefined, fields: Reco
         surrounding: config.travel.zoneAdjustments.surrounding.value,
       },
       maxInstantDistanceMiles: config.travel.clientDefaults.maxInstantDistanceMiles.value,
+      ...(typeof maxOneWayMiles === 'number' && maxOneWayMiles > 0 ? { maxOneWayMiles } : {}),
       maxDrivingMinutes: config.drivingPolicy.maxDrivingMinutes.value,
       reviewBandMinutes: config.drivingPolicy.reviewBandMinutes.value,
     },
@@ -377,6 +384,7 @@ export async function verifyReservationQuote(
   env: QuoteVerificationEnv,
   now: number = Date.now(),
   config: PricingConfig = pricing,
+  options: { branchId?: string; origin?: LatLng | null; travelLimitMiles?: number | null } = {},
 ): Promise<QuoteVerification> {
   const configVersion = config.instantQuote.configVersion.value;
   const clientConfigVersion = fields.quote_config_version?.trim() || null;
@@ -446,7 +454,7 @@ export async function verifyReservationQuote(
 
   // Server-side destination + route (client coordinates are never used).
   const destination = await resolveServerDestination(fields, env).catch(() => null);
-  const origin = parseLatLng(env.TRAVEL_ORIGIN);
+  const origin = options.origin !== undefined ? options.origin : parseLatLng(env.TRAVEL_ORIGIN);
 
   let routed: RoutedTravelInfo | undefined;
   if (origin && destination) {
@@ -506,7 +514,7 @@ export async function verifyReservationQuote(
     pinCheck = 'unknown';
   }
 
-  const estimate = calculateEstimate(draft, buildEstimateContext(routed, fields, config));
+  const estimate = calculateEstimate(draft, buildEstimateContext(routed, fields, config, options.travelLimitMiles));
   breakdown = estimate.pricing;
   ongoingServer = estimate.ongoing
     ? {

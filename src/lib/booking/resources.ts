@@ -10,9 +10,10 @@
  */
 import type { D1Database } from '../admin/d1.ts';
 import { activeBookingResources, bookingConfig, type BookingResource } from '../../config/booking.ts';
+import { branchConfig } from '../../config/branches.ts';
 import type { BookingResourceWindow } from './availability.ts';
 import { zonedTimeToUtc } from './time.ts';
-import type { LatLng } from '../travel/server-routing.ts';
+import { isUsableLatLng, type LatLng } from '../travel/server-routing.ts';
 
 export interface StaffBookingResource {
   teamMemberId: string;
@@ -34,6 +35,15 @@ export interface StaffBookingResource {
   workdays: ReadonlyArray<number>;
   workdayStart: string;
   workdayEnd: string;
+  /** Verified/documented personal dispatch origin, when configured. */
+  personalOrigin?: LatLng | null;
+  /** Employee-specific alternate dispatch origin (optionally temporary window). */
+  altOrigin?: LatLng | null;
+  altStartsAt?: string | null;
+  altEndsAt?: string | null;
+  preferredOrigin?: 'branch' | 'registered' | 'alternate';
+  personalOriginEligible?: boolean;
+  addressVerifiedAt?: string | null;
 }
 
 interface TeamRow extends Record<string, unknown> {
@@ -47,6 +57,15 @@ interface TeamRow extends Record<string, unknown> {
   workdays: string;
   workday_start: string;
   workday_end: string;
+  dispatch_origin_lat?: number | null;
+  dispatch_origin_lng?: number | null;
+  dispatch_alt_origin_lat?: number | null;
+  dispatch_alt_origin_lng?: number | null;
+  dispatch_alt_origin_starts_at?: string | null;
+  dispatch_alt_origin_ends_at?: string | null;
+  dispatch_preferred_origin?: string | null;
+  dispatch_personal_origin_eligible?: number | null;
+  dispatch_address_verified_at?: string | null;
 }
 
 function parseWorkdays(raw: unknown): ReadonlyArray<number> {
@@ -132,6 +151,13 @@ export async function ensureOwnerStaffLink(db: D1Database | null | undefined): P
   }
 }
 
+function safeOrigin(lat: unknown, lng: unknown): LatLng | null {
+  if (lat === null || lat === undefined || lat === '') return null;
+  if (lng === null || lng === undefined || lng === '') return null;
+  const point = { lat: Number(lat), lng: Number(lng) };
+  return isUsableLatLng(point) ? point : null;
+}
+
 function mapStaffRow(row: TeamRow): StaffBookingResource {
   const isSolo = Number(row.is_solo) === 1;
   const isLead = Number(row.is_lead) === 1;
@@ -147,11 +173,29 @@ function mapStaffRow(row: TeamRow): StaffBookingResource {
     workdays: parseWorkdays(row.workdays),
     workdayStart: safeTime(row.workday_start, bookingConfig.workdayStart),
     workdayEnd: safeTime(row.workday_end, bookingConfig.workdayEnd),
+    personalOrigin: safeOrigin(row.dispatch_origin_lat, row.dispatch_origin_lng),
+    altOrigin: safeOrigin(row.dispatch_alt_origin_lat, row.dispatch_alt_origin_lng),
+    altStartsAt: row.dispatch_alt_origin_starts_at || null,
+    altEndsAt: row.dispatch_alt_origin_ends_at || null,
+    preferredOrigin: row.dispatch_preferred_origin === 'branch' || row.dispatch_preferred_origin === 'alternate'
+      ? row.dispatch_preferred_origin
+      : 'registered',
+    personalOriginEligible: row.dispatch_personal_origin_eligible === null || row.dispatch_personal_origin_eligible === undefined
+      ? true
+      : Number(row.dispatch_personal_origin_eligible) === 1,
+    addressVerifiedAt: row.dispatch_address_verified_at || null,
   };
 }
+
+const STAFF_COLUMNS = `id, booking_resource_id, display_name, admin_user_id, branch_id,
+  is_solo, is_lead, workdays, workday_start, workday_end,
+  dispatch_origin_lat, dispatch_origin_lng, dispatch_alt_origin_lat, dispatch_alt_origin_lng,
+  dispatch_alt_origin_starts_at, dispatch_alt_origin_ends_at, dispatch_preferred_origin,
+  dispatch_personal_origin_eligible, dispatch_address_verified_at`;
 export async function loadStaffResources(
   db: D1Database | null | undefined,
   date?: string,
+  branchId?: string,
 ): Promise<StaffBookingResource[]> {
   if (!db) return fallbackResources();
   await ensureOwnerStaffLink(db);
@@ -164,15 +208,25 @@ export async function loadStaffResources(
     // A roster whose staff are all inactive or unbookable must produce zero
     // capacity, never resurrect a placeholder cleaner.
     if (Number(total?.count ?? 0) === 0) return fallbackResources();
-    const result = await db
-      .prepare(
-        `SELECT id, booking_resource_id, display_name, admin_user_id, branch_id,
-                is_solo, is_lead, workdays, workday_start, workday_end
-         FROM team_members
-         WHERE status = 'active' AND is_bookable = 1 AND booking_resource_id <> ''
-         ORDER BY display_name`,
-      )
-      .all<TeamRow>();
+    const branchFilter = branchId
+      ? ' AND (branch_id = ? OR EXISTS (SELECT 1 FROM team_member_branches mb WHERE mb.team_member_id = team_members.id AND mb.branch_id = ?))'
+      : '';
+    const result = branchId
+      ? await db
+          .prepare(
+            `SELECT ${STAFF_COLUMNS} FROM team_members
+             WHERE status = 'active' AND is_bookable = 1 AND booking_resource_id <> ''${branchFilter}
+             ORDER BY display_name`,
+          )
+          .bind(branchId, branchId)
+          .all<TeamRow>()
+      : await db
+          .prepare(
+            `SELECT ${STAFF_COLUMNS} FROM team_members
+             WHERE status = 'active' AND is_bookable = 1 AND booking_resource_id <> ''
+             ORDER BY display_name`,
+          )
+          .all<TeamRow>();
     rows = result.results ?? [];
   } catch {
     // A transient D1/schema failure must never resurrect a placeholder
@@ -184,7 +238,7 @@ export async function loadStaffResources(
   let unavailable = new Set<string>();
   if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
     try {
-      const start = zonedTimeToUtc(date, '00:00', bookingConfig.timeZone);
+      const start = zonedTimeToUtc(date, '00:00', branchTimeZone(branchId));
       const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
       const timeOff = await db
         .prepare('SELECT team_member_id FROM team_time_off WHERE start_at < ? AND end_at > ?')
@@ -208,9 +262,14 @@ export async function loadStaffResources(
  * expensive enough to risk the Pages CPU limit. This preserves the same
  * fail-closed behavior while removing the repeated setup.
  */
+function branchTimeZone(branchId?: string): string {
+  return (branchId && branchConfig(branchId)?.timezone) || bookingConfig.timeZone;
+}
+
 export async function loadStaffResourcesForRange(
   db: D1Database | null | undefined,
   dates: ReadonlyArray<string>,
+  branchId?: string,
 ): Promise<Map<string, StaffBookingResource[]>> {
   const result = new Map<string, StaffBookingResource[]>();
   const validDates = [...new Set(dates.filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date)))].sort();
@@ -229,15 +288,23 @@ export async function loadStaffResourcesForRange(
       for (const date of validDates) result.set(date, fallbackResources());
       return result;
     }
-    const roster = await db
-      .prepare(
-        `SELECT id, booking_resource_id, display_name, admin_user_id, branch_id,
-                is_solo, is_lead, workdays, workday_start, workday_end
-         FROM team_members
-         WHERE status = 'active' AND is_bookable = 1 AND booking_resource_id <> ''
-         ORDER BY display_name`,
-      )
-      .all<TeamRow>();
+    const roster = branchId
+      ? await db
+          .prepare(
+            `SELECT ${STAFF_COLUMNS} FROM team_members
+             WHERE status = 'active' AND is_bookable = 1 AND booking_resource_id <> ''
+               AND (branch_id = ? OR EXISTS (SELECT 1 FROM team_member_branches mb WHERE mb.team_member_id = team_members.id AND mb.branch_id = ?))
+             ORDER BY display_name`,
+          )
+          .bind(branchId, branchId)
+          .all<TeamRow>()
+      : await db
+          .prepare(
+            `SELECT ${STAFF_COLUMNS} FROM team_members
+             WHERE status = 'active' AND is_bookable = 1 AND booking_resource_id <> ''
+             ORDER BY display_name`,
+          )
+          .all<TeamRow>();
     rows = roster.results ?? [];
   } catch {
     for (const date of validDates) result.set(date, []);
@@ -250,9 +317,10 @@ export async function loadStaffResourcesForRange(
 
   const first = validDates[0]!;
   const last = validDates[validDates.length - 1]!;
-  const rangeStart = zonedTimeToUtc(first, '00:00', bookingConfig.timeZone);
+  const timeZone = branchTimeZone(branchId);
+  const rangeStart = zonedTimeToUtc(first, '00:00', timeZone);
   const rangeEnd = new Date(
-    zonedTimeToUtc(last, '00:00', bookingConfig.timeZone).getTime() + 24 * 60 * 60 * 1000,
+    zonedTimeToUtc(last, '00:00', timeZone).getTime() + 24 * 60 * 60 * 1000,
   );
   let timeOffRows: Array<{ team_member_id: string; start_at: string; end_at: string }> = [];
   try {
@@ -269,7 +337,7 @@ export async function loadStaffResourcesForRange(
 
   const base = rows.map(mapStaffRow);
   for (const date of validDates) {
-    const start = zonedTimeToUtc(date, '00:00', bookingConfig.timeZone);
+    const start = zonedTimeToUtc(date, '00:00', branchTimeZone(branchId));
     const end = new Date(start.getTime() + 24 * 60 * 60 * 1000);
     const unavailable = new Set(
       timeOffRows
@@ -294,12 +362,38 @@ export async function loadStaffResourcesForRange(
  * top of two real anchor cleaners. A planning crew is not an employee record
  * and any reservation that uses one remains staffing-pending.
  */
+export function resourceStartOrigin(
+  resource: StaffBookingResource,
+  branchOrigin: LatLng,
+  date?: string,
+): LatLng {
+  if (resource.planning) return branchOrigin;
+  let altActive = false;
+  if (resource.altOrigin) {
+    const hasWindow = Boolean(resource.altStartsAt || resource.altEndsAt);
+    altActive = hasWindow
+      ? (!resource.altStartsAt || !date || date >= resource.altStartsAt.slice(0, 10)) &&
+        (!resource.altEndsAt || !date || date <= resource.altEndsAt.slice(0, 10))
+      : resource.preferredOrigin === 'alternate';
+  }
+  if (altActive && resource.altOrigin) return resource.altOrigin;
+  if (
+    resource.preferredOrigin !== 'branch' &&
+    resource.personalOriginEligible !== false &&
+    resource.personalOrigin
+  ) {
+    return resource.personalOrigin;
+  }
+  return branchOrigin;
+}
+
 export function withPlanningCapacity(
   resources: ReadonlyArray<StaffBookingResource>,
+  minimumCrews: number = bookingConfig.minimumPlanningCrews,
 ): StaffBookingResource[] {
   const existing = [...resources];
   const anchors = existing.filter((resource) => resource.anchor).length;
-  const requiredAnchors = Math.max(bookingConfig.minimumPlanningCrews, anchors);
+  const requiredAnchors = Math.max(Math.max(0, Math.round(minimumCrews)), anchors);
   if (anchors >= requiredAnchors) return existing;
   const result = [...existing];
   let index = 1;
@@ -330,14 +424,15 @@ export function withPlanningCapacity(
 
 export function toBookingResourceWindows(
   resources: ReadonlyArray<StaffBookingResource>,
-  origin: LatLng,
+  branchOrigin: LatLng,
+  options: { date?: string } = {},
 ): BookingResourceWindow[] {
   return resources.map((resource) => ({
     id: resource.bookingResourceId,
     workdays: resource.workdays,
     workdayStart: resource.workdayStart,
     workdayEnd: resource.workdayEnd,
-    origin,
+    origin: resourceStartOrigin(resource, branchOrigin, options.date),
     anchor: resource.anchor,
     ...(resource.planning ? { planning: true } : {}),
   }));

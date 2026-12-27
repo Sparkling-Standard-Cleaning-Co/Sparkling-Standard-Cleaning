@@ -435,7 +435,11 @@ test('lead: an acknowledged recurring request tells the department the first vis
 test('travel: missing origin returns origin_not_configured', async () => {
   const response = await travelPost({ request: jsonRequest({ zip: '32503' }), env: {} } as never);
   assert.equal(response.status, 503);
-  assert.deepEqual(await response.json(), { ok: false, error: 'origin_not_configured' });
+  assert.deepEqual(await response.json(), {
+    ok: false,
+    error: 'origin_not_configured',
+    branch: 'branch_pensacola',
+  });
 });
 
 test('travel: malformed ZIP is rejected', async () => {

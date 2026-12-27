@@ -32,6 +32,13 @@ export interface DispatchEmployee {
   seats: number;
   canTransportEquipment: boolean;
   origin: DispatchLatLng | null;
+  /** All branches this employee may be assigned to (primary + additional). */
+  branchIds?: string[];
+  /** Employee-specific alternate dispatch origin, optionally active in a window. */
+  alternateOrigin?: DispatchLatLng | null;
+  altStartsAt?: string | null;
+  altEndsAt?: string | null;
+  preferredOrigin?: 'branch' | 'registered' | 'alternate';
   shiftOverrides: DispatchShiftOverride[];
   timeOff: DispatchTimeOff[];
   workdays: number[];
@@ -211,6 +218,56 @@ function employeeTimeOff(employee: DispatchEmployee, start: string, end: string)
   return employee.timeOff.some((entry) => overlaps(start, end, entry.start, entry.end));
 }
 
+function employeeWorksBranch(employee: DispatchEmployee, branchId: string): boolean {
+  if (employee.branchIds && employee.branchIds.length > 0) return employee.branchIds.includes(branchId);
+  return employee.branchId === branchId;
+}
+
+/** The applicable starting origin for this employee on this job date. A
+ * temporary/alternate origin wins while its window is active; otherwise the
+ * repository-selected preferred origin (registered address, alternate, or
+ * branch default) applies. Subsequent appointments are routed from the
+ * previous appointment by the timeline planner. */
+function originWindowActive(
+  altStartsAt: string | null | undefined,
+  altEndsAt: string | null | undefined,
+  jobStart: string,
+  timeZone: string,
+): boolean {
+  const jobMs = Date.parse(jobStart);
+  if (!Number.isFinite(jobMs)) return false;
+  const localDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(jobMs));
+  const starts = (altStartsAt ?? '').trim();
+  const ends = (altEndsAt ?? '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(starts) && localDate < starts) return false;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(ends) && localDate > ends) return false;
+  if (starts && !/^\d{4}-\d{2}-\d{2}$/.test(starts)) {
+    const startMs = Date.parse(starts);
+    if (!Number.isFinite(startMs) || jobMs < startMs) return false;
+  }
+  if (ends && !/^\d{4}-\d{2}-\d{2}$/.test(ends)) {
+    const endMs = Date.parse(ends);
+    if (!Number.isFinite(endMs) || jobMs > endMs) return false;
+  }
+  return true;
+}
+
+function employeeStartOrigin(employee: DispatchEmployee, job: DispatchJob): DispatchLatLng | null {
+  if (!employee.alternateOrigin) return employee.origin;
+  const hasWindow = Boolean(employee.altStartsAt || employee.altEndsAt);
+  if (hasWindow) {
+    if (originWindowActive(employee.altStartsAt, employee.altEndsAt, job.start, job.timeZone)) return employee.alternateOrigin;
+  } else if (employee.preferredOrigin === 'alternate') {
+    return employee.alternateOrigin;
+  }
+  return employee.origin;
+}
+
 interface Legs {
   minutes: number;
   miles: number;
@@ -254,6 +311,8 @@ async function independentFeasibility(
     return { ok: false, reason: 'schedule_conflict' };
   }
   if (timeline.some((entry) => !entry.location)) return { ok: false, reason: 'existing_job_location_missing' };
+  const startOrigin = employeeStartOrigin(employee, job);
+  if (!startOrigin) return { ok: false, reason: 'dispatch_origin_missing' };
   const sequence = [...timeline, {
     id: job.id,
     start: job.start,
@@ -262,7 +321,7 @@ async function independentFeasibility(
     assignedIds: [employee.id],
   }].sort((a, b) => Date.parse(a.start) - Date.parse(b.start));
   const candidateIndex = sequence.findIndex((entry) => entry.id === job.id);
-  const points: DispatchLatLng[] = [employee.origin];
+  const points: DispatchLatLng[] = [startOrigin];
   for (const entry of sequence) {
     if (!entry.location) return { ok: false, reason: 'existing_job_location_missing' };
     points.push(entry.location);
@@ -271,7 +330,7 @@ async function independentFeasibility(
   if (!legs) return { ok: false, reason: 'travel_unavailable' };
   const previous = candidateIndex > 0 ? sequence[candidateIndex - 1] : null;
   const next = candidateIndex >= 0 ? sequence[candidateIndex + 1] : null;
-  const previousLoc = previous?.location ?? employee.origin;
+  const previousLoc = previous?.location ?? startOrigin;
   if (!previousLoc) return { ok: false, reason: 'dispatch_origin_missing' };
   const toCandidate = await routeLegs([previousLoc, job.location], route);
   if (!toCandidate) return { ok: false, reason: 'travel_unavailable' };
@@ -308,7 +367,18 @@ async function sharedFeasibility(
   shifts: Map<string, { start: string; end: string }>,
   route: RouteResolver,
 ): Promise<{ ok: true; minutes: number; miles: number } | { ok: false; reason: string }> {
-  if (!driver.origin || !job.location) return { ok: false, reason: 'dispatch_origin_missing' };
+  const startOrigin = await (async () => {
+    if (!driver.origin || !job.location) return null;
+    if (!driver.alternateOrigin) return driver.origin;
+    const hasWindow = Boolean(driver.altStartsAt || driver.altEndsAt);
+    if (hasWindow) {
+      if (originWindowActive(driver.altStartsAt, driver.altEndsAt, job.start, job.timeZone)) return driver.alternateOrigin;
+    } else if (driver.preferredOrigin === 'alternate') {
+      return driver.alternateOrigin;
+    }
+    return driver.origin;
+  })();
+  if (!startOrigin || !job.location) return { ok: false, reason: 'dispatch_origin_missing' };
   if (!driver.canDrive || driver.seats < crew.length) return { ok: false, reason: 'vehicle_capacity_unavailable' };
   const driverShift = shifts.get(driver.id);
   if (!driverShift) return { ok: false, reason: 'outside_shift' };
@@ -317,14 +387,18 @@ async function sharedFeasibility(
     if (!driverTimeline.ok) return { ok: false, reason: driverTimeline.reason };
   }
   const passengers = crew.filter((entry) => entry.id !== driver.id);
-  if (passengers.some((entry) => !entry.origin)) return { ok: false, reason: 'passenger_origin_missing' };
+  const passengerOrigins = passengers
+    .map((entry) => employeeStartOrigin(entry, job) ?? entry.origin)
+    .filter((entry): entry is DispatchLatLng => Boolean(entry));
+  if (passengerOrigins.length !== passengers.length) {
+    return { ok: false, reason: 'passenger_origin_missing' };
+  }
   if (passengers.some((entry) => (job.existingTimeline[entry.id] ?? []).length > 0)) {
     return { ok: false, reason: 'shared_passenger_has_other_jobs' };
   }
-  const passengerOrigins = passengers.map((entry) => entry.origin as DispatchLatLng);
   let best: { minutes: number; miles: number; departure: string } | null = null;
   for (const order of permutations(passengerOrigins)) {
-    const legs = await routeLegs([driver.origin, ...order, job.location], route);
+    const legs = await routeLegs([startOrigin, ...order, job.location], route);
     if (!legs) continue;
     const departure = addMinutes(job.start, -legs.minutes);
     if (!best || legs.minutes < best.minutes) best = { ...legs, departure };
@@ -441,7 +515,7 @@ async function evaluateCrew(
   if (crew.some((employee) => employee.status !== 'active' || !employee.bookable)) {
     return { reason: 'employee_inactive', employeeIds: ids };
   }
-  if (crew.some((employee) => employee.branchId !== job.branchId)) {
+  if (crew.some((employee) => !employeeWorksBranch(employee, job.branchId))) {
     return { reason: 'cross_branch_not_authorized', employeeIds: ids };
   }
   if (crew.some((employee) => employeeTimeOff(employee, job.start, job.end))) {

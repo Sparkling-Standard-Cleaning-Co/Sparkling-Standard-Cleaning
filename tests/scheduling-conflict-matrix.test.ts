@@ -131,12 +131,13 @@ test('a required crew larger than the available roster is withheld, never silent
   assert.equal(result.slots.length, 0);
 });
 
-test('travel and buffer time apply between real jobs but not before the first job', async () => {
+test('travel and buffer time apply from the starting origin before the first job and between real jobs', async () => {
   const first = await calculateAvailability(
     request({ travelMinutes: async () => 30 }),
     (date) => date.toISOString(),
   );
-  assert.ok(first.slots.some((slot) => slot.start === at('07:00')), 'the first job starts at opening without origin travel');
+  assert.equal(first.slots.some((slot) => slot.start === at('07:00')), false, 'the first appointment includes travel from the starting origin');
+  assert.ok(first.slots.some((slot) => slot.start === at('07:30')), 'the first appointment starts after origin travel');
 
   const next = await calculateAvailability(
     request({

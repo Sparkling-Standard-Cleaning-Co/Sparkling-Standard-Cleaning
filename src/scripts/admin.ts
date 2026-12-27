@@ -8447,6 +8447,11 @@ interface DispatchTeamMember {
   altOriginAddress: string;
   altOriginLat: number | null;
   altOriginLng: number | null;
+  altOriginPlaceId?: string;
+  altOriginStartsAt?: string | null;
+  altOriginEndsAt?: string | null;
+  personalOriginEligible?: boolean;
+  preferredOrigin?: string;
   notes: string;
   readiness?: string[];
   onboarding?: { satisfied: boolean; bundleCode?: string; missing: string[] };
@@ -8530,7 +8535,12 @@ function setDispatchProfile(memberId: string): void {
   };
   const block = form.querySelector<HTMLElement>('[data-admin-address-block]');
   block?.dispatchEvent(new Event('admin-address-reset'));
+  const altBlock = form.querySelector<HTMLElement>('[data-alt-address-block]');
+  altBlock?.dispatchEvent(new Event('admin-address-reset'));
   set('memberId', member.id);
+  set('preferredOrigin', member.preferredOrigin ?? 'registered');
+  const eligibleBox = field('personalOriginEligible');
+  if (eligibleBox instanceof HTMLInputElement) eligibleBox.checked = member.personalOriginEligible !== false;
   set('transportMode', member.transportMode);
   set('seats', member.seats);
   set('maxWeeklyHours', member.maxWeeklyHours);
@@ -8549,11 +8559,28 @@ function setDispatchProfile(memberId: string): void {
   set('addressLine1', member.originAddress);
   set('latitude', member.originLat);
   set('longitude', member.originLng);
-  const status = form.querySelector<HTMLElement>('[data-admin-address-status]');
+  if (altBlock) {
+    const altSet = (selector: string, value: unknown): void => {
+      const input = altBlock.querySelector<HTMLInputElement | HTMLSelectElement>(selector);
+      if (input) input.value = value === null || value === undefined ? '' : String(value);
+    };
+    altSet('[data-admin-address-line1], [name="altAddressLine1"]', member.altOriginAddress);
+    altSet('[data-admin-address-lat]', member.altOriginLat);
+    altSet('[data-admin-address-lng]', member.altOriginLng);
+    altSet('[name="altOriginStartsAt"]', member.altOriginStartsAt);
+    altSet('[name="altOriginEndsAt"]', member.altOriginEndsAt);
+    altSet('[data-admin-address-place-id]', member.altOriginPlaceId);
+    const altStatus = altBlock.querySelector<HTMLElement>('[data-admin-address-status]');
+    if (altStatus && member.altOriginAddress) {
+      altStatus.textContent = 'Alternate/temporary starting origin saved.';
+      altStatus.className = 'admin-address-status admin-address-status--muted';
+    }
+  }
+  const status = form.querySelector<HTMLElement>('[data-admin-address-block]:not([data-alt-address-block]) [data-admin-address-status]');
   if (status) {
     status.textContent = member.originConfigured
-      ? 'Verified dispatch origin is saved.'
-      : 'No dispatch origin is saved. Automatic assignment will block until verified.';
+      ? 'Employee starting origin status is ready. Private address details are owner-only.'
+      : 'No dispatch origin is saved. Automatic assignment will block until an eligible origin is configured.';
     status.className = 'admin-address-status admin-address-status--muted';
   }
   const readiness = document.querySelector<HTMLElement>('[data-dispatch-readiness]');
@@ -8831,6 +8858,14 @@ dispatchProfileForm()?.addEventListener('submit', async (event) => {
         originLat: data.get('latitude') ? Number(data.get('latitude')) : null,
         originLng: data.get('longitude') ? Number(data.get('longitude')) : null,
         originPlaceId: String(data.get('placeId') ?? ''),
+        preferredOrigin: String(data.get('preferredOrigin') ?? 'registered'),
+        personalOriginEligible: data.get('personalOriginEligible') === 'on',
+        altOriginAddress: String(data.get('altAddressLine1') ?? ''),
+        altOriginLat: data.get('altLatitude') ? Number(data.get('altLatitude')) : null,
+        altOriginLng: data.get('altLongitude') ? Number(data.get('altLongitude')) : null,
+        altOriginPlaceId: String(data.get('altPlaceId') ?? ''),
+        altOriginStartsAt: String(data.get('altOriginStartsAt') ?? ''),
+        altOriginEndsAt: String(data.get('altOriginEndsAt') ?? ''),
         notes: String(data.get('notes') ?? ''),
       }),
     });

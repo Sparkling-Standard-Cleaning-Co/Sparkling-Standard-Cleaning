@@ -14,6 +14,8 @@ import {
   type BranchPublicConfig,
 } from '../../config/branches.ts';
 import { getBranchRow, type BranchRow } from './registry.ts';
+import { normalizeBranchHours, type BranchOperatingHours } from './operations.ts';
+import type { GoogleCalendarEnv } from '../booking/google-calendar.ts';
 
 const LIFECYCLES: ReadonlyArray<BranchLifecycle> = [
   'draft',
@@ -73,6 +75,26 @@ export interface BranchSettings {
   calendarId: string;
   calendarName: string;
   launchNote: string;
+  managerAdminUserId: string;
+  gbpProfileId: string;
+  gbpMapsUrl: string;
+  planningCrews: number;
+  hours: BranchOperatingHours;
+  originVerifiedAt: string | null;
+  launchReadyAt: string | null;
+}
+
+function parseManagerId(value: unknown): string {
+  return typeof value === 'string' ? value.trim().slice(0, 120) : '';
+}
+
+function parseHours(start: unknown, end: unknown): { start: string; end: string } | null {
+  if (typeof start !== 'string' || typeof end !== 'string') return null;
+  const s = start.trim();
+  const e = end.trim();
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(e)) return null;
+  if (s >= e) return null;
+  return { start: s, end: e };
 }
 
 function isBranchId(value: string): value is BranchId {
@@ -106,7 +128,6 @@ export function rowToBranchSettings(row: BranchRow): BranchSettings | null {
   const base = branchConfig(row.id);
   if (!base) return null;
   const serviceArea = safeJson<{ zips?: unknown; states?: unknown }>(row.service_area_json, {});
-  const hours = safeJson<{ label?: unknown }>(row.hours_json, {});
   const services = safeJson<Record<string, unknown>>(row.services_json, {});
   const zips = Array.isArray(serviceArea.zips)
     ? serviceArea.zips.filter((zip): zip is string => typeof zip === 'string' && /^\d{5}$/.test(zip))
@@ -114,6 +135,11 @@ export function rowToBranchSettings(row: BranchRow): BranchSettings | null {
   const states = Array.isArray(serviceArea.states)
     ? serviceArea.states.filter((state): state is 'FL' | 'AL' => state === 'FL' || state === 'AL')
     : [...base.serviceStates];
+  const hours = normalizeBranchHours(
+    row.hours_json,
+    row.holidays_json,
+    base.hoursLabel,
+  );
   const modes = base.services;
   return {
     id: row.id,
@@ -125,7 +151,8 @@ export function rowToBranchSettings(row: BranchRow): BranchSettings | null {
     timezone: row.timezone || base.timezone,
     publicPhone: row.public_phone || base.publicPhone,
     publicEmail: row.public_email || base.publicEmail,
-    hoursLabel: typeof hours.label === 'string' ? hours.label : base.hoursLabel,
+    hoursLabel: hours.label || base.hoursLabel,
+    hours,
     serviceAreaZips: [...new Set(zips)],
     serviceStates: states.length ? [...new Set(states)] : (['FL'] as Array<'FL' | 'AL'>),
     originAddress: row.address_line1 || '',
@@ -135,6 +162,7 @@ export function rowToBranchSettings(row: BranchRow): BranchSettings | null {
     originLat: row.origin_lat === null || row.origin_lat === undefined ? null : Number(row.origin_lat),
     originLng: row.origin_lng === null || row.origin_lng === undefined ? null : Number(row.origin_lng),
     originPlaceId: row.origin_place_id || '',
+    originVerifiedAt: row.origin_verified_at || null,
     travelLimitMiles: row.travel_limit_miles === null || row.travel_limit_miles === undefined ? base.travelLimitMiles : Number(row.travel_limit_miles),
     services: {
       residential: SERVICE_MODES.includes(services.residential as ServiceMode)
@@ -152,13 +180,18 @@ export function rowToBranchSettings(row: BranchRow): BranchSettings | null {
     },
     gbpStatus: GBP_STATES.includes(row.gbp_status) ? row.gbp_status : base.gbpStatus,
     gbpUrl: row.gbp_url || base.gbpUrl,
+    gbpProfileId: row.gbp_profile_id || '',
+    gbpMapsUrl: row.gbp_maps_url || '',
     reviewUrl: row.review_url || base.reviewUrl,
     reviewRequestsEnabled: Number(row.review_requests_enabled ?? 0) === 1,
     reviewRequestDelayHours: Number(row.review_request_delay_hours ?? 24),
     reviewRequestMaxPerCustomer: Number(row.review_request_max_per_customer ?? 1),
     calendarId: row.calendar_id || '',
     calendarName: row.calendar_name || '',
+    managerAdminUserId: row.manager_admin_user_id || '',
+    planningCrews: Number.isFinite(Number(row.planning_crews)) ? Math.max(0, Math.min(20, Math.round(Number(row.planning_crews)))) : 1,
     launchNote: row.launch_note || base.launchNote,
+    launchReadyAt: row.launch_ready_at || null,
   };
 }
 
@@ -173,7 +206,8 @@ export async function listBranchSettings(db: D1Database): Promise<BranchSettings
                 review_request_max_per_customer, calendar_id, calendar_name,
                 launch_note, service_area_json, hours_json, services_json,
                 address_line1, postal_code, origin_lat, origin_lng,
-                origin_place_id, travel_limit_miles
+                origin_place_id, travel_limit_miles, manager_admin_user_id, gbp_profile_id,
+                gbp_maps_url, planning_crews, holidays_json, origin_verified_at, launch_ready_at
          FROM branches ORDER BY CASE WHEN id = 'branch_pensacola' THEN 0 ELSE 1 END, id`,
       )
       .all<BranchRow>();
@@ -214,16 +248,7 @@ export function branchReadiness(settings: BranchSettings): BranchReadiness {
   if (!Object.values(settings.services).some((mode) => mode === 'bookable' || mode === 'estimate_enabled')) {
     blockers.push('public_service_missing');
   }
-  if (!base.capabilities.pricingConfigured) blockers.push('branch_pricing_not_configured');
-  if (!base.capabilities.publicEstimates) blockers.push('public_estimator_not_implemented');
-  if (!base.capabilities.scheduling) blockers.push('scheduling_not_implemented');
-  if (!base.capabilities.payments) blockers.push('branch_payments_not_enabled');
-  if (!base.capabilities.fulfillmentVerified) blockers.push('fulfillment_not_verified');
   if (settings.gbpStatus !== 'verified') warnings.push('google_profile_not_verified');
-  if (!settings.originAddress || settings.originLat === null || settings.originLng === null) {
-    warnings.push('branch_origin_not_configured');
-  }
-  if (settings.travelLimitMiles === null) warnings.push('travel_limit_not_configured');
   return { ready: blockers.length === 0, blockers, warnings };
 }
 
@@ -261,6 +286,43 @@ function normalizeInput(input: Record<string, unknown>, existing: BranchSettings
   if (!GBP_STATES.includes(gbpStatus)) throw new BranchSettingsError('gbp_status_invalid');
   const gbpUrl = text(input.gbpUrl, 500);
   if (gbpUrl && !/^https:\/\//i.test(gbpUrl)) throw new BranchSettingsError('gbp_url_invalid');
+  const gbpProfileId = text(input.gbpProfileId, 200);
+  const gbpMapsUrl = text(input.gbpMapsUrl, 500);
+  if (gbpMapsUrl && !/^https:\/\//i.test(gbpMapsUrl)) throw new BranchSettingsError('gbp_maps_url_invalid');
+  const managerAdminUserId = input.managerAdminUserId === undefined
+    ? existing.managerAdminUserId
+    : parseManagerId(input.managerAdminUserId);
+  const planningCrewsRaw = input.planningCrews === undefined || input.planningCrews === ''
+    ? existing.planningCrews
+    : Math.round(Number(input.planningCrews));
+  if (!Number.isFinite(planningCrewsRaw) || planningCrewsRaw < 0 || planningCrewsRaw > 20) {
+    throw new BranchSettingsError('planning_crews_invalid');
+  }
+  const planningCrews = Math.round(planningCrewsRaw);
+  const hoursWindow = parseHours(input.workdayStart, input.workdayEnd);
+  if ((input.workdayStart !== undefined || input.workdayEnd !== undefined) && !hoursWindow) {
+    throw new BranchSettingsError('branch_hours_invalid');
+  }
+  const workdaysRaw = Array.isArray(input.workdays)
+    ? input.workdays
+    : typeof input.workdays === 'string'
+      ? input.workdays.split(',')
+      : existing.hours.workdays;
+  const workdays = workdaysRaw
+    .map((value) => Number(String(value).trim()))
+    .filter((day) => Number.isInteger(day) && day >= 0 && day <= 6);
+  if (workdays.length === 0) throw new BranchSettingsError('branch_workdays_invalid');
+  const holidayInput = input.holidays === undefined ? existing.hours.holidays : input.holidays;
+  const holidays = (Array.isArray(holidayInput) ? holidayInput : String(holidayInput).split(/[\s,]+/))
+    .map((value) => String(value).trim())
+    .filter((value) => /^\d{4}-\d{2}-\d{2}$/.test(value));
+  const hours: BranchOperatingHours = {
+    label: text(input.hoursLabel, 200) || existing.hours.label || existing.hoursLabel,
+    workdayStart: hoursWindow?.start ?? existing.hours.workdayStart,
+    workdayEnd: hoursWindow?.end ?? existing.hours.workdayEnd,
+    workdays: [...new Set(workdays)].sort((a, b) => a - b),
+    holidays: [...new Set(holidays)].sort(),
+  };
   const reviewUrl = text(input.reviewUrl, 500);
   if (reviewUrl && !/^https:\/\//i.test(reviewUrl)) throw new BranchSettingsError('review_url_invalid');
   const reviewRequestsEnabled =
@@ -285,7 +347,15 @@ function normalizeInput(input: Record<string, unknown>, existing: BranchSettings
   if (travelLimitRaw !== null && (!Number.isFinite(travelLimitRaw) || travelLimitRaw <= 0 || travelLimitRaw > 500)) {
     throw new BranchSettingsError('travel_limit_invalid');
   }
+  const originChanged =
+    originLatRaw !== existing.originLat ||
+    originLngRaw !== existing.originLng ||
+    text(input.originAddress, 300) !== existing.originAddress;
+  const originVerifiedAt = originChanged && originLatRaw !== null && originLngRaw !== null
+    ? new Date().toISOString()
+    : existing.originVerifiedAt;
 
+  const now = new Date().toISOString();
   const next: BranchSettings = {
     ...existing,
     lifecycle: lifecycleRaw,
@@ -295,7 +365,8 @@ function normalizeInput(input: Record<string, unknown>, existing: BranchSettings
     timezone: text(input.timezone, 80) || existing.timezone,
     publicPhone,
     publicEmail,
-    hoursLabel: text(input.hoursLabel, 200) || existing.hoursLabel,
+    hoursLabel: hours.label || text(input.hoursLabel, 200) || existing.hoursLabel,
+    hours,
     serviceAreaZips: [...new Set(zips)].sort(),
     serviceStates: states.length ? [...new Set(states)] : (['FL'] as Array<'FL' | 'AL'>),
     originAddress: text(input.originAddress, 300) || existing.originAddress,
@@ -305,17 +376,28 @@ function normalizeInput(input: Record<string, unknown>, existing: BranchSettings
     originLat: originLatRaw,
     originLng: originLngRaw,
     originPlaceId: text(input.originPlaceId, 200),
+    originVerifiedAt,
     travelLimitMiles: travelLimitRaw,
     services,
     gbpStatus,
     gbpUrl,
+    gbpProfileId,
+    gbpMapsUrl,
     reviewUrl,
     reviewRequestsEnabled,
     reviewRequestDelayHours,
     reviewRequestMaxPerCustomer,
     calendarId: text(input.calendarId, 300),
     calendarName: text(input.calendarName, 200),
+    managerAdminUserId,
+    planningCrews,
     launchNote: text(input.launchNote, 1000),
+    launchReadyAt:
+      existing.lifecycle === 'live'
+        ? existing.launchReadyAt
+        : lifecycleRaw === 'live'
+          ? existing.launchReadyAt ?? now
+          : existing.launchReadyAt,
   };
 
   if (next.lifecycle === 'live') {
@@ -338,19 +420,27 @@ export async function saveBranchSettings(
   actor: { id: string; email: string },
   branchId: string,
   input: Record<string, unknown>,
+  env: GoogleCalendarEnv = {},
 ): Promise<BranchSettings> {
   if (!isBranchId(branchId)) throw new BranchSettingsError('branch_not_found', 404);
   const row = await getBranchRow(db, branchId);
   const existing = row ? rowToBranchSettings(row) : null;
   if (!existing) throw new BranchSettingsError('branch_not_found', 404);
   const next = normalizeInput(input, existing);
+  if (next.managerAdminUserId) {
+    const manager = await db
+      .prepare("SELECT id FROM admin_users WHERE id = ? AND status = 'active' LIMIT 1")
+      .bind(next.managerAdminUserId)
+      .first<{ id: string }>();
+    if (!manager) throw new BranchSettingsError('manager_not_found', 400);
+  }
   const duplicate = await db
     .prepare('SELECT id FROM branches WHERE public_slug = ? AND id <> ? LIMIT 1')
     .bind(next.publicSlug, next.id)
     .first<{ id: string }>();
   if (duplicate) throw new BranchSettingsError('public_slug_in_use', 409);
   if (next.lifecycle === 'live') {
-    const readiness = await branchOperationalReadiness(db, next);
+    const readiness = await branchOperationalReadiness(db, next, env);
     if (readiness.blockers.length > 0) {
       throw new BranchSettingsError(
         'launch_readiness_incomplete',
@@ -390,6 +480,12 @@ export async function saveBranchSettings(
     reviewRequestMaxPerCustomer: next.reviewRequestMaxPerCustomer,
     calendarId: next.calendarId,
     calendarName: next.calendarName,
+    managerAdminUserId: next.managerAdminUserId,
+    gbpProfileId: next.gbpProfileId,
+    gbpMapsUrl: next.gbpMapsUrl,
+    planningCrews: next.planningCrews,
+    hours: next.hours,
+    originVerifiedAt: next.originVerifiedAt,
     launchNote: next.launchNote,
   };
   const versionRow = await db
@@ -405,11 +501,13 @@ export async function saveBranchSettings(
         `UPDATE branches SET
            lifecycle_status = ?, public_slug = ?, public_name = ?, region_label = ?,
            timezone = ?, public_phone = ?, public_email = ?, gbp_status = ?, gbp_url = ?,
+           gbp_profile_id = ?, gbp_maps_url = ?,
            review_url = ?, review_requests_enabled = ?, review_request_delay_hours = ?,
            review_request_max_per_customer = ?, calendar_id = ?, calendar_name = ?,
            address_line1 = ?, city = ?, state = ?, postal_code = ?, origin_lat = ?, origin_lng = ?,
-           origin_place_id = ?, travel_limit_miles = ?,
-           launch_note = ?, service_area_json = ?, hours_json = ?, services_json = ?,
+           origin_place_id = ?, origin_verified_at = ?, travel_limit_miles = ?,
+           manager_admin_user_id = ?, planning_crews = ?, launch_ready_at = ?,
+           launch_note = ?, service_area_json = ?, hours_json = ?, holidays_json = ?, services_json = ?,
            status = ?, updated_at = ?
          WHERE id = ?`,
       )
@@ -423,6 +521,8 @@ export async function saveBranchSettings(
         next.publicEmail,
         next.gbpStatus,
         next.gbpUrl,
+        next.gbpProfileId,
+        next.gbpMapsUrl,
         next.reviewUrl,
         next.reviewRequestsEnabled ? 1 : 0,
         next.reviewRequestDelayHours,
@@ -436,10 +536,15 @@ export async function saveBranchSettings(
         next.originLat,
         next.originLng,
         next.originPlaceId,
+        next.originVerifiedAt,
         next.travelLimitMiles,
+        next.managerAdminUserId || null,
+        next.planningCrews,
+        next.lifecycle === 'live' ? next.launchReadyAt ?? timestamp : next.launchReadyAt,
         next.launchNote,
         JSON.stringify({ zips: next.serviceAreaZips, states: next.serviceStates }),
-        JSON.stringify({ label: next.hoursLabel }),
+        JSON.stringify(next.hours),
+        JSON.stringify(next.hours.holidays),
         JSON.stringify(next.services),
         next.lifecycle === 'live' ? 'active' : row?.status ?? 'inactive',
         timestamp,
@@ -492,6 +597,7 @@ export interface BranchChecklistItem {
 export async function branchOperationalReadiness(
   db: D1Database,
   settings: BranchSettings,
+  env: GoogleCalendarEnv & { TRAVEL_ORIGIN?: string } = {},
 ): Promise<BranchReadiness & { checklist: BranchChecklistItem[] }> {
   const base = branchReadiness(settings);
   const blockers = [...base.blockers];
@@ -505,33 +611,109 @@ export async function branchOperationalReadiness(
     }
   };
   const staff = await db
-    .prepare("SELECT COUNT(*) AS count FROM team_members WHERE branch_id = ? AND status = 'active' AND is_bookable = 1")
-    .bind(settings.id)
-    .first<{ count: number }>();
+    .prepare(
+      `SELECT COUNT(DISTINCT tm.id) AS count FROM team_members tm
+       WHERE tm.status = 'active' AND tm.is_bookable = 1
+         AND (tm.branch_id = ? OR EXISTS (SELECT 1 FROM team_member_branches mb WHERE mb.team_member_id = tm.id AND mb.branch_id = ?))`,
+    )
+    .bind(settings.id, settings.id)
+    .first<{ count: number }>()
+    .catch(async () => {
+      try {
+        return await db
+          .prepare("SELECT COUNT(*) AS count FROM team_members WHERE branch_id = ? AND status = 'active' AND is_bookable = 1")
+          .bind(settings.id)
+          .first<{ count: number }>();
+      } catch {
+        return { count: 0 };
+      }
+    });
   add(
     'branch_staffing_missing',
     'At least one active bookable employee',
     Number(staff?.count ?? 0) > 0,
     Number(staff?.count ?? 0) + ' active bookable employee(s) assigned to this branch.',
   );
-  const managers = await db
-    .prepare("SELECT COUNT(*) AS count FROM admin_users WHERE status = 'active' AND (role_id = 'owner' OR branch_id = ?)")
-    .bind(settings.id)
-    .first<{ count: number }>();
+  let managerOk = false;
+  if (settings.managerAdminUserId) {
+    const manager = await db
+      .prepare("SELECT id FROM admin_users WHERE id = ? AND status = 'active' AND role_id IN ('owner','manager') LIMIT 1")
+      .bind(settings.managerAdminUserId)
+      .first<{ id: string }>()
+      .catch(() => null);
+    managerOk = Boolean(manager);
+  }
+  if (!managerOk) {
+    const owner = await db
+      .prepare("SELECT id FROM admin_users WHERE status = 'active' AND role_id = 'owner' LIMIT 1")
+      .first<{ id: string }>()
+      .catch(() => null);
+    managerOk = Boolean(owner);
+  }
   add(
     'branch_manager_missing',
     'Operations manager or owner access',
-    Number(managers?.count ?? 0) > 0,
-    Number(managers?.count ?? 0) + ' active owner/manager account(s) can operate this branch.',
-    false,
+    managerOk,
+    managerOk
+      ? settings.managerAdminUserId
+        ? 'Configured manager or active owner account can operate this branch.'
+        : 'An active owner account can operate this branch.'
+      : 'No active owner or configured manager can operate this branch.',
   );
+  const envCalendar = settings.id === 'branch_tampa'
+    ? env.GOOGLE_CALENDAR_ID_TAMPA
+    : env.GOOGLE_CALENDAR_ID_PENSACOLA || env.GOOGLE_CALENDAR_ID;
+  const calendarConfigured = Boolean(settings.calendarId.trim() || envCalendar?.trim());
   add(
     'branch_calendar_missing',
     'Dedicated booking calendar',
-    Boolean(settings.calendarId.trim()),
-    settings.calendarId
+    calendarConfigured,
+    settings.calendarId.trim()
       ? 'Calendar ' + (settings.calendarName || settings.calendarId)
-      : 'No branch calendar id is configured.',
+      : envCalendar?.trim()
+        ? 'Branch calendar environment binding is configured.'
+        : 'No branch calendar id is configured.',
+  );
+  const envOrigin = settings.id === 'branch_pensacola' && Boolean(env.TRAVEL_ORIGIN?.trim());
+  const originOk = Boolean(
+    (settings.originAddress && settings.originLat !== null && settings.originLng !== null) || envOrigin,
+  );
+  add(
+    'branch_origin_missing',
+    'Operating origin for travel',
+    originOk,
+    originOk
+      ? settings.originLat !== null && settings.originLng !== null
+        ? 'Branch dispatch origin is configured.'
+        : 'Legacy server environment travel origin is configured for Pensacola.'
+      : 'No branch operating origin configured.',
+  );
+  add(
+    'branch_travel_limit_missing',
+    'Travel limit',
+    settings.travelLimitMiles !== null,
+    settings.travelLimitMiles !== null ? settings.travelLimitMiles + ' mile one-way limit' : 'No travel limit configured.',
+  );
+  let pricingPublished = 0;
+  try {
+    const pricing = await db
+      .prepare("SELECT COUNT(*) AS count FROM pricing_versions WHERE branch_id = ? AND status = 'published'")
+      .bind(settings.id)
+      .first<{ count: number }>();
+    pricingPublished = Number(pricing?.count ?? 0);
+  } catch {
+    pricingPublished = 0;
+  }
+  const pricingOk = pricingPublished > 0 || settings.id === 'branch_pensacola';
+  add(
+    'branch_pricing_not_configured',
+    'Independent branch price book',
+    pricingOk,
+    pricingPublished > 0
+      ? 'Published branch price book exists.'
+      : settings.id === 'branch_pensacola'
+        ? 'Pensacola source baseline is active; no separate branch version is required.'
+        : 'Publish the initial Tampa price book in Pricing & Estimator Control before activation.',
   );
   const expectedZone = settings.id === 'branch_tampa' ? 'America/New_York' : 'America/Chicago';
   add(
@@ -569,24 +751,18 @@ export async function branchOperationalReadiness(
     false,
   );
   add(
-    'branch_origin_missing',
-    'Operating origin for travel',
-    Boolean(settings.originAddress && settings.originLat !== null && settings.originLng !== null),
-    settings.originAddress || 'No operating origin configured.',
-    false,
-  );
-  add(
-    'branch_travel_limit_missing',
-    'Travel limit',
-    settings.travelLimitMiles !== null,
-    settings.travelLimitMiles !== null ? settings.travelLimitMiles + ' mile one-way limit' : 'No travel limit configured.',
-    false,
+    'branch_hours_configured',
+    'Operating hours configured',
+    Boolean(settings.hours.workdayStart && settings.hours.workdayEnd && settings.hours.workdays.length),
+    settings.hours.workdayStart + '-' + settings.hours.workdayEnd + ' (' + settings.hours.workdays.join(',') + ')',
   );
   add(
     'branch_gbp_unverified',
     'Google Business Profile verified',
     settings.gbpStatus === 'verified',
-    'GBP status: ' + settings.gbpStatus + '.',
+    settings.gbpStatus === 'verified'
+      ? 'Google Business Profile is verified.'
+      : 'Google Business Profile status: ' + settings.gbpStatus + '. This is optional for website booking until a genuine profile is verified.',
     false,
   );
   return {

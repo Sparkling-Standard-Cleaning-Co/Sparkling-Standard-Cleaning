@@ -41,7 +41,7 @@ function database(): TestD1 {
   return db;
 }
 
-test('Tampa readiness lists actionable blockers until staffing, calendar and identity are complete', async () => {
+test('Tampa readiness lists actionable blockers while the initial owner-employee is seeded for both branches', async () => {
   const db = database();
   const settings = await listBranchSettings(db);
   const tampa = settings.find((branch) => branch.id === 'branch_tampa');
@@ -49,10 +49,10 @@ test('Tampa readiness lists actionable blockers until staffing, calendar and ide
   const readiness = await branchOperationalReadiness(db, tampa);
   assert.equal(readiness.ready, false);
   assert.ok(readiness.checklist.length > 0);
-  assert.ok(readiness.checklist.some((item) => item.key === 'branch_staffing_missing'));
+  assert.ok(readiness.checklist.some((item) => item.key === 'branch_staffing_missing' && item.status === 'complete'));
   assert.ok(readiness.checklist.some((item) => item.key === 'branch_calendar_missing'));
   assert.ok(readiness.checklist.some((item) => item.key === 'branch_timezone_mismatch' && item.status === 'complete'));
-  assert.ok(readiness.blockers.includes('branch_staffing_missing'));
+  assert.ok(readiness.blockers.includes('branch_calendar_missing'));
 });
 
 test('an active bookable Tampa employee clears the staffing blocker but not activation', async () => {

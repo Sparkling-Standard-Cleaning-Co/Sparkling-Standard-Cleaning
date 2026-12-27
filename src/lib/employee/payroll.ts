@@ -512,8 +512,8 @@ async function loadPayrollSources(
   const windowEnd = new Date(
     midnightUtc(shiftDateKey(period.period_end, 8), DEFAULT_TIME_ZONE).getTime() + 26 * 3_600_000,
   ).toISOString();
-  const branchFilter = period.branch_id ? ' AND tm.branch_id = ?' : '';
-  const branchBind = period.branch_id ? [period.branch_id] : [];
+  const intervalBranchFilter = period.branch_id ? ' AND COALESCE(a.branch_id, tm.branch_id) = ?' : '';
+  const intervalBranchBind = period.branch_id ? [period.branch_id] : [];
   const intervalRows = await db
     .prepare(
       `SELECT ti.id, ti.team_member_id, ti.kind,
@@ -522,21 +522,29 @@ async function loadPayrollSources(
               COALESCE(b.timezone, 'America/Chicago') AS time_zone
        FROM time_intervals ti
        JOIN team_members tm ON tm.id = ti.team_member_id
-       LEFT JOIN branches b ON b.id = tm.branch_id
+       LEFT JOIN appointments a ON a.id = ti.appointment_id
+       LEFT JOIN branches b ON b.id = COALESCE(a.branch_id, tm.branch_id)
        WHERE ti.started_at >= ? AND ti.started_at < ? AND ti.ended_at IS NOT NULL
-         AND ti.status IN ('closed','corrected','approved')${branchFilter}
+         AND ti.status IN ('closed','corrected','approved')${intervalBranchFilter}
        ORDER BY ti.started_at`,
     )
-    .bind(windowStart, windowEnd, ...branchBind)
+    .bind(windowStart, windowEnd, ...intervalBranchBind)
     .all<PayrollInterval>();
+  const adjustmentBranchFilter = period.branch_id
+    ? ` AND (tm.branch_id = ? OR EXISTS (
+        SELECT 1 FROM team_member_branches mb
+        WHERE mb.team_member_id = tm.id AND mb.branch_id = ?
+      ))`
+    : '';
+  const adjustmentBranchBind = period.branch_id ? [period.branch_id, period.branch_id] : [];
   const adjustmentRows = await db
     .prepare(
-      `SELECT a.id, a.team_member_id, a.kind, a.label, a.amount_cents
-       FROM payroll_adjustments a
-       JOIN team_members tm ON tm.id = a.team_member_id
-       WHERE a.period_id = ?${branchFilter.replace('tm.branch_id', 'tm.branch_id')}`,
+      `SELECT adj.id, adj.team_member_id, adj.kind, adj.label, adj.amount_cents
+       FROM payroll_adjustments adj
+       JOIN team_members tm ON tm.id = adj.team_member_id
+       WHERE adj.period_id = ?${adjustmentBranchFilter}`,
     )
-    .bind(period.id, ...branchBind)
+    .bind(period.id, ...adjustmentBranchBind)
     .all<PayrollAdjustment>();
   return {
     intervals: intervalRows.results ?? [],

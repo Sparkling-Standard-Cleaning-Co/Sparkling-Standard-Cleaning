@@ -69,24 +69,26 @@ function originBinding(env: Env, branch: BranchSettings): Record<string, unknown
       ? Math.abs(Number(branch.originLat) - parsedEnv.lat) < 0.0005 &&
         Math.abs(Number(branch.originLng) - parsedEnv.lng) < 0.0005
       : null;
-  const effectiveSource = envOrigin ? 'environment' : saved ? 'branch_settings' : 'not_configured';
+  const envFallback = branch.id === 'branch_pensacola' && Boolean(parsedEnv);
+  const effectiveSource = saved ? 'branch_settings' : envFallback ? 'environment' : 'not_configured';
   return {
-    configured: Boolean(envOrigin || saved),
+    configured: Boolean(saved || envFallback),
     source: effectiveSource,
-    environmentVariable: 'TRAVEL_ORIGIN',
+    environmentVariable: branch.id === 'branch_tampa' ? 'not used (branch origin required)' : 'TRAVEL_ORIGIN (legacy fallback)',
     savedOriginConfigured: saved,
     savedAddress: branch.originAddress || '',
+    savedCoordinatesVerifiedAt: branch.originVerifiedAt || '',
     environmentConfigured: Boolean(envOrigin),
     savedMatchesEnvironment: matches,
     publicBookingPrecedence:
-      'TRAVEL_ORIGIN in the server environment is authoritative for public booking travel and routing. The saved branch origin supports readiness and dispatch and does not silently replace the environment value.',
+      'The saved branch dispatch origin is authoritative for public booking travel and dispatch. TRAVEL_ORIGIN is only a legacy Pensacola fallback when no saved Pensacola origin exists; Tampa Bay never uses the Pensacola environment origin.',
     warning:
-      envOrigin && saved && matches === false
-        ? 'Saved branch origin and TRAVEL_ORIGIN differ. Admin readiness reflects the saved origin while public travel uses TRAVEL_ORIGIN; align them before launch.'
-        : envOrigin && !saved
-          ? 'TRAVEL_ORIGIN is configured but this branch has no saved origin for readiness.'
-          : !envOrigin && saved
-            ? 'Saved branch origin exists, but TRAVEL_ORIGIN is not configured in this deployment.'
+      !saved && envFallback
+        ? 'Using the legacy environment travel origin for Pensacola. Save a verified branch origin to make readiness and public travel use the same source.'
+        : !saved
+          ? 'No saved branch operating origin is configured. Add and verify the private dispatch location before activating public booking.'
+          : branch.id === 'branch_pensacola' && envOrigin && matches === false
+            ? 'The saved Pensacola origin differs from legacy TRAVEL_ORIGIN. Public travel now uses the saved branch origin; align the legacy value if it is still used by another integration.'
             : '',
   };
 }
@@ -99,7 +101,7 @@ function configDiagnostics(env: Env, branch: BranchSettings): Record<string, unk
     origin,
     notes: [
       'Calendar effective source: saved branch calendar takes precedence over the environment variable when present.',
-      'Origin effective source: TRAVEL_ORIGIN in the server environment is authoritative for public booking; saved branch origin is used for readiness and dispatch.',
+      'Origin effective source: saved branch dispatch origin is authoritative for every branch; legacy TRAVEL_ORIGIN is only a Pensacola fallback.',
       'No environment values are displayed in full.',
     ],
   };
@@ -110,6 +112,75 @@ function json(body: unknown, status = 200): Response {
     status,
     headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
   });
+}
+
+async function branchExtras(
+  db: NonNullable<ReturnType<typeof adminDb>>,
+  env: Env,
+  branch: BranchSettings,
+): Promise<Record<string, unknown>> {
+  const [readiness, staff, pricing, manager] = await Promise.all([
+    branchOperationalReadiness(db, branch, env),
+    db
+      .prepare(
+        `SELECT COUNT(DISTINCT tm.id) AS count FROM team_members tm
+         WHERE tm.status = 'active' AND tm.is_bookable = 1
+           AND (tm.branch_id = ? OR EXISTS (
+             SELECT 1 FROM team_member_branches mb
+             WHERE mb.team_member_id = tm.id AND mb.branch_id = ?
+           ))`,
+      )
+      .bind(branch.id, branch.id)
+      .first<{ count: number }>()
+      .catch(() => ({ count: 0 })),
+    db
+      .prepare(
+        `SELECT version, status, fingerprint, published_at, updated_at
+         FROM pricing_versions WHERE branch_id = ? ORDER BY version DESC LIMIT 1`,
+      )
+      .bind(branch.id)
+      .first<Record<string, unknown>>()
+      .catch(() => null),
+    branch.managerAdminUserId
+      ? db
+          .prepare('SELECT id, display_name, email, role_id FROM admin_users WHERE id = ? LIMIT 1')
+          .bind(branch.managerAdminUserId)
+          .first<Record<string, unknown>>()
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
+  return {
+    ...branch,
+    readiness,
+    calendarBinding: calendarBinding(env, branch),
+    configDiagnostics: configDiagnostics(env, branch),
+    staffSummary: { activeBookable: Number(staff?.count ?? 0) },
+    pricingSummary: pricing
+      ? {
+          latestVersion: Number(pricing.version),
+          status: String(pricing.status ?? ''),
+          fingerprint: String(pricing.fingerprint ?? ''),
+          publishedAt: pricing.published_at ?? null,
+        }
+      : null,
+    managerName: manager?.display_name ?? '',
+    managerEmail: manager?.email ?? '',
+  };
+}
+
+async function managerOptions(db: NonNullable<ReturnType<typeof adminDb>>): Promise<Array<Record<string, unknown>>> {
+  try {
+    const result = await db
+      .prepare(
+        `SELECT id, display_name, email, role_id, branch_id
+         FROM admin_users WHERE status = 'active' AND role_id IN ('owner','manager')
+         ORDER BY display_name`,
+      )
+      .all<Record<string, unknown>>();
+    return result.results ?? [];
+  } catch {
+    return [];
+  }
 }
 
 export async function onRequestGet(context: { request: Request; env: Env }): Promise<Response> {
@@ -153,14 +224,9 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       });
     }
     const branches = await Promise.all(
-      settings.map(async (branch) => ({
-        ...branch,
-        readiness: await branchOperationalReadiness(db, branch),
-        calendarBinding: calendarBinding(context.env, branch),
-        configDiagnostics: configDiagnostics(context.env, branch),
-      })),
+      settings.map((branch) => branchExtras(db, context.env, branch)),
     );
-    return json({ ok: true, actor: { role: actor.role, branchId: actor.branchId }, branches });
+    return json({ ok: true, actor: { role: actor.role, branchId: actor.branchId }, branches, managers: await managerOptions(db) });
   } catch {
     return json({ ok: false, error: 'branch_settings_load_failed' }, 500);
   }
@@ -183,7 +249,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     const body = (await context.request.json().catch(() => ({}))) as Record<string, unknown>;
     const branchId = typeof body.branchId === 'string' ? body.branchId.trim() : '';
     if (!branchId) return json({ ok: false, error: 'branch_required' }, 400);
-    const saved = await saveBranchSettings(db, { id: actor.id, email: actor.email }, branchId, body);
+    const saved = await saveBranchSettings(db, { id: actor.id, email: actor.email }, branchId, body, context.env);
     await audit(db, {
       actorUserId: actor.id,
       action: 'branch.settings_saved',
@@ -193,22 +259,14 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     });
     const settings = await listBranchSettings(db);
     const branches = await Promise.all(
-      settings.map(async (branch) => ({
-        ...branch,
-        readiness: await branchOperationalReadiness(db, branch),
-        calendarBinding: calendarBinding(context.env, branch),
-        configDiagnostics: configDiagnostics(context.env, branch),
-      })),
+      settings.map((branch) => branchExtras(db, context.env, branch)),
     );
+    const savedExtras = await branchExtras(db, context.env, saved);
     return json({
       ok: true,
-      branch: {
-        ...saved,
-        readiness: await branchOperationalReadiness(db, saved),
-        calendarBinding: calendarBinding(context.env, saved),
-        configDiagnostics: configDiagnostics(context.env, saved),
-      },
+      branch: savedExtras,
       branches,
+      managers: await managerOptions(db),
     });
   } catch (error) {
     const status = error instanceof BranchSettingsError ? error.status : 500;

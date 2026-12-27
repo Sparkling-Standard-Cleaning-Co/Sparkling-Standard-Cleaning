@@ -52,10 +52,10 @@ import {
   configuredReferenceGasPrice,
   gulfCoastGasPrice,
   isUsableLatLng,
-  parseLatLng,
   resolveRoute,
   type RoutingEnv,
 } from '../travel/server-routing.ts';
+import { branchTravelOrigin } from '../branches/operations.ts';
 
 export type ManualEngine = 'residential' | 'str' | 'commercial' | 'church';
 
@@ -329,6 +329,8 @@ async function propertyDestination(
 
 async function travelFor(
   env: ManualBookingEnv,
+  db: D1Database,
+  branchId: string,
   destination: { lat: number; lng: number; source: ManualQuoteTravel['destinationSource'] } | null,
 ): Promise<{ travel: ManualQuoteTravel; routed: EstimateContext['travel']['routed'] }> {
   const fallback: ManualQuoteTravel = {
@@ -340,7 +342,7 @@ async function travelFor(
     destinationSource: destination?.source ?? 'none',
   };
   if (!destination) return { travel: fallback, routed: undefined };
-  const origin = parseLatLng(env.TRAVEL_ORIGIN);
+  const origin = (await branchTravelOrigin(db, branchId, env)).origin;
   if (!origin) return { travel: fallback, routed: undefined };
   const route = await resolveRoute(env, origin, destination).catch(() => null);
   if (!route) return { travel: fallback, routed: undefined };
@@ -565,7 +567,7 @@ export async function priceEstimateInput(
     ? await activeEntitlementForCustomer(db, priceContext.customerId, FRIENDS15_CODE)
     : null;
   const config = await requestPricingConfig(db, priceContext.branchId ?? undefined);
-  const { travel, routed } = await travelFor(env, destination);
+  const { travel, routed } = await travelFor(env, db, priceContext.branchId, destination);
   const reference = priceContext.reference;
   const serviceCode = serviceCodeForEngine(input.engine, input.serviceType ?? 'standard');
   const base = {
@@ -887,17 +889,21 @@ function slotEnd(start: string, durationMinutes: number): string {
 async function staffResourceSelection(
   db: D1Database,
   teamMemberIds: string[],
+  branchId?: string,
 ): Promise<{ bookingResourceIds: string[]; teamRows: Array<Record<string, unknown>> }> {
   if (teamMemberIds.length === 0) return { bookingResourceIds: [], teamRows: [] };
   const unique = [...new Set(teamMemberIds)];
   if (unique.length !== teamMemberIds.length) throw new AdminAuthError(400, 'team_duplicate');
   if (unique.length > bookingConfig.maxCrewSize) throw new AdminAuthError(400, 'team_too_large');
+  const branchFilter = branchId
+    ? ` AND (tm.branch_id = ? OR EXISTS (SELECT 1 FROM team_member_branches mb WHERE mb.team_member_id = tm.id AND mb.branch_id = ?))`
+    : '';
   const rows = await db
     .prepare(
-      `SELECT id, booking_resource_id, display_name, status, is_bookable, is_solo, is_lead
-       FROM team_members WHERE id IN (${unique.map(() => '?').join(',')})`,
+      `SELECT tm.id, tm.booking_resource_id, tm.display_name, tm.status, tm.is_bookable, tm.is_solo, tm.is_lead
+       FROM team_members tm WHERE tm.id IN (${unique.map(() => '?').join(',')})${branchFilter}`,
     )
-    .bind(...unique)
+    .bind(...unique, ...(branchId ? [branchId, branchId] : []))
     .all<Record<string, unknown>>();
   const resolved = rows.results ?? [];
   if (resolved.length !== unique.length) throw new AdminAuthError(400, 'team_member_invalid');
@@ -987,8 +993,9 @@ export async function createManualBooking(
   }
   const destination = await propertyDestination(env, context.property);
   if (!destination) throw new AdminAuthError(400, 'property_destination_missing');
-  const crew = await staffResourceSelection(db, input.teamMemberIds ?? []);
   const crewSize = Math.max(1, input.teamMemberIds?.length || input.crewSize || 1);
+  const branchId = context.branchId === 'branch_tampa' ? 'branch_tampa' : 'branch_pensacola';
+  const crew = await staffResourceSelection(db, input.teamMemberIds ?? [], branchId);
   const duration = quote.durationMinutes ?? Math.min(
     bookingConfig.maximumJobMinutes,
     Math.max(bookingConfig.minimumJobMinutes, Math.ceil((quote.laborHours ?? 1) * 60 / crewSize)),
@@ -998,6 +1005,7 @@ export async function createManualBooking(
     date: input.date,
     durationMinutes: duration,
     destination,
+    branchId,
     crewSize,
     ...(crew.bookingResourceIds.length > 0 ? { requiredResourceIds: crew.bookingResourceIds } : {}),
   });
@@ -1038,7 +1046,7 @@ export async function createManualBooking(
   const reference = `MB-${input.date.replaceAll('-', '')}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
   quote.fields.preferred_date = input.date;
   quote.fields.preferred_time = new Intl.DateTimeFormat('en-US', {
-    timeZone: bookingConfig.timeZone,
+    timeZone: branchId === 'branch_tampa' ? 'America/New_York' : 'America/Chicago',
     hour: '2-digit',
     minute: '2-digit',
     hour12: true,
@@ -1199,7 +1207,7 @@ export async function createCompletedService(
   const discountCents = Math.min(baseCents - 1, customDiscountCents(baseCents, input));
   const totalCents = baseCents - discountCents;
   if (totalCents <= 0) throw new AdminAuthError(400, 'custom_price_invalid');
-  const crew = await staffResourceSelection(db, input.teamMemberIds);
+  const crew = await staffResourceSelection(db, input.teamMemberIds, context.branchId === 'branch_tampa' ? 'branch_tampa' : 'branch_pensacola');
   const duplicate = await db
     .prepare(
       `SELECT a.id, a.estimate_id, a.reference, a.start_at, a.timezone,
@@ -1489,7 +1497,7 @@ export async function confirmManualBooking(
   const teamMemberIds = Array.isArray(teamMemberIdsInput) && teamMemberIdsInput.length > 0
     ? [...new Set(teamMemberIdsInput.filter((value) => typeof value === 'string'))].slice(0, bookingConfig.maxCrewSize)
     : storedTeamMembers.slice(0, bookingConfig.maxCrewSize);
-  const crew = await staffResourceSelection(db, teamMemberIds);
+  const crew = await staffResourceSelection(db, teamMemberIds, branchId ?? undefined);
   const availability = await deps.availability(env, {
     date: startAt.slice(0, 10),
     durationMinutes: duration,
@@ -1539,7 +1547,7 @@ export async function confirmManualBooking(
       location: context.propertyAddress,
       start: exact.start,
       end: exact.end,
-      timeZone: bookingConfig.timeZone,
+      timeZone: branchId === 'branch_tampa' ? 'America/New_York' : 'America/Chicago',
       reference,
       resourceIds: exact.resourceIds,
     });
@@ -1580,7 +1588,7 @@ export async function confirmManualBooking(
         requestId,
         exact.start,
         exact.end,
-        bookingConfig.timeZone,
+        branchId === 'branch_tampa' ? 'America/New_York' : 'America/Chicago',
         duration,
         assigned.length,
         reference,
@@ -1697,15 +1705,17 @@ export async function manualAvailability(
   const teamMemberIds = Array.isArray(raw.teamMemberIds)
     ? raw.teamMemberIds.filter((value): value is string => typeof value === 'string')
     : [];
-  const crew = await staffResourceSelection(db, teamMemberIds);
+  const branchId = context.branchId === 'branch_tampa' ? 'branch_tampa' : 'branch_pensacola';
+  const crew = await staffResourceSelection(db, teamMemberIds, branchId);
   const result = await availability(env, {
     date,
     durationMinutes: duration,
     destination,
+    branchId,
     crewSize: Math.max(1, crew.bookingResourceIds.length || crewSize),
     ...(crew.bookingResourceIds.length > 0 ? { requiredResourceIds: crew.bookingResourceIds } : {}),
   });
-  const staffRows = await loadStaffResources(db, date);
+  const staffRows = await loadStaffResources(db, date, branchId);
   const staff = staffRows.map((member) => ({
     id: member.teamMemberId,
     name: member.displayName,
@@ -1725,7 +1735,7 @@ export async function manualAvailability(
       start: slot.start,
       end: slot.end,
       label: new Intl.DateTimeFormat('en-US', {
-        timeZone: bookingConfig.timeZone,
+        timeZone: branchId === 'branch_tampa' ? 'America/New_York' : 'America/Chicago',
         hour: 'numeric',
         minute: '2-digit',
       }).format(new Date(slot.start)),
@@ -1865,11 +1875,13 @@ export async function rescheduleManualBooking(
   if (!destination) throw new AdminAuthError(400, 'property_destination_missing');
   const oldStart = String(row.start_at ?? '');
   const oldEnd = String(row.end_at ?? '');
+  const branchId = row.branch_id === 'branch_tampa' ? 'branch_tampa' : 'branch_pensacola';
+  const branchTimeZone = branchId === 'branch_tampa' ? 'America/New_York' : 'America/Chicago';
   const duration = Number(input.durationMinutes) || Number(row.duration_minutes) || Math.round((Date.parse(oldEnd) - Date.parse(oldStart)) / 60_000);
   const teamMemberIds = Array.isArray(input.teamMemberIds)
     ? [...new Set(input.teamMemberIds.filter((value) => typeof value === 'string'))].slice(0, bookingConfig.maxCrewSize)
     : [];
-  const crew = await staffResourceSelection(db, teamMemberIds);
+  const crew = await staffResourceSelection(db, teamMemberIds, branchId);
   const calendarEventId = row.appointment_id
     ? (await db
         .prepare("SELECT provider_event_id FROM calendar_links WHERE appointment_id = ? AND provider = 'google' ORDER BY last_synced_at DESC LIMIT 1")
@@ -1880,6 +1892,7 @@ export async function rescheduleManualBooking(
     date: input.date,
     durationMinutes: duration,
     destination,
+    branchId,
     crewSize: Math.max(1, teamMemberIds.length || Number(parseFields(row.payload_json).booked_crew_size) || 1),
     ...(crew.bookingResourceIds.length > 0 ? { requiredResourceIds: crew.bookingResourceIds } : {}),
     ...(calendarEventId ? { excludeEventIds: [calendarEventId] } : {}),
@@ -1898,7 +1911,7 @@ export async function rescheduleManualBooking(
     const updated = await deps.updateEvent(env, calendarEventId, {
       start: exact.start,
       end: exact.end,
-      timeZone: bookingConfig.timeZone,
+      timeZone: branchTimeZone,
       resourceIds: exact.resourceIds,
     });
     if (!updated.ok) throw new AdminAuthError(502, updated.reason ?? 'calendar_write_failed');
@@ -1942,7 +1955,7 @@ export async function rescheduleManualBooking(
       await deps.updateEvent(env, calendarEventId, {
         start: oldStart,
         end: oldEnd,
-        timeZone: bookingConfig.timeZone,
+        timeZone: branchTimeZone,
       }).catch(() => undefined);
     }
     throw new AdminAuthError(502, 'reschedule_recovery_required');

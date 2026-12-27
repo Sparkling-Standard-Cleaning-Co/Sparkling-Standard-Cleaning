@@ -74,12 +74,13 @@ import { buildPhotoViewUrl } from './photo-auth.ts';
 import { createPendingBookingRequest } from '../../src/lib/booking/requests.ts';
 import type { BookingHold } from '../../src/lib/booking/holds.ts';
 import { paymentLedger, type LedgerBucket } from '../../src/lib/payments/ledger.ts';
-import { parseLatLng, resolveRoute } from '../../src/lib/travel/server-routing.ts';
+import { resolveRoute } from '../../src/lib/travel/server-routing.ts';
 import type { D1Database } from '../../src/lib/admin/d1.ts';
 import { persistLeadSubmission, updateLeadDelivery } from '../../src/lib/admin/lead-persistence.ts';
 import { recordServerAnalyticsEvent } from '../../src/lib/analytics/first-party.ts';
 import { requestPricingConfig } from '../../src/lib/pricing/server.ts';
 import { resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
+import { branchTravelOrigin } from '../../src/lib/branches/operations.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
 import {
   PUBLIC_RATE_LIMITS,
@@ -335,7 +336,6 @@ export async function onRequestPost(context: {
   env: Env;
 }): Promise<Response> {
   const { request, env } = context;
-  const pricingConfig = await requestPricingConfig(env.DB);
   const ip = clientIp(request);
   const ipStatus = await checkPublicRateLimit(env.DB, 'lead', ip, PUBLIC_RATE_LIMITS.leadIp);
   if (ipStatus.limited) {
@@ -458,6 +458,8 @@ export async function onRequestPost(context: {
     );
   }
   clean.branch_id = branch.id;
+  const pricingConfig = await requestPricingConfig(env.DB, branch.id);
+  const branchOrigin = (await branchTravelOrigin(env.DB ?? null, branch.id, env)).origin;
   if (transactionalRequest) {
     const restriction = await findBlockingRestriction(env.DB ?? null, {
       email: clean.email,
@@ -558,7 +560,7 @@ export async function onRequestPost(context: {
     // facility destination server-side; the verified flag is only true for an
     // exact geocoded address with a live route and a real driving duration.
     const facilityDestination = await resolveServerDestination(clean, env).catch(() => null);
-    const facilityOrigin = parseLatLng(env.TRAVEL_ORIGIN);
+    const facilityOrigin = branchOrigin;
     const facilityRoute =
       facilityOrigin && facilityDestination
         ? await resolveRoute(env, facilityOrigin, facilityDestination).catch(() => null)
@@ -663,6 +665,7 @@ export async function onRequestPost(context: {
         env,
         Date.now(),
         pricingConfig,
+        { branchId: branch.id, origin: branchOrigin, travelLimitMiles: branch.travelLimitMiles },
       );
       clean.verification_status = 'authoritative';
       clean.quote_verified = verification.status;

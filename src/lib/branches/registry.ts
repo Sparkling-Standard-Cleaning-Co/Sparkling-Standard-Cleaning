@@ -48,6 +48,13 @@ export interface BranchRow {
   service_area_json: string;
   hours_json: string;
   services_json: string;
+  manager_admin_user_id?: string | null;
+  gbp_profile_id?: string;
+  gbp_maps_url?: string;
+  planning_crews?: number;
+  holidays_json?: string;
+  origin_verified_at?: string | null;
+  launch_ready_at?: string | null;
 }
 
 const BRANCH_COLUMNS = `id, name, status, lifecycle_status, public_slug, public_name,
@@ -55,7 +62,8 @@ const BRANCH_COLUMNS = `id, name, status, lifecycle_status, public_slug, public_
   origin_place_id, travel_limit_miles, public_phone, public_email, gbp_status,
   gbp_url, review_url, review_requests_enabled, review_request_delay_hours,
   review_request_max_per_customer, calendar_id, calendar_name, launch_note,
-  service_area_json, hours_json, services_json`;
+  service_area_json, hours_json, services_json, manager_admin_user_id, gbp_profile_id,
+  gbp_maps_url, planning_crews, holidays_json, origin_verified_at, launch_ready_at`;
 
 const LEGACY_BRANCH_COLUMNS = `id, name, status, lifecycle_status, public_slug, public_name,
   region_label, timezone, address_line1, city, state, postal_code, origin_lat, origin_lng,
@@ -81,9 +89,26 @@ export function branchRowToConfig(row: BranchRow): BranchPublicConfig | null {
   const zips = Array.isArray(serviceArea.zips)
     ? serviceArea.zips.filter((zip): zip is string => typeof zip === 'string' && /^\d{5}$/.test(zip))
     : base.serviceAreaZips;
-  const services = safeJson<BranchPublicConfig['services']>(row.services_json, base.services);
+  const parsedServices = safeJson<Record<string, unknown>>(row.services_json, {});
+  const services: BranchPublicConfig['services'] = {
+    residential: ['disabled', 'request_only', 'estimate_enabled', 'bookable'].includes(String(parsedServices.residential))
+      ? (parsedServices.residential as BranchPublicConfig['services']['residential'])
+      : base.services.residential,
+    str: ['disabled', 'request_only', 'estimate_enabled', 'bookable'].includes(String(parsedServices.str))
+      ? (parsedServices.str as BranchPublicConfig['services']['str'])
+      : base.services.str,
+    commercial: ['disabled', 'request_only', 'estimate_enabled', 'bookable'].includes(String(parsedServices.commercial))
+      ? (parsedServices.commercial as BranchPublicConfig['services']['commercial'])
+      : base.services.commercial,
+    church: ['disabled', 'request_only', 'estimate_enabled', 'bookable'].includes(String(parsedServices.church))
+      ? (parsedServices.church as BranchPublicConfig['services']['church'])
+      : base.services.church,
+  };
   const lifecycle = row.lifecycle_status ?? base.lifecycle;
   const live = lifecycle === 'live' && row.status === 'active';
+  const hasPublicService = Object.values(services).some(
+    (mode) => mode === 'bookable' || mode === 'estimate_enabled',
+  );
   return {
     ...base,
     name: row.name || base.name,
@@ -93,13 +118,30 @@ export function branchRowToConfig(row: BranchRow): BranchPublicConfig | null {
     timezone: row.timezone || base.timezone,
     lifecycle,
     publicPage: base.publicPage,
-    indexable: base.indexable && live,
-    bookable: base.bookable && live,
-    paymentsEnabled: base.paymentsEnabled && live,
+    indexable: live,
+    bookable: live && hasPublicService,
+    paymentsEnabled: live,
     publishedPricingAllowed: base.publishedPricingAllowed,
     services,
-    capabilities: base.capabilities,
+    capabilities: live
+      ? {
+          ...base.capabilities,
+          pricingConfigured: true,
+          publicEstimates: true,
+          scheduling: true,
+          payments: true,
+          fulfillmentVerified: true,
+          googleProfileVerified: row.gbp_status === 'verified',
+        }
+      : {
+          ...base.capabilities,
+          googleProfileVerified: row.gbp_status === 'verified',
+        },
     serviceAreaZips: zips,
+    travelLimitMiles:
+      row.travel_limit_miles === null || row.travel_limit_miles === undefined
+        ? base.travelLimitMiles
+        : Number(row.travel_limit_miles),
     publicPhone: row.public_phone || base.publicPhone,
     publicEmail: row.public_email || base.publicEmail,
     gbpStatus: row.gbp_status || base.gbpStatus,

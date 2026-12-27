@@ -143,17 +143,109 @@ test('a missing state fails closed', () => {
   assert.equal(noStateNoZip.reviewReason, 'state_unknown');
 });
 
-test('rates outside the verified calendar year fail closed', () => {
-  const tax = calculateServiceTax({
+test('rates outside the verified calendar years fail closed', () => {
+  const verified2027 = calculateServiceTax({
     serviceType: 'commercial',
     state: 'FL',
     zip: '32502',
     taxableBase: 100,
     at: new Date('2027-01-01T12:00:00Z'),
   });
-  assert.equal(tax.treatment, 'review_required');
-  assert.equal(tax.reviewReason, 'rate_expired');
-  assert.equal(tax.canCharge, false);
+  assert.equal(verified2027.treatment, 'taxable');
+  assert.equal(verified2027.ratePercent, 7.5);
+  const unverified2028 = calculateServiceTax({
+    serviceType: 'commercial',
+    state: 'FL',
+    zip: '32502',
+    taxableBase: 100,
+    at: new Date('2028-01-01T12:00:00Z'),
+  });
+  assert.equal(unverified2028.treatment, 'review_required');
+  assert.equal(unverified2028.reviewReason, 'rate_expired');
+  assert.equal(unverified2028.canCharge, false);
+});
+
+test('Tampa Bay counties use verified commercial rates and fail closed for split ZIPs without county', () => {
+  const hillsborough = calculateServiceTax({
+    serviceType: 'commercial_cleaning',
+    state: 'FL',
+    zip: '33602',
+    taxableBase: 100,
+    at: new Date('2027-06-01T12:00:00Z'),
+  });
+  assert.equal(hillsborough.treatment, 'taxable');
+  assert.equal(hillsborough.county, 'Hillsborough');
+  assert.equal(hillsborough.ratePercent, 7.5);
+  assert.equal(hillsborough.taxAmount, 7.5);
+
+  const pasco = calculateServiceTax({
+    serviceType: 'commercial_cleaning',
+    state: 'FL',
+    zip: '34668',
+    taxableBase: 100,
+    at: new Date('2026-12-27T12:00:00Z'),
+  });
+  assert.equal(pasco.county, 'Pasco');
+  assert.equal(pasco.ratePercent, 7);
+
+  const pinellas = calculateServiceTax({
+    serviceType: 'church_cleaning',
+    state: 'FL',
+    zip: '33701',
+    taxableBase: 200,
+    at: new Date('2026-12-27T12:00:00Z'),
+  });
+  assert.equal(pinellas.county, 'Pinellas');
+  assert.equal(pinellas.ratePercent, 7);
+  assert.equal(pinellas.treatment, 'taxable');
+
+  const churchExempt = calculateServiceTax({
+    serviceType: 'church_cleaning',
+    state: 'FL',
+    zip: '33701',
+    taxableBase: 200,
+    churchExempt: true,
+    at: new Date('2026-12-27T12:00:00Z'),
+  });
+  assert.equal(churchExempt.treatment, 'exempt');
+
+  const split = calculateServiceTax({
+    serviceType: 'commercial_cleaning',
+    state: 'FL',
+    zip: '33523',
+    taxableBase: 100,
+    at: new Date('2026-12-27T12:00:00Z'),
+  });
+  assert.equal(split.treatment, 'review_required');
+  assert.equal(split.reviewReason, 'county_unknown');
+  assert.equal(split.canCharge, false);
+
+  const splitConfirmed = calculateServiceTax({
+    serviceType: 'commercial_cleaning',
+    state: 'FL',
+    zip: '33523',
+    county: 'Pasco County',
+    taxableBase: 100,
+    at: new Date('2026-12-27T12:00:00Z'),
+  });
+  assert.equal(splitConfirmed.treatment, 'taxable');
+  assert.equal(splitConfirmed.county, 'Pasco');
+  assert.equal(splitConfirmed.ratePercent, 7);
+});
+
+test('Tampa residential and short-term rental cleaning remain non-taxable in Florida', () => {
+  for (const serviceType of ['recurring', 'deep', 'move_in_out', 'str_turnover']) {
+    const tax = calculateServiceTax({
+      serviceType,
+      state: 'FL',
+      zip: serviceType === 'str_turnover' ? '33701' : '33602',
+      taxableBase: 250,
+      at: new Date('2026-12-27T12:00:00Z'),
+    });
+    assert.equal(tax.treatment, 'not_taxable');
+    assert.equal(tax.taxAmount, 0);
+    assert.equal(tax.total, 250);
+  }
 });
 
 test('unknown service categories and invalid bases fail safely', () => {

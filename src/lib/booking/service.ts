@@ -18,6 +18,12 @@ import {
 } from './google-calendar.ts';
 import { BRANCH_PENSACOLA, branchConfig, type BranchId } from '../../config/branches.ts';
 import {
+  branchOperatingHours,
+  branchPlanningCrews,
+  branchTravelLimit,
+  branchTravelOrigin,
+} from '../branches/operations.ts';
+import {
   calculateAvailability,
   calculateScheduleAvailability,
   type AvailabilityResult,
@@ -29,9 +35,10 @@ import {
   loadStaffResourcesForRange,
   toBookingResourceWindows,
   withPlanningCapacity,
+  type StaffBookingResource,
 } from './resources.ts';
 import type { AdminDbEnv, D1Database } from '../admin/d1.ts';
-import { formatLocalTime } from './time.ts';
+import { formatLocalTime, zonedTimeToUtc } from './time.ts';
 import {
   bookingStore,
   listActiveHolds,
@@ -40,7 +47,6 @@ import {
 } from './holds.ts';
 import { resolveAddress, type GeocodeEnv } from '../location/server-geocode.ts';
 import {
-  parseLatLng,
   resolveRoute,
   type LatLng,
   type RoutingEnv,
@@ -65,6 +71,81 @@ export type AvailabilityServiceResult =
       destination: LatLng;
       availability: AvailabilityResult;
     };
+
+/**
+ * Cross-branch conflicts for employees shared between locations. Each branch
+ * has its own calendar, so a Pensacola appointment for an employee who also
+ * works Tampa Bay must still block that employee's Tampa availability. Only
+ * other-branch appointments are added here; the current branch calendar
+ * remains the primary busy source for its own events.
+ */
+async function exceedsBranchTravelLimit(
+  env: BookingEnv,
+  branchId: BranchId,
+  origin: LatLng,
+  destination: LatLng,
+): Promise<boolean> {
+  const limit = await branchTravelLimit(env.DB, branchId);
+  if (!(limit > 0)) return false;
+  const route = await resolveRoute(env, origin, destination).catch(() => null);
+  return Boolean(route?.verified && route.oneWayMiles > limit);
+}
+
+async function crossBranchAppointmentJobs(
+  env: BookingEnv,
+  branchId: BranchId,
+  fromDate: string,
+  toDate: string,
+  timeZone: string,
+  staff: ReadonlyArray<StaffBookingResource>,
+): Promise<ExistingJob[]> {
+  if (!env.DB || staff.length === 0) return [];
+  const staffByMember = new Map(staff.map((member) => [member.teamMemberId, member.bookingResourceId]));
+  const ids = [...staffByMember.keys()];
+  if (ids.length === 0) return [];
+  const start = zonedTimeToUtc(fromDate, '00:00', timeZone);
+  const nextDate = new Date(Date.parse(`${toDate}T12:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
+  const end = zonedTimeToUtc(nextDate, '00:00', timeZone);
+  const placeholders = ids.map(() => '?').join(',');
+  try {
+    const rows = await env.DB
+      .prepare(
+        `SELECT a.id, a.start_at, a.end_at, p.latitude, p.longitude,
+                GROUP_CONCAT(ar.team_member_id) AS member_ids
+         FROM appointments a
+         JOIN appointment_resources ar ON ar.appointment_id = a.id
+         LEFT JOIN properties p ON p.id = a.property_id
+         WHERE (a.branch_id IS NULL OR a.branch_id <> ?)
+           AND a.status IN ('pending','confirmed','in_progress')
+           AND a.start_at < ? AND a.end_at > ?
+           AND ar.team_member_id IN (${placeholders})
+         GROUP BY a.id
+         ORDER BY a.start_at`,
+      )
+      .bind(branchId, end.toISOString(), start.toISOString(), ...ids)
+      .all<Record<string, unknown>>();
+    return (rows.results ?? []).flatMap((row) => {
+      const resourceIds = String(row.member_ids ?? '')
+        .split(',')
+        .map((memberId) => staffByMember.get(memberId))
+        .filter((value): value is string => Boolean(value));
+      if (resourceIds.length === 0) return [];
+      const lat = Number(row.latitude);
+      const lng = Number(row.longitude);
+      const location = Number.isFinite(lat) && Number.isFinite(lng) && (Math.abs(lat) > 0.000001 || Math.abs(lng) > 0.000001)
+        ? { lat, lng }
+        : null;
+      return [{
+        start: new Date(String(row.start_at)),
+        end: new Date(String(row.end_at)),
+        location,
+        resourceIds: [...new Set(resourceIds)],
+      }];
+    });
+  } catch {
+    return [];
+  }
+}
 
 async function calendarEnvForBranchRecord(
   env: BookingEnv,
@@ -110,9 +191,17 @@ export async function availabilityForDate(
   if (!calendarEnv || !googleConfigured(calendarEnv)) {
     return { ok: false, enabled: false, reason: 'calendar_not_configured', slots: [] };
   }
-  const origin = parseLatLng(env.TRAVEL_ORIGIN);
+  const resolvedOrigin = await branchTravelOrigin(env.DB, branchId, env);
+  const origin = resolvedOrigin.origin;
   if (!origin) {
     return { ok: false, enabled: false, reason: 'travel_origin_not_configured', slots: [] };
+  }
+  if (await exceedsBranchTravelLimit(env, branchId, origin, input.destination)) {
+    return { ok: false, enabled: false, reason: 'outside_travel_limit', slots: [] };
+  }
+  const hours = await branchOperatingHours(env.DB, branchId, branchConfig(branchId)?.hoursLabel ?? '');
+  if (hours.holidays.includes(input.date)) {
+    return { ok: false, enabled: false, reason: 'holiday_closed', slots: [] };
   }
   const status = await calendarStatus(calendarEnv);
   if (!status.connected) {
@@ -186,18 +275,23 @@ export async function availabilityForDate(
     bookingConfig.maxCrewSize,
     Math.max(1, Math.round(input.crewSize ?? bookingConfig.defaultCrewSize)),
   );
-  const staff = await loadStaffResources(env.DB, input.date);
+  const staff = await loadStaffResources(env.DB, input.date, branchId);
+  const planningCrews = await branchPlanningCrews(env.DB, branchId);
+  jobs.push(
+    ...(await crossBranchAppointmentJobs(env, branchId, input.date, input.date, timeZone, staff)),
+  );
   const resources: BookingResourceWindow[] = toBookingResourceWindows(
-    input.planningCapacity ? withPlanningCapacity(staff) : staff,
+    input.planningCapacity ? withPlanningCapacity(staff, planningCrews) : staff,
     origin,
+    { date: input.date },
   );
   const availability = await calculateAvailability(
     {
       date: input.date,
       timeZone,
-      workdayStart: bookingConfig.workdayStart,
-      workdayEnd: bookingConfig.workdayEnd,
-      workdays: bookingConfig.workdays,
+      workdayStart: hours.workdayStart,
+      workdayEnd: hours.workdayEnd,
+      workdays: hours.workdays,
       slotMinutes: bookingConfig.slotMinutes,
       minimumNoticeHours: bookingConfig.minimumNoticeHours,
       maxAdvanceDays: bookingConfig.maxAdvanceDays,
@@ -279,8 +373,13 @@ export async function availabilityForRange(
   const calendarEnv = await calendarEnvForBranchRecord(env, branchId);
   const timeZone = branchConfig(branchId)?.timezone ?? calendarTimeZoneForBranch(branchId);
   if (!calendarEnv || !googleConfigured(calendarEnv)) return empty('calendar_not_configured');
-  const origin = parseLatLng(env.TRAVEL_ORIGIN);
+  const resolvedOrigin = await branchTravelOrigin(env.DB, branchId, env);
+  const origin = resolvedOrigin.origin;
   if (!origin) return empty('travel_origin_not_configured');
+  if (await exceedsBranchTravelLimit(env, branchId, origin, input.destination)) {
+    return empty('outside_travel_limit');
+  }
+  const hours = await branchOperatingHours(env.DB, branchId, branchConfig(branchId)?.hoursLabel ?? '');
   // The range read is itself the connection proof; a separate calendar-status
   // request doubled the Google latency without adding a distinct failure mode.
   const calendar = await calendarJobsForRange(calendarEnv, input.from, input.to, timeZone);
@@ -333,7 +432,17 @@ export async function availabilityForRange(
   };
 
   const days: MonthAvailability[] = [];
-  const staffByDate = await loadStaffResourcesForRange(env.DB, dates);
+  const staffByDate = await loadStaffResourcesForRange(env.DB, dates, branchId);
+  const planningCrews = await branchPlanningCrews(env.DB, branchId);
+  const allStaff = [...new Map([...staffByDate.values()].flat().map((member) => [member.teamMemberId, member])).values()];
+  const crossBranchJobs = await crossBranchAppointmentJobs(env, branchId, input.from, input.to, timeZone, allStaff);
+  const crossBranchByDay = new Map<string, ExistingJob[]>();
+  for (const job of crossBranchJobs) {
+    const key = localDateKey(job.start, timeZone);
+    const list = crossBranchByDay.get(key) ?? [];
+    list.push(job);
+    crossBranchByDay.set(key, list);
+  }
   const holdsByDate = await listActiveHoldsForRange(bucket, input.from, input.to);
   const slotTimeFormatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -342,6 +451,21 @@ export async function availabilityForRange(
     hour12: false,
   });
   for (const date of dates) {
+    if (hours.holidays.includes(date)) {
+      days.push({
+        date,
+        enabled: false,
+        morningAvailable: false,
+        afternoonAvailable: false,
+        morningSlots: 0,
+        afternoonSlots: 0,
+        available: false,
+        known: true,
+        slotCount: 0,
+        reason: 'day_closed',
+      });
+      continue;
+    }
     const holds = (holdsByDate.get(date) ?? []).filter((hold) => hold.id !== input.ignoreHoldId);
     const jobs: ExistingJob[] = holds.map((hold) => ({
       start: new Date(hold.start),
@@ -361,18 +485,20 @@ export async function availabilityForRange(
       const location = await resolveJobLocation(job.locationText);
       jobs.push({ start: job.start, end: job.end, location, ...(job.resourceIds?.length ? { resourceIds: job.resourceIds } : {}) });
     }
+    jobs.push(...(crossBranchByDay.get(date) ?? []));
     const staff = staffByDate.get(date) ?? [];
     const resources: BookingResourceWindow[] = toBookingResourceWindows(
-      withPlanningCapacity(staff),
+      withPlanningCapacity(staff, planningCrews),
       origin,
+      { date },
     );
     const availability = await calculateAvailability(
       {
         date,
         timeZone,
-        workdayStart: bookingConfig.workdayStart,
-        workdayEnd: bookingConfig.workdayEnd,
-        workdays: bookingConfig.workdays,
+        workdayStart: hours.workdayStart,
+        workdayEnd: hours.workdayEnd,
+        workdays: hours.workdays,
         slotMinutes: bookingConfig.slotMinutes,
         minimumNoticeHours: bookingConfig.minimumNoticeHours,
         maxAdvanceDays: bookingConfig.maxAdvanceDays,
@@ -438,6 +564,9 @@ export async function scheduleAvailabilityForRange(
   const calendarEnv = await calendarEnvForBranchRecord(env, branchId);
   const timeZone = branchConfig(branchId)?.timezone ?? calendarTimeZoneForBranch(branchId);
   if (!calendarEnv || !googleConfigured(calendarEnv)) return empty('calendar_not_configured');
+  const hours = await branchOperatingHours(env.DB, branchId, branchConfig(branchId)?.hoursLabel ?? '');
+  const resolvedOrigin = await branchTravelOrigin(env.DB, branchId, env);
+  const origin = resolvedOrigin.origin ?? { lat: 0, lng: 0 };
   const calendar = await calendarJobsForRange(calendarEnv, input.from, input.to, timeZone);
   if (!calendar.ok) return empty(calendar.reason ?? 'calendar_unavailable');
   const bucket = bookingStore(env);
@@ -453,7 +582,17 @@ export async function scheduleAvailabilityForRange(
   const durations = Math.min(bookingConfig.maximumJobMinutes, Math.max(bookingConfig.minimumJobMinutes, Math.round(input.durationMinutes)));
   const crewSize = Math.min(bookingConfig.maxCrewSize, Math.max(1, Math.round(input.crewSize ?? bookingConfig.defaultCrewSize)));
   const days: MonthAvailability[] = [];
-  const staffByDate = await loadStaffResourcesForRange(env.DB, dates);
+  const staffByDate = await loadStaffResourcesForRange(env.DB, dates, branchId);
+  const planningCrews = await branchPlanningCrews(env.DB, branchId);
+  const allStaff = [...new Map([...staffByDate.values()].flat().map((member) => [member.teamMemberId, member])).values()];
+  const crossBranchJobs = await crossBranchAppointmentJobs(env, branchId, input.from, input.to, timeZone, allStaff);
+  const crossBranchByDay = new Map<string, ExistingJob[]>();
+  for (const job of crossBranchJobs) {
+    const key = localDateKey(job.start, timeZone);
+    const list = crossBranchByDay.get(key) ?? [];
+    list.push(job);
+    crossBranchByDay.set(key, list);
+  }
   const holdsByDate = await listActiveHoldsForRange(bucket, input.from, input.to);
   const slotTimeFormatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
@@ -462,22 +601,39 @@ export async function scheduleAvailabilityForRange(
     hour12: false,
   });
   for (const date of dates) {
+    if (hours.holidays.includes(date)) {
+      days.push({
+        date,
+        enabled: false,
+        morningAvailable: false,
+        afternoonAvailable: false,
+        morningSlots: 0,
+        afternoonSlots: 0,
+        available: false,
+        known: true,
+        slotCount: 0,
+        reason: 'day_closed',
+      });
+      continue;
+    }
     const holds = holdsByDate.get(date) ?? [];
-    const jobs = holds.map((hold) => ({ start: new Date(hold.start), end: new Date(hold.end), location: null, ...(hold.resourceIds?.length ? { resourceIds: hold.resourceIds } : {}) }));
+    const jobs: ExistingJob[] = holds.map((hold) => ({ start: new Date(hold.start), end: new Date(hold.end), location: null, ...(hold.resourceIds?.length ? { resourceIds: hold.resourceIds } : {}) }));
     for (const job of jobsByDay.get(date) ?? []) {
       jobs.push({ start: job.start, end: job.end, location: null, ...(job.blocksDay ? { blocksDay: true } : {}), ...(job.resourceIds?.length ? { resourceIds: job.resourceIds } : {}) });
     }
+    jobs.push(...(crossBranchByDay.get(date) ?? []));
     const staff = staffByDate.get(date) ?? [];
     const resources: BookingResourceWindow[] = toBookingResourceWindows(
-      withPlanningCapacity(staff),
-      { lat: 0, lng: 0 },
+      withPlanningCapacity(staff, planningCrews),
+      origin,
+      { date },
     );
     const availability = calculateScheduleAvailability({
       date,
       timeZone,
-      workdayStart: bookingConfig.workdayStart,
-      workdayEnd: bookingConfig.workdayEnd,
-      workdays: bookingConfig.workdays,
+      workdayStart: hours.workdayStart,
+      workdayEnd: hours.workdayEnd,
+      workdays: hours.workdays,
       slotMinutes: bookingConfig.slotMinutes,
       minimumNoticeHours: bookingConfig.minimumNoticeHours,
       maxAdvanceDays: bookingConfig.maxAdvanceDays,

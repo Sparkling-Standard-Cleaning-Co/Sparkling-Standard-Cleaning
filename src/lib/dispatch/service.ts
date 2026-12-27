@@ -4,6 +4,7 @@ import type { D1Database } from '../admin/d1.ts';
 import { bookingConfig } from '../../config/booking.ts';
 import { zonedTimeToUtc } from '../booking/time.ts';
 import { branchConfig } from '../../config/branches.ts';
+import { branchTravelOrigin } from '../branches/operations.ts';
 import { resolveRoute, type RoutingEnv } from '../travel/server-routing.ts';
 import { syncAppointmentCalendarResources } from '../admin/scheduling.ts';
 import { employeeOnboardingStatus } from '../documents/service.ts';
@@ -220,7 +221,7 @@ export async function runDispatch(
       limit: 100,
     });
     summary.scanned = unassigned.length;
-    let employees = await loadDispatchEmployees(db, branchId, range.from.slice(0, 10), range.to.slice(0, 10));
+    let employees = await loadDispatchEmployees(db, branchId, range.from.slice(0, 10), range.to.slice(0, 10), env);
     const onboarded: DispatchEmployee[] = [];
     for (const employee of employees) {
       const role = employee.isSolo ? 'solo' : employee.isLead ? 'lead' : 'helper';
@@ -294,7 +295,7 @@ export async function runDispatch(
         detail: `${best.employeeIds.join(',')}:${best.transport}:${best.travelMinutes}min`,
       });
       summary.details.push({ jobId: job.id, status: 'assigned', candidate: candidateSummary(best), calendar });
-      employees = await loadDispatchEmployees(db, branchId, range.from.slice(0, 10), range.to.slice(0, 10));
+      employees = await loadDispatchEmployees(db, branchId, range.from.slice(0, 10), range.to.slice(0, 10), env);
     }
     if (settingsRow.reassignmentRecommendations) {
       const assignedJobs = await listDispatchJobs(db, branchId, {
@@ -386,6 +387,7 @@ export async function approveDispatchRecommendation(
     input.branchId,
     localDateKey(job.start, job.timeZone),
     localDateKey(new Date(Date.parse(job.start) + 30 * 86_400_000).toISOString(), job.timeZone),
+    env,
   );
   const evaluation = await evaluate(job, employees.filter((employee) => !current.ids.includes(employee.id) || chosen.includes(employee.id)), dispatchSettings(settingsRow), env);
   const candidate = evaluation.feasible.find((entry) => chosen.length === entry.employeeIds.length && chosen.every((id) => entry.employeeIds.includes(id)));
@@ -456,6 +458,7 @@ export async function manualAssignDispatchJob(
     input.branchId,
     localDateKey(job.start, job.timeZone),
     localDateKey(new Date(Date.parse(job.start) + 30 * 86_400_000).toISOString(), job.timeZone),
+    env,
   );
   const evaluation = await evaluate(job, employees, dispatchSettings(settingsRow), env);
   const candidate = evaluation.feasible.find(
@@ -646,6 +649,7 @@ export async function dispatchDashboard(
   db: D1Database,
   actor: AdminActor,
   branchId: string,
+  env: { TRAVEL_ORIGIN?: string } = {},
 ): Promise<Record<string, unknown>> {
   appointmentScope(actor, branchId);
   const settings = await loadDispatchSettings(db, branchId);
@@ -656,18 +660,27 @@ export async function dispatchDashboard(
     listDispatchJobs(db, branchId, { from: new Date().toISOString(), to: range.to, limit: 200 }),
     listDispatchDecisions(db, branchId, { limit: 30 }),
   ]);
+  const branchOrigin = (await branchTravelOrigin(db, branchId, env)).origin;
   const teamRows = await db
     .prepare(
-      `SELECT id, display_name, branch_id, status, is_bookable, is_solo, is_lead,
-              dispatch_services_json, dispatch_equipment_json, dispatch_transport_mode,
-              dispatch_can_drive, dispatch_vehicle_seats, dispatch_can_transport_equipment,
-              dispatch_max_weekly_hours, dispatch_overtime_approved, workdays, workday_start, workday_end,
-              dispatch_origin_address, dispatch_origin_lat, dispatch_origin_lng,
-              dispatch_alt_origin_address, dispatch_alt_origin_lat, dispatch_alt_origin_lng,
-              dispatch_notes
-       FROM team_members WHERE (branch_id = ? OR branch_id IS NULL) ORDER BY display_name`,
+      `SELECT tm.id, tm.display_name, tm.branch_id, tm.status, tm.is_bookable, tm.is_solo, tm.is_lead,
+              tm.dispatch_services_json, tm.dispatch_equipment_json, tm.dispatch_transport_mode,
+              tm.dispatch_can_drive, tm.dispatch_vehicle_seats, tm.dispatch_can_transport_equipment,
+              tm.dispatch_max_weekly_hours, tm.dispatch_overtime_approved, tm.workdays,
+              tm.workday_start, tm.workday_end,
+              tm.dispatch_origin_address, tm.dispatch_origin_lat, tm.dispatch_origin_lng,
+              tm.dispatch_alt_origin_address, tm.dispatch_alt_origin_lat, tm.dispatch_alt_origin_lng,
+              tm.dispatch_alt_origin_place_id, tm.dispatch_alt_origin_starts_at, tm.dispatch_alt_origin_ends_at,
+              tm.dispatch_personal_origin_eligible, tm.dispatch_preferred_origin,
+              tm.dispatch_address_verified_at, tm.dispatch_notes
+       FROM team_members tm
+       WHERE tm.branch_id = ? OR EXISTS (
+         SELECT 1 FROM team_member_branches mb
+         WHERE mb.team_member_id = tm.id AND mb.branch_id = ?
+       )
+       ORDER BY tm.display_name`,
     )
-    .bind(branchId)
+    .bind(branchId, branchId)
     .all<Record<string, unknown>>();
   const team = await Promise.all((teamRows.results ?? []).map(async (row) => {
     const role = Number(row.is_solo) === 1 ? 'solo' : Number(row.is_lead) === 1 ? 'lead' : 'helper';
@@ -678,12 +691,26 @@ export async function dispatchDashboard(
     try { equipment = JSON.parse(String(row.dispatch_equipment_json ?? '[]')) as string[]; } catch { equipment = []; }
     const workdays = String(row.workdays ?? '').split(',').map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6);
     const readiness: string[] = [];
+    const personalOrigin = row.dispatch_origin_lat !== null && row.dispatch_origin_lng !== null;
+    const altOrigin = row.dispatch_alt_origin_lat !== null && row.dispatch_alt_origin_lng !== null;
+    const preferred = row.dispatch_preferred_origin === 'branch' || row.dispatch_preferred_origin === 'alternate'
+      ? String(row.dispatch_preferred_origin)
+      : 'registered';
+    const personalEligible = row.dispatch_personal_origin_eligible === null || row.dispatch_personal_origin_eligible === undefined
+      ? true
+      : Number(row.dispatch_personal_origin_eligible) === 1;
+    const effectiveOriginConfigured =
+      preferred === 'branch'
+        ? Boolean(branchOrigin) || (personalEligible && personalOrigin)
+        : preferred === 'alternate'
+          ? altOrigin || personalOrigin || Boolean(branchOrigin)
+          : (personalEligible && personalOrigin) || Boolean(branchOrigin);
     if (String(row.status) !== 'active') readiness.push('employee_inactive');
     if (Number(row.is_bookable) !== 1) readiness.push('employee_not_bookable');
     if (services.length === 0) readiness.push('service_qualifications_missing');
     if (equipment.length === 0) readiness.push('equipment_qualifications_missing');
     if (String(row.dispatch_transport_mode ?? 'unknown') === 'unknown') readiness.push('transport_not_configured');
-    if (row.dispatch_origin_lat === null || row.dispatch_origin_lng === null) readiness.push('dispatch_origin_missing');
+    if (!effectiveOriginConfigured) readiness.push('dispatch_origin_missing');
     if (workdays.length === 0) readiness.push('availability_missing');
     if (!onboarding.satisfied) readiness.push('onboarding_requirements_missing');
     return ({
@@ -703,13 +730,19 @@ export async function dispatchDashboard(
     workdayStart: String(row.workday_start ?? '07:00'),
     workdayEnd: String(row.workday_end ?? '18:00'),
     overtimeApproved: Number(row.dispatch_overtime_approved) === 1,
-    originConfigured: row.dispatch_origin_lat !== null && row.dispatch_origin_lng !== null,
+    originConfigured: effectiveOriginConfigured,
     originAddress: actor.role === 'owner' ? row.dispatch_origin_address : '',
     originLat: actor.role === 'owner' ? row.dispatch_origin_lat : null,
     originLng: actor.role === 'owner' ? row.dispatch_origin_lng : null,
     altOriginAddress: actor.role === 'owner' ? row.dispatch_alt_origin_address : '',
     altOriginLat: actor.role === 'owner' ? row.dispatch_alt_origin_lat : null,
     altOriginLng: actor.role === 'owner' ? row.dispatch_alt_origin_lng : null,
+    altOriginPlaceId: actor.role === 'owner' ? row.dispatch_alt_origin_place_id ?? '' : '',
+    altOriginStartsAt: actor.role === 'owner' ? row.dispatch_alt_origin_starts_at ?? null : null,
+    altOriginEndsAt: actor.role === 'owner' ? row.dispatch_alt_origin_ends_at ?? null : null,
+    personalOriginEligible: personalEligible,
+    preferredOrigin: preferred,
+    addressVerifiedAt: actor.role === 'owner' ? row.dispatch_address_verified_at ?? null : null,
     notes: actor.role === 'owner' ? row.dispatch_notes : '',
     readiness,
     onboarding: { satisfied: onboarding.satisfied, bundleCode: onboarding.bundleCode, missing: onboarding.missing.map((entry) => entry.title) },

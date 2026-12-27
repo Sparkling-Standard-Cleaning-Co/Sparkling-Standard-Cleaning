@@ -33,7 +33,14 @@ export async function listEmployeeProfiles(
   db: D1Database,
   actor: AdminActor,
 ): Promise<Array<Record<string, unknown>>> {
-  const scope = scoped(actor, 't.branch_id');
+  const scope = actor.role === 'owner'
+    ? { sql: '', bind: [] as unknown[] }
+    : actor.branchId
+      ? {
+          sql: ' AND (t.branch_id = ? OR EXISTS (SELECT 1 FROM team_member_branches mb WHERE mb.team_member_id = t.id AND mb.branch_id = ?))',
+          bind: [actor.branchId, actor.branchId] as unknown[],
+        }
+      : { sql: ' AND 1 = 0', bind: [] as unknown[] };
   const rows = await db
     .prepare(
       `SELECT t.*,
@@ -44,7 +51,32 @@ export async function listEmployeeProfiles(
     )
     .bind(...scope.bind)
     .all<Record<string, unknown>>();
-  return rows.results ?? [];
+  const profiles = rows.results ?? [];
+  if (profiles.length === 0) return profiles;
+  const ids = profiles.map((row) => String(row.id ?? '')).filter(Boolean);
+  const placeholders = ids.map(() => '?').join(',');
+  let memberships: Array<{ team_member_id: string; branch_id: string }> = [];
+  try {
+    const result = await db
+      .prepare(
+        `SELECT team_member_id, branch_id FROM team_member_branches
+         WHERE team_member_id IN (${placeholders})`,
+      )
+      .bind(...ids)
+      .all<{ team_member_id: string; branch_id: string }>();
+    memberships = result.results ?? [];
+  } catch {
+    memberships = [];
+  }
+  return profiles.map((profile) => {
+    const branchIds = memberships
+      .filter((entry) => entry.team_member_id === profile.id)
+      .map((entry) => entry.branch_id);
+    if (profile.branch_id && !branchIds.includes(String(profile.branch_id))) {
+      branchIds.push(String(profile.branch_id));
+    }
+    return { ...profile, branch_ids: branchIds };
+  });
 }
 
 export async function updateEmployeeProfile(
@@ -122,6 +154,29 @@ export async function updateEmployeeProfile(
       teamMemberId,
     )
     .run();
+  // Multi-branch assignment uses the existing employee identity. Owners may
+  // assign any approved branch; managers stay within their own branch scope.
+  const requestedBranchesRaw = input.branchIds;
+  if (requestedBranchesRaw !== undefined) {
+    const requested = (Array.isArray(requestedBranchesRaw) ? requestedBranchesRaw : String(requestedBranchesRaw).split(','))
+      .map((value) => String(value).trim())
+      .filter((value): value is 'branch_pensacola' | 'branch_tampa' => value === 'branch_pensacola' || value === 'branch_tampa');
+    const branchIds = [...new Set([...requested, ...(branchId ? [branchId as 'branch_pensacola' | 'branch_tampa'] : [])])];
+    if (actor.role !== 'owner') {
+      if (!actor.branchId || branchIds.some((id) => id !== actor.branchId)) {
+        throw new AdminAuthError(403, 'branch_scope_denied');
+      }
+    }
+    if (branchIds.length > 0) {
+      await db.prepare('DELETE FROM team_member_branches WHERE team_member_id = ?').bind(teamMemberId).run();
+      for (const assignedBranch of branchIds) {
+        await db
+          .prepare('INSERT OR IGNORE INTO team_member_branches (team_member_id, branch_id) VALUES (?, ?)')
+          .bind(teamMemberId, assignedBranch)
+          .run();
+      }
+    }
+  }
   await audit(db, {
     actorUserId: actor.id,
     action: 'employee.profile_updated',

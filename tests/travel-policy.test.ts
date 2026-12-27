@@ -108,6 +108,14 @@ test('policy values can be overridden by context (owner tuning)', () => {
   assert.equal(result.travel.drivingTimeStatus, 'review_band');
 });
 
+test('a branch travel limit requires personal confirmation even when driving time is inside the general policy', () => {
+  const result = calculateEstimate(input(), context(routed(30, 24), { maxOneWayMiles: 20 }));
+  assert.equal(result.status, 'custom_confirmation_required');
+  assert.equal(result.travel.drivingTimeStatus, 'beyond');
+  assert.equal(result.travel.requiresManualConfirmation, true);
+  assert.match(result.travel.reason ?? '', /branch's current one-way travel limit is 20 miles/i);
+});
+
 // ── Preliminary vs verified travel ───────────────────────────────────────────
 
 test('a live provider route is marked verified travel', () => {

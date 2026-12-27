@@ -73,21 +73,22 @@ function branchDiagnostics(env: Env, branch: BranchSettings): Record<string, unk
       precedence: 'Saved branch calendar takes precedence over the environment value.',
     },
     origin: {
-      configured: Boolean(envOrigin || savedOrigin),
-      source: envOrigin ? 'environment' : savedOrigin ? 'branch_settings' : 'not_configured',
-      environmentVariable: 'TRAVEL_ORIGIN',
+      configured: savedOrigin || (branch.id === 'branch_pensacola' && Boolean(parsedEnv)),
+      source: savedOrigin ? 'branch_settings' : branch.id === 'branch_pensacola' && parsedEnv ? 'environment' : 'not_configured',
+      environmentVariable: branch.id === 'branch_tampa' ? 'not used (branch origin required)' : 'TRAVEL_ORIGIN (legacy fallback)',
       savedOriginConfigured: savedOrigin,
+      savedCoordinatesVerifiedAt: branch.originVerifiedAt ?? '',
       environmentConfigured: Boolean(envOrigin),
       savedMatchesEnvironment: originMatches,
       precedence:
-        'TRAVEL_ORIGIN in the server environment is authoritative for public booking travel; the saved branch origin is used for readiness and dispatch.',
+        'The saved branch dispatch origin is authoritative for public booking travel and dispatch. Legacy TRAVEL_ORIGIN is only a Pensacola fallback; Tampa Bay never uses the Pensacola environment origin.',
       warning:
-        envOrigin && savedOrigin && originMatches === false
-          ? 'Saved origin differs from TRAVEL_ORIGIN. Align before launch.'
-          : envOrigin && !savedOrigin
-            ? 'TRAVEL_ORIGIN is configured, but this branch has no saved origin for readiness.'
-            : !envOrigin && savedOrigin
-              ? 'Saved branch origin exists, but TRAVEL_ORIGIN is not configured.'
+        !savedOrigin && branch.id === 'branch_pensacola' && parsedEnv
+          ? 'Using legacy TRAVEL_ORIGIN fallback for Pensacola. Save a verified branch origin.'
+          : !savedOrigin
+            ? 'No saved branch operating origin is configured.'
+            : branch.id === 'branch_pensacola' && envOrigin && originMatches === false
+              ? 'Saved Pensacola origin differs from legacy TRAVEL_ORIGIN; the saved branch origin is authoritative.'
               : '',
     },
   };
@@ -133,7 +134,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     const branchRows = await Promise.all(
       branches.map(async (branch) => ({
         ...branchDiagnostics(context.env, branch),
-        readiness: await branchOperationalReadiness(db, branch),
+        readiness: await branchOperationalReadiness(db, branch, context.env),
       })),
     );
     const retentionRows = retention.results ?? [];

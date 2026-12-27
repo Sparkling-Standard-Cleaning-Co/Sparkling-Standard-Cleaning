@@ -63,14 +63,7 @@ class TestD1 implements D1Database {
 
 function freshDb(): TestD1 {
   const db = new TestD1();
-  for (const file of [
-    '0001_operational_foundation.sql',
-    '0002_admin_security_and_seeds.sql',
-    '0026_pricing_control.sql',
-    '0040_branch_topology.sql',
-    '0042_branch_origins.sql',
-    '0055_branch_calendars_reviews.sql',
-  ]) {
+  for (const file of fs.readdirSync(path.join(process.cwd(), 'migrations')).filter((name) => name.endsWith('.sql')).sort()) {
     db.raw.exec(fs.readFileSync(path.join(process.cwd(), 'migrations', file), 'utf8'));
   }
   return db;

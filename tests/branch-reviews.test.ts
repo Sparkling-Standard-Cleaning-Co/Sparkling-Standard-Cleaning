@@ -31,8 +31,10 @@ test('branch resolution uses the service ZIP and never defaults an unknown area 
   assert.equal(tampa.branch?.id, 'branch_tampa');
   assert.equal(tampa.reason, 'matched_zip');
 
-  const springHill = await resolveServiceBranchStrict(null, { zip: '34609' });
-  assert.equal(springHill.branch?.id, 'branch_tampa');
+  const portRichey = await resolveServiceBranchStrict(null, { zip: '34668' });
+  assert.equal(portRichey.branch?.id, 'branch_tampa');
+  const hernandoOnly = await resolveServiceBranchStrict(null, { zip: '34609' });
+  assert.equal(hernandoOnly.branch, null, 'unapproved Hernando County ZIP is excluded');
 
   const stPetersburg = await resolveServiceBranchStrict(null, { zip: '33701' });
   assert.equal(stPetersburg.branch?.id, 'branch_tampa');

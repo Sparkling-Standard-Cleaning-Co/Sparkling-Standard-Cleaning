@@ -6,6 +6,7 @@ import {
 } from '../src/lib/env/preview-e2e.ts';
 import {
   applyCareersBranchVisibility,
+  applyTampaPageVisibility,
   applyTampaVisibility,
   isCareersPublicPath,
   isProductionPublicHost,
@@ -44,10 +45,33 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const url = new URL(context.request.url);
   if (isProductionPublicHost(url.hostname)) {
     const tampaEnabled = await tampaPubliclyEnabled(context.env.DB);
-    if (isTampaPublicPath(url.pathname) && !tampaEnabled) {
-      return new Response('<!doctype html><title>Page not available</title><h1>Page not available</h1><p>This service area is not currently published.</p>', {
-        status: 404,
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' },
+    if (isTampaPublicPath(url.pathname)) {
+      const response = await context.next();
+      if (!tampaEnabled) {
+        return new Response(response.body, {
+          status: response.status,
+          headers: { ...Object.fromEntries(response.headers), 'Cache-Control': 'no-store' },
+        });
+      }
+      const html = await response.text();
+      return new Response(applyTampaPageVisibility(html, true), {
+        status: response.status,
+        headers: { ...Object.fromEntries(response.headers), 'Cache-Control': 'no-store' },
+      });
+    }
+    if (url.pathname === '/sitemap-0.xml') {
+      const response = await context.next();
+      if (!tampaEnabled) return response;
+      let xml = await response.text();
+      if (!xml.includes('/locations/tampa-bay/')) {
+        xml = xml.replace(
+          '</urlset>',
+          '<url><loc>https://sparkling-standard.com/locations/tampa-bay/</loc></url></urlset>',
+        );
+      }
+      return new Response(xml, {
+        status: response.status,
+        headers: { ...Object.fromEntries(response.headers), 'Cache-Control': 'no-store' },
       });
     }
     if (url.pathname === '/service-area/' || url.pathname === '/service-area') {

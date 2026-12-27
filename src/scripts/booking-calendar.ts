@@ -159,7 +159,9 @@ export function initBookingCalendar(
   onChange?: (selection: BookingCalendarSelection | null) => void,
   hooks: BookingCalendarHooks = {},
 ): BookingCalendarHandle | null {
-  const timeZone = root.dataset.timezone || 'America/Chicago';
+  let timeZone = root.dataset.timezone || 'America/Chicago';
+  const zoneLabel = (zone: string | undefined): string =>
+    zone === 'America/New_York' ? 'Eastern Time' : 'Central Time';
   const maxAdvance = Math.max(1, Number(root.dataset.maxAdvance) || 60);
   const grid = root.querySelector<HTMLElement>('[data-calendar-grid]');
   const monthEl = root.querySelector<HTMLElement>('[data-calendar-month]');
@@ -189,8 +191,8 @@ export function initBookingCalendar(
   const gridEl: HTMLElement = grid;
   const monthLabelEl: HTMLElement = monthEl;
 
-  const today = localDateKey(new Date(), timeZone);
-  const latest = addDays(today, maxAdvance);
+  let today = localDateKey(new Date(), timeZone);
+  let latest = addDays(today, maxAdvance);
   let context: BookingContext = {};
   const firstBookingDate = addDays(today, 1);
   const initialMonth = firstBookingDate.slice(0, 7);
@@ -540,6 +542,8 @@ export function initBookingCalendar(
         ok?: boolean;
         enabled?: boolean;
         reason?: string;
+        timeZone?: string;
+        timeZoneLabel?: string;
         slots?: Slot[];
       };
       if (!response.ok || data.ok !== true || data.enabled !== true) {
@@ -550,6 +554,8 @@ export function initBookingCalendar(
             'This address is outside the standard online booking area. Request a reservation and our team will review travel and availability with you.',
           branch_not_bookable:
             'Online booking is not open for this branch yet. Request a reservation and our team will follow up.',
+          outside_travel_limit:
+            'This address is beyond the current online travel range for this branch. Request a reservation and our team will review travel personally.',
           booking_not_enabled:
             'Online booking is temporarily unavailable. Choose a preferred start below, or request a reservation and our team will confirm your appointment personally.',
           no_public_start_window:
@@ -579,9 +585,13 @@ export function initBookingCalendar(
       }
       availableSlots = data.slots ?? [];
       liveAvailability = true;
+      if (data.timeZone) {
+        timeZone = data.timeZone;
+        root.dataset.timezone = data.timeZone;
+      }
       if (timeNote) {
         timeNote.textContent =
-          'Live times from the Sparkling Standard booking calendar in Central Time.';
+          `Live times from the Sparkling Standard booking calendar in ${data.timeZoneLabel ?? zoneLabel(data.timeZone)}.`;
       }
       if (availableSlots.length === 0) {
         if (emptyEl) emptyEl.hidden = false;
@@ -617,6 +627,9 @@ export function initBookingCalendar(
     }
     if (reason === 'branch_not_bookable') {
       return 'Online booking is not open for this branch yet. Choose a preferred date and time and our team will follow up.';
+    }
+    if (reason === 'outside_travel_limit') {
+      return 'This address is beyond the current online travel range for this branch. Choose a preferred date and time and our team will review travel personally.';
     }
     if (reason === 'rate_limited') {
       return 'Too many availability checks were made in a short period. Wait a moment and press Retry availability; your answers are preserved.';
@@ -675,6 +688,8 @@ export function initBookingCalendar(
         ok?: boolean;
         enabled?: boolean;
         reason?: string;
+        timeZone?: string;
+        timeZoneLabel?: string;
         days?: MonthDay[];
       };
       if (!response.ok || data.ok !== true || data.enabled !== true || !Array.isArray(data.days)) {
@@ -692,6 +707,19 @@ export function initBookingCalendar(
       const days = data.days.filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day.date));
       monthCache.set(key, { at: Date.now(), days });
       monthDays = new Map(days.map((day) => [day.date, day]));
+      if (data.timeZone && data.timeZone !== timeZone) {
+        timeZone = data.timeZone;
+        root.dataset.timezone = data.timeZone;
+        const refreshedToday = localDateKey(new Date(), timeZone);
+        if (refreshedToday !== today) {
+          today = refreshedToday;
+          latest = addDays(today, maxAdvance);
+        }
+      }
+      if (timeNote && data.timeZoneLabel) {
+        timeNote.textContent =
+          `Live times from the Sparkling Standard booking calendar in ${data.timeZoneLabel}.`;
+      }
       monthErrorReason = '';
       monthState = 'ready';
       if (retryButton) retryButton.hidden = true;

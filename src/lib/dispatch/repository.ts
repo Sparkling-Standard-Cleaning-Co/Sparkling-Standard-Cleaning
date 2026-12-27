@@ -1,5 +1,6 @@
 ﻿import type { D1Database } from '../admin/d1.ts';
 import { branchConfig } from '../../config/branches.ts';
+import { branchTravelOrigin } from '../branches/operations.ts';
 import {
   DEFAULT_DISPATCH_SETTINGS,
   requiredEquipmentForService,
@@ -193,26 +194,37 @@ export async function loadDispatchEmployees(
   branchId: string,
   from: string,
   to: string,
+  env: { TRAVEL_ORIGIN?: string } = {},
 ): Promise<DispatchEmployee[]> {
+  const branchOrigin = (await branchTravelOrigin(db, branchId, env)).origin as DispatchLatLng | null;
   const rows = await db
     .prepare(
-      `SELECT id, branch_id, display_name, status, is_bookable, is_solo, is_lead,
-              workdays, workday_start, workday_end, pay_rate_regular_cents, pay_rate_lead_cents,
-              pay_rate_solo_cents, default_rate_type, dispatch_services_json, dispatch_equipment_json,
-              dispatch_transport_mode, dispatch_can_drive, dispatch_vehicle_seats,
-              dispatch_can_transport_equipment, dispatch_max_weekly_hours, dispatch_overtime_approved,
-              dispatch_origin_lat, dispatch_origin_lng
-       FROM team_members
-       WHERE status = 'active' AND is_bookable = 1 AND (branch_id = ? OR branch_id IS NULL)
-       ORDER BY display_name`,
+      `SELECT tm.id, tm.branch_id, tm.display_name, tm.status, tm.is_bookable, tm.is_solo, tm.is_lead,
+              tm.workdays, tm.workday_start, tm.workday_end, tm.pay_rate_regular_cents,
+              tm.pay_rate_lead_cents, tm.pay_rate_solo_cents, tm.default_rate_type,
+              tm.dispatch_services_json, tm.dispatch_equipment_json,
+              tm.dispatch_transport_mode, tm.dispatch_can_drive, tm.dispatch_vehicle_seats,
+              tm.dispatch_can_transport_equipment, tm.dispatch_max_weekly_hours,
+              tm.dispatch_overtime_approved, tm.dispatch_origin_lat, tm.dispatch_origin_lng,
+              tm.dispatch_alt_origin_lat, tm.dispatch_alt_origin_lng,
+              tm.dispatch_alt_origin_starts_at, tm.dispatch_alt_origin_ends_at,
+              tm.dispatch_personal_origin_eligible, tm.dispatch_preferred_origin,
+              tm.dispatch_address_verified_at
+       FROM team_members tm
+       WHERE tm.status = 'active' AND tm.is_bookable = 1
+         AND (tm.branch_id = ? OR EXISTS (
+           SELECT 1 FROM team_member_branches mb
+           WHERE mb.team_member_id = tm.id AND mb.branch_id = ?
+         ))
+       ORDER BY tm.display_name`,
     )
-    .bind(branchId)
+    .bind(branchId, branchId)
     .all<Record<string, unknown>>();
   const employees = rows.results ?? [];
   if (employees.length === 0) return [];
   const ids = employees.map((row) => text(row.id, 100));
   const placeholders = ids.map(() => '?').join(',');
-  const [shiftRows, timeOffRows, weeklyRows, historyRows] = await Promise.all([
+  const [shiftRows, timeOffRows, weeklyRows, historyRows, membershipRows] = await Promise.all([
     db
       .prepare(
         `SELECT team_member_id, work_date, start_time, end_time, available
@@ -250,7 +262,24 @@ export async function loadDispatchEmployees(
       )
       .bind(...ids, new Date(Date.now() - 365 * 86_400_000).toISOString(), new Date().toISOString())
       .all<Record<string, unknown>>(),
+    db
+      .prepare(
+        `SELECT team_member_id, branch_id FROM team_member_branches
+         WHERE team_member_id IN (${placeholders})`,
+      )
+      .bind(...ids)
+      .all<Record<string, unknown>>()
+      .catch(() => ({ results: [] as Record<string, unknown>[] })),
   ]);
+  const memberships = new Map<string, string[]>();
+  for (const row of membershipRows.results ?? []) {
+    const memberId = text(row.team_member_id, 100);
+    const membershipBranch = text(row.branch_id, 80);
+    if (!memberId || !membershipBranch) continue;
+    const current = memberships.get(memberId) ?? [];
+    if (!current.includes(membershipBranch)) current.push(membershipBranch);
+    memberships.set(memberId, current);
+  }
   const shifts = new Map<string, DispatchEmployee['shiftOverrides']>();
   for (const row of shiftRows.results ?? []) {
     const id = text(row.team_member_id, 100);
@@ -293,10 +322,28 @@ export async function loadDispatchEmployees(
       : rateType === 'lead'
         ? numberValue(row.pay_rate_lead_cents, 0)
         : numberValue(row.pay_rate_regular_cents, 0);
+    const personalOrigin = coordinates(row.dispatch_origin_lat, row.dispatch_origin_lng);
+    const altOrigin = coordinates(row.dispatch_alt_origin_lat, row.dispatch_alt_origin_lng);
+    const personalEligible = row.dispatch_personal_origin_eligible === null || row.dispatch_personal_origin_eligible === undefined
+      ? true
+      : bool(row.dispatch_personal_origin_eligible);
+    const preferredRaw = text(row.dispatch_preferred_origin, 20);
+    const preferredOrigin = preferredRaw === 'branch' || preferredRaw === 'alternate' ? preferredRaw : 'registered';
+    const baseOrigin = preferredOrigin === 'branch'
+      ? branchOrigin ?? (personalEligible ? personalOrigin : null)
+      : preferredOrigin === 'alternate'
+        ? altOrigin ?? personalOrigin ?? branchOrigin
+        : personalEligible && personalOrigin
+          ? personalOrigin
+          : branchOrigin;
+    const primaryBranch = text(row.branch_id, 80) || null;
+    const branchIds = memberships.get(id) ?? [];
+    if (primaryBranch && !branchIds.includes(primaryBranch)) branchIds.push(primaryBranch);
     return {
       id,
       name: text(row.display_name, 120) || id,
-      branchId: text(row.branch_id, 80) || null,
+      branchId: primaryBranch,
+      branchIds,
       status: row.status === 'active' ? 'active' : 'inactive',
       bookable: bool(row.is_bookable),
       isSolo,
@@ -309,7 +356,11 @@ export async function loadDispatchEmployees(
       canDrive: bool(row.dispatch_can_drive),
       seats: Math.max(0, Math.round(numberValue(row.dispatch_vehicle_seats, 0))),
       canTransportEquipment: bool(row.dispatch_can_transport_equipment),
-      origin: coordinates(row.dispatch_origin_lat, row.dispatch_origin_lng),
+      origin: baseOrigin,
+      alternateOrigin: altOrigin,
+      altStartsAt: text(row.dispatch_alt_origin_starts_at, 40) || null,
+      altEndsAt: text(row.dispatch_alt_origin_ends_at, 40) || null,
+      preferredOrigin,
       shiftOverrides: shifts.get(id) ?? [],
       timeOff: timeOff.get(id) ?? [],
       workdays: text(row.workdays, 40).split(',').map(Number).filter((day) => Number.isInteger(day) && day >= 0 && day <= 6),
@@ -358,7 +409,6 @@ function timelineFromRows(rows: Array<Record<string, unknown>>): Record<string, 
 
 async function timelineRows(
   db: D1Database,
-  branchId: string,
   from: string,
   to: string,
   excludeAppointmentId = '',
@@ -369,11 +419,11 @@ async function timelineRows(
        FROM appointments a
        JOIN appointment_resources ar ON ar.appointment_id = a.id
        LEFT JOIN properties p ON p.id = a.property_id
-       WHERE a.branch_id = ? AND a.status IN ('pending','confirmed','in_progress')
-         AND a.id <> ? AND a.start_at < ? AND a.end_at > ?
+       WHERE a.id <> ? AND a.status IN ('pending','confirmed','in_progress')
+         AND a.start_at < ? AND a.end_at > ?
        ORDER BY a.start_at`,
     )
-    .bind(branchId, excludeAppointmentId, to, from)
+    .bind(excludeAppointmentId, to, from)
     .all<Record<string, unknown>>();
   return result.results ?? [];
 }
@@ -403,7 +453,7 @@ export async function loadDispatchJob(
   const start = text(row.start_at, 40);
   const dayStart = new Date(Date.parse(start) - 6 * 60 * 60_000).toISOString();
   const dayEnd = new Date(Date.parse(start) + 30 * 60 * 60_000).toISOString();
-  const timeline = timelineFromRows(await timelineRows(db, branchId, dayStart, dayEnd, appointmentId));
+  const timeline = timelineFromRows(await timelineRows(db, dayStart, dayEnd, appointmentId));
   const serviceCode = serviceCodeFor(row);
   return {
     id: text(row.id, 100),
@@ -589,6 +639,14 @@ export async function saveTeamDispatchProfile(
     : 'unknown';
   const originLat = Number(input.originLat);
   const originLng = Number(input.originLng);
+  const preferredOrigin = ['branch', 'registered', 'alternate'].includes(String(input.preferredOrigin))
+    ? String(input.preferredOrigin)
+    : 'registered';
+  const personalOriginEligible = input.personalOriginEligible === undefined
+    ? 1
+    : input.personalOriginEligible === true || input.personalOriginEligible === 'true' || input.personalOriginEligible === 1
+      ? 1
+      : 0;
   await db
     .prepare(
       `UPDATE team_members SET
@@ -598,7 +656,10 @@ export async function saveTeamDispatchProfile(
          dispatch_origin_address = ?, dispatch_origin_lat = ?, dispatch_origin_lng = ?,
          dispatch_origin_place_id = ?, dispatch_alt_origin_address = ?, dispatch_alt_origin_lat = ?,
          dispatch_alt_origin_lng = ?, dispatch_alt_origin_place_id = ?,
-         dispatch_alt_origin_starts_at = ?, dispatch_alt_origin_ends_at = ?, dispatch_notes = ?,
+         dispatch_alt_origin_starts_at = ?, dispatch_alt_origin_ends_at = ?,
+         dispatch_personal_origin_eligible = ?, dispatch_preferred_origin = ?,
+         dispatch_address_verified_at = CASE WHEN ? IS NOT NULL AND ? IS NOT NULL THEN COALESCE(dispatch_address_verified_at, CURRENT_TIMESTAMP) ELSE dispatch_address_verified_at END,
+         dispatch_notes = ?,
          workdays = ?, workday_start = ?, workday_end = ?, updated_at = ?
        WHERE id = ?`,
     )
@@ -621,6 +682,10 @@ export async function saveTeamDispatchProfile(
       text(input.altOriginPlaceId, 200),
       text(input.altOriginStartsAt, 40) || null,
       text(input.altOriginEndsAt, 40) || null,
+      personalOriginEligible,
+      preferredOrigin,
+      Number.isFinite(originLat) && originLat !== 0 ? originLat : null,
+      Number.isFinite(originLng) && originLng !== 0 ? originLng : null,
       text(input.notes, 1000),
       input.workdays ? (Array.isArray(input.workdays) ? input.workdays.join(',') : String(input.workdays)) : '0,1,2,3,4,5,6',
       text(input.workdayStart, 5) || '07:00',

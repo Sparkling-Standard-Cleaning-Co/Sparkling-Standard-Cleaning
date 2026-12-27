@@ -35,7 +35,9 @@ test('the Tampa page is a polished inquiry page, not a booking or technical stat
     const response = await page.goto(BASE + '/locations/tampa-bay/', { waitUntil: 'load' });
     assert.equal(response?.status(), 200);
     const text = await page.locator('main').innerText();
-    assert.match(text, /Exceptional cleaning is coming to Tampa Bay/i);
+    assert.match(text, /Sparkling Standard cleaning in Tampa Bay/i);
+    assert.match(text, /Now accepting Tampa Bay inquiries/i);
+    assert.match(text, /Pasco, Pinellas and Hillsborough/i);
     assert.match(text, /residential and commercial/i);
     assert.match(text, /inquiry, not a confirmed appointment/i);
     assert.doesNotMatch(text, /Google Business Profile/i);

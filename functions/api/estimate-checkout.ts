@@ -60,7 +60,9 @@ import {
   type LedgerBucket,
   type PaymentStorageEnv,
 } from '../../src/lib/payments/ledger.ts';
-import { parseLatLng, resolveRoute } from '../../src/lib/travel/server-routing.ts';
+import { resolveRoute, type LatLng } from '../../src/lib/travel/server-routing.ts';
+import { resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
+import { branchTravelOrigin } from '../../src/lib/branches/operations.ts';
 import { recurringSchedulingEnabled } from '../../src/lib/booking/recurring-gate.ts';
 import { legalTerms } from '../../src/config/legal.ts';
 import { customerEmailProblem, normalizeCustomerEmail } from '../../src/lib/forms/contact-email.ts';
@@ -329,7 +331,7 @@ async function authoritativeHoldId(
   fields: Record<string, string>,
   env: Env,
 ): Promise<
-  | { ok: true; holdId: string; expiresAt: string; start: string; end: string }
+  | { ok: true; holdId: string; expiresAt: string; start: string; end: string; branchId: string | null }
   | { ok: false; error: string }
 > {
   const holdId = (fields.booking_hold_id ?? '').trim();
@@ -358,7 +360,7 @@ async function authoritativeHoldId(
   // outlive the reserved slot. This is a small extension of the normal hold.
   const expiresAt = new Date(Date.now() + 31 * 60_000).toISOString();
   await writeLedgerJson(store, holdKey(hold.id), { ...hold, expiresAt }).catch(() => undefined);
-  return { ok: true, holdId, expiresAt, start: hold.start, end: hold.end };
+  return { ok: true, holdId, expiresAt, start: hold.start, end: hold.end, branchId: hold.branchId ?? null };
 }
 export async function documentGateForCheckout(
   env: Env,
@@ -883,12 +885,13 @@ async function verifyFacilityPayment(
   fields: Record<string, string>,
   env: Env,
   pricingConfig: Awaited<ReturnType<typeof requestPricingConfig>>,
+  branchOrigin: LatLng | null,
 ): Promise<CandidateResult> {
   const quoted = Number(fields.quoted_price);
   if (!Number.isFinite(quoted) || quoted <= 0) return { ok: false, reason: 'quote_missing' };
   if ((fields.service_address ?? '').trim().length < 5) return { ok: false, reason: 'address_required' };
   const destination = await resolveServerDestination(fields, env).catch(() => null);
-  const origin = parseLatLng(env.TRAVEL_ORIGIN);
+  const origin = branchOrigin;
   if (!origin || !destination) return { ok: false, reason: 'route_unavailable' };
   if (destination.source !== 'address_geocode') return { ok: false, reason: 'quote_not_verified' };
   const route = await resolveRoute(env, origin, destination).catch(() => null);
@@ -981,11 +984,16 @@ async function verifyResidentialPayment(
   fields: Record<string, string>,
   env: Env,
   pricingConfig: Awaited<ReturnType<typeof requestPricingConfig>>,
+  branch: { id: string; origin: LatLng | null; travelLimitMiles: number },
 ): Promise<CandidateResult> {
   const quoted = Number(fields.quoted_price);
   if (!Number.isFinite(quoted) || quoted <= 0) return { ok: false, reason: 'quote_missing' };
 
-  const verification = await verifyReservationQuote(fields, env, Date.now(), pricingConfig);
+  const verification = await verifyReservationQuote(fields, env, Date.now(), pricingConfig, {
+    branchId: branch.id,
+    origin: branch.origin,
+    travelLimitMiles: branch.travelLimitMiles,
+  });
   if (verification.configMatch === 'mismatch') return { ok: false, reason: 'quote_stale' };
   if (verification.verifiedPrice === null) return { ok: false, reason: 'quote_not_verified' };
   if (verification.status === 'mismatch' || verification.status === 'unverifiable') {
@@ -1517,11 +1525,51 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
   fields.booking_slot_end = hold.end;
   fields.booking_hold_expires_at = hold.expiresAt;
 
-  const pricingConfig = await requestPricingConfig(env.DB);
+  const branchZip = (fields.zip ?? '').trim();
+  const branchResolution = await resolveServiceBranchStrict(env.DB ?? null, {
+    requestedBranchId: fields.branch_id ?? null,
+    zip: /^\d{5}/.test(branchZip) ? branchZip : null,
+    state: /^\d{5}/.test(branchZip) ? null : fields.address_state ?? null,
+  });
+  if (!branchResolution.branch) {
+    await recordCheckoutFailure(env, fields, 'service_area_inquiry_required', 'Service area could not be resolved.');
+    return json(
+      {
+        ok: false,
+        error: 'service_area_inquiry_required',
+        reason: branchResolution.reason,
+        message: 'This address is outside the current online service area. Please request a personal service-area review.',
+      },
+      409,
+    );
+  }
+  if (!branchResolution.branch.bookable) {
+    await recordCheckoutFailure(env, fields, 'branch_not_available', 'Branch is not bookable.');
+    return json(
+      {
+        ok: false,
+        error: 'branch_not_available',
+        branch: branchResolution.branch.id,
+        message: 'Online booking for this service area is not active yet. Please request a personal service-area review.',
+      },
+      409,
+    );
+  }
+  if (hold.branchId && hold.branchId !== branchResolution.branch.id) {
+    await recordCheckoutFailure(env, fields, 'booking_hold_mismatch', 'Booking hold belongs to another branch.');
+    return json({ ok: false, error: 'booking_hold_mismatch' }, 409);
+  }
+  fields.branch_id = branchResolution.branch.id;
+  const branchOrigin = (await branchTravelOrigin(env.DB ?? null, branchResolution.branch.id, env)).origin;
+  const pricingConfig = await requestPricingConfig(env.DB, branchResolution.branch.id);
   let candidate =
     fields.request_type === 'facility_estimate'
-      ? await verifyFacilityPayment(fields, env, pricingConfig)
-      : await verifyResidentialPayment(fields, env, pricingConfig);
+      ? await verifyFacilityPayment(fields, env, pricingConfig, branchOrigin)
+      : await verifyResidentialPayment(fields, env, pricingConfig, {
+          id: branchResolution.branch.id,
+          origin: branchOrigin,
+          travelLimitMiles: branchResolution.branch.travelLimitMiles,
+        });
 
   if (!candidate.ok) {
     await recordCheckoutFailure(
@@ -1546,7 +1594,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       code: promotionCode,
       cleaningAmountCents: promotionBaseCents,
       serviceType: candidate.serviceType,
-      branchId: 'branch_pensacola',
+      branchId: branchResolution.branch.id,
       frequency: fields.frequency ?? fields.ongoing_frequency ?? 'one_time',
       quoteReference: candidate.reference,
       holdId: fields.booking_hold_id ?? '',
