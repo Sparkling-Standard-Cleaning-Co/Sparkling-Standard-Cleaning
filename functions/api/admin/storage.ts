@@ -324,6 +324,21 @@ async function csv(
             JOIN document_templates t ON t.id = s.template_id
             WHERE 1=1{{BRANCH}} ORDER BY s.signed_at DESC LIMIT 5000`,
     },
+    consents: {
+      filename: 'consent-registry.csv',
+      column: 'c.primary_branch_id',
+      sql: `SELECT cc.id, cc.customer_id, cc.kind, cc.version, cc.accepted_at, cc.ip_hash
+            FROM customer_consents cc JOIN customers c ON c.id = cc.customer_id
+            WHERE c.source <> 'financial_system'{{BRANCH}} ORDER BY cc.accepted_at DESC LIMIT 10000`,
+    },
+    access_audit: {
+      filename: 'property-access-audit.csv',
+      column: 'c.primary_branch_id',
+      sql: `SELECT a.id, a.vault_id, a.property_id, a.customer_id, a.action, a.detail,
+                   a.actor_admin_user_id, a.actor_team_member_id, a.appointment_id, a.created_at
+            FROM property_access_audit a JOIN customers c ON c.id = a.customer_id
+            WHERE c.source <> 'financial_system'{{BRANCH}} ORDER BY a.created_at DESC LIMIT 10000`,
+    },
   };
   const query = definitions[kind];
   if (!query) throw new AdminAuthError(400, 'export_kind_invalid');

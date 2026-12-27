@@ -2497,3 +2497,8 @@
 .admin-workflow-steps { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 1rem; padding: 0; list-style: none; counter-reset: workflow-step; }
 .admin-workflow-steps li { counter-increment: workflow-step; display: inline-flex; align-items: center; gap: .35rem; padding: .25rem .55rem; border: 1px solid #eadfd3; border-radius: 999px; background: #fbf6ef; font-size: .74rem; color: #4d403b; }
 .admin-workflow-steps li::before { content: counter(workflow-step); display: inline-grid; place-items: center; width: 1.15rem; height: 1.15rem; border-radius: 50%; background: #8a4a52; color: #fff; font-size: .64rem; font-weight: 700; }
+/* Admin job photo review */
+.admin-job-photos { display: grid; gap: .7rem; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); margin: .5rem 0 1rem; }
+.admin-job-photo { margin: 0; border: 1px solid #eadfd3; border-radius: .65rem; padding: .5rem; background: #fbf6ef; display: grid; gap: .35rem; }
+.admin-job-photo img { width: 100%; height: auto; border-radius: .4rem; display: block; max-height: 16rem; object-fit: cover; }
+.admin-job-photo figcaption { font-size: .76rem; line-height: 1.35; }

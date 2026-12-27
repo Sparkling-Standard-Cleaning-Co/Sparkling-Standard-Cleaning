@@ -10,8 +10,10 @@ import { bookingConfig } from '../../../src/config/booking.ts';
 import { zonedTimeToUtc } from '../../../src/lib/booking/time.ts';
 import { classifyCheckoutSession } from '../../../src/lib/payments/checkout-inspection.ts';
 import {
+  alertEscalation,
   alertResolutionSuppresses,
   applyAlertAction,
+  incidentOwner,
   readAlertStates,
   type OperationalAlertAction,
 } from '../../../src/lib/admin/operational-alerts.ts';
@@ -59,6 +61,11 @@ interface AlertRecord {
   resolvedAt?: string | null;
   resolutionNote?: string;
   dismissedAt?: string | null;
+  escalated?: boolean;
+  escalationHours?: number | null;
+  escalationReason?: string;
+  ownerLabel?: string;
+  ownerRole?: string;
 }
 
 function stringOrNull(value: unknown): string | null {
@@ -735,6 +742,8 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       const reopenedAfterRead =
         state?.status === 'acknowledged' &&
         Boolean(state.acknowledged_at && input.lastSeen && String(input.lastSeen) > state.acknowledged_at);
+      const escalation = alertEscalation(state, nowMs);
+      const owner = incidentOwner(input.key, input.kind);
       alerts.push({
         ...input,
         status: previousClosed || reopenedAfterRead ? 'new' : state?.status ?? 'new',
@@ -742,6 +751,11 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         ...(state?.resolved_at ? { resolvedAt: state.resolved_at } : {}),
         ...(state?.resolution_note ? { resolutionNote: state.resolution_note } : {}),
         ...(state?.dismissed_at ? { dismissedAt: state.dismissed_at } : {}),
+        escalated: escalation.escalated,
+        escalationHours: escalation.staleHours,
+        escalationReason: escalation.reason,
+        ownerLabel: owner.label,
+        ownerRole: owner.role,
       });
     };
 
@@ -1096,8 +1110,25 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         updatedAt: state.updated_at,
       }));
 
+    const observability = {
+      openAlerts: alerts.length,
+      escalatedAlerts: alerts.filter((alert) => alert.escalated === true).length,
+      highSeverityAlerts: alerts.filter((alert) => alert.severity === 'high').length,
+      oldestAcknowledgedAt:
+        alerts
+          .map((alert) => alert.acknowledgedAt)
+          .filter((value): value is string => Boolean(value))
+          .sort()[0] ?? null,
+      workerVerified: workerStatus.verified === true,
+      bookingAvailabilityHealthy: availabilityAlerts.filter((alert) => alert.detail?.active === true || alert.detail?.active === 1).length === 0,
+      notificationFailures: failedNotifications,
+      paymentFailures: failedPaymentEvents,
+      note:
+        'Lightweight first-party observability from D1 operational records and scheduled probes. External APM/latency telemetry is not configured; use Cloudflare logs for raw request timings.',
+    };
     return json({
       ok: true,
+      observability,
       actor: { name: actor.name, role: actor.role, branchId: actor.branchId },
       counts: {
         customers,

@@ -36,6 +36,41 @@ export interface OperationalAlertState {
   last_seen_at: string | null;
 }
 
+export const ALERT_ACK_ESCALATION_HOURS = 24;
+
+export function alertEscalation(
+  state: Pick<OperationalAlertState, 'status' | 'acknowledged_at' | 'last_seen_at'> | undefined,
+  nowMs = Date.now(),
+): { escalated: boolean; staleHours: number | null; reason: string } {
+  if (!state || !['acknowledged', 'investigating'].includes(state.status)) {
+    return { escalated: false, staleHours: null, reason: '' };
+  }
+  const acknowledged = state.acknowledged_at ? Date.parse(state.acknowledged_at) : Number.NaN;
+  if (!Number.isFinite(acknowledged)) {
+    return { escalated: true, staleHours: null, reason: 'Acknowledged without a recorded time — review ownership and status.' };
+  }
+  const hours = Math.max(0, Math.round(((nowMs - acknowledged) / 3_600_000) * 10) / 10);
+  if (hours < ALERT_ACK_ESCALATION_HOURS) return { escalated: false, staleHours: hours, reason: '' };
+  return {
+    escalated: true,
+    staleHours: hours,
+    reason: `Acknowledged ${hours}h ago without resolution (auto-escalates after ${ALERT_ACK_ESCALATION_HOURS}h). Re-verify the condition or resolve with a note.`,
+  };
+}
+
+export function incidentOwner(alertKey: string, kind: string): { role: string; label: string } {
+  if (/^finance\.|^payments\.|^checkout\./.test(alertKey) || kind === 'payment' || kind === 'finance') {
+    return { role: 'finance', label: 'Finance administrator' };
+  }
+  if (/recurring|booking|availability|worker/.test(alertKey) || /booking|recurring|worker|schedule/.test(kind)) {
+    return { role: 'operations', label: 'Owner / operations' };
+  }
+  if (/lead|inquiry|communication|notification/.test(alertKey) || /lead|communication|notification/.test(kind)) {
+    return { role: 'sales', label: 'Owner / customer service' };
+  }
+  return { role: 'owner', label: 'Owner' };
+}
+
 const STATUS_BY_ACTION: Record<OperationalAlertAction, OperationalAlertState['status']> = {
   acknowledge: 'acknowledged',
   investigate: 'investigating',

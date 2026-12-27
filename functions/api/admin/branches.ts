@@ -25,8 +25,11 @@ import {
   calendarStatus,
   type GoogleCalendarEnv,
 } from '../../../src/lib/booking/google-calendar.ts';
+import { parseLatLng } from '../../../src/lib/travel/server-routing.ts';
 
-interface Env extends AdminDbEnv, GoogleCalendarEnv {}
+interface Env extends AdminDbEnv, GoogleCalendarEnv {
+  TRAVEL_ORIGIN?: string;
+}
 
 function maskCalendarId(value: string): string {
   const id = value.trim();
@@ -54,6 +57,51 @@ function calendarBinding(env: GoogleCalendarEnv, branch: BranchSettings): Record
     savedName: branch.calendarName || '',
     effectiveHint: maskCalendarId(effective),
     savedValueMatchesEnvironment: Boolean(saved && envValue && saved === envValue),
+  };
+}
+
+function originBinding(env: Env, branch: BranchSettings): Record<string, unknown> {
+  const envOrigin = (env.TRAVEL_ORIGIN ?? '').trim();
+  const parsedEnv = parseLatLng(envOrigin);
+  const saved = branch.originLat !== null && branch.originLng !== null;
+  const matches =
+    saved && parsedEnv
+      ? Math.abs(Number(branch.originLat) - parsedEnv.lat) < 0.0005 &&
+        Math.abs(Number(branch.originLng) - parsedEnv.lng) < 0.0005
+      : null;
+  const effectiveSource = envOrigin ? 'environment' : saved ? 'branch_settings' : 'not_configured';
+  return {
+    configured: Boolean(envOrigin || saved),
+    source: effectiveSource,
+    environmentVariable: 'TRAVEL_ORIGIN',
+    savedOriginConfigured: saved,
+    savedAddress: branch.originAddress || '',
+    environmentConfigured: Boolean(envOrigin),
+    savedMatchesEnvironment: matches,
+    publicBookingPrecedence:
+      'TRAVEL_ORIGIN in the server environment is authoritative for public booking travel and routing. The saved branch origin supports readiness and dispatch and does not silently replace the environment value.',
+    warning:
+      envOrigin && saved && matches === false
+        ? 'Saved branch origin and TRAVEL_ORIGIN differ. Admin readiness reflects the saved origin while public travel uses TRAVEL_ORIGIN; align them before launch.'
+        : envOrigin && !saved
+          ? 'TRAVEL_ORIGIN is configured but this branch has no saved origin for readiness.'
+          : !envOrigin && saved
+            ? 'Saved branch origin exists, but TRAVEL_ORIGIN is not configured in this deployment.'
+            : '',
+  };
+}
+
+function configDiagnostics(env: Env, branch: BranchSettings): Record<string, unknown> {
+  const calendar = calendarBinding(env, branch);
+  const origin = originBinding(env, branch);
+  return {
+    calendar,
+    origin,
+    notes: [
+      'Calendar effective source: saved branch calendar takes precedence over the environment variable when present.',
+      'Origin effective source: TRAVEL_ORIGIN in the server environment is authoritative for public booking; saved branch origin is used for readiness and dispatch.',
+      'No environment values are displayed in full.',
+    ],
   };
 }
 
@@ -109,6 +157,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         ...branch,
         readiness: await branchOperationalReadiness(db, branch),
         calendarBinding: calendarBinding(context.env, branch),
+        configDiagnostics: configDiagnostics(context.env, branch),
       })),
     );
     return json({ ok: true, actor: { role: actor.role, branchId: actor.branchId }, branches });
@@ -148,6 +197,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         ...branch,
         readiness: await branchOperationalReadiness(db, branch),
         calendarBinding: calendarBinding(context.env, branch),
+        configDiagnostics: configDiagnostics(context.env, branch),
       })),
     );
     return json({
@@ -156,6 +206,7 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         ...saved,
         readiness: await branchOperationalReadiness(db, saved),
         calendarBinding: calendarBinding(context.env, saved),
+        configDiagnostics: configDiagnostics(context.env, saved),
       },
       branches,
     });

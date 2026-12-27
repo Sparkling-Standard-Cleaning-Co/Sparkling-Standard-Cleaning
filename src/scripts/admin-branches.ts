@@ -45,6 +45,19 @@ interface BranchSettings {
     effectiveHint: string;
     savedValueMatchesEnvironment: boolean;
   };
+  configDiagnostics?: {
+    origin?: {
+      configured: boolean;
+      source: string;
+      environmentVariable: string;
+      savedOriginConfigured: boolean;
+      savedAddress: string;
+      environmentConfigured: boolean;
+      savedMatchesEnvironment: boolean | null;
+      publicBookingPrecedence: string;
+      warning: string;
+    };
+  };
   readiness?: {
     ready: boolean;
     blockers: string[];
@@ -148,13 +161,26 @@ function renderCalendarBinding(branch: BranchSettings): void {
     : binding.source === 'environment'
       ? 'Server environment variable'
       : 'Not configured';
+  const origin = branch.configDiagnostics?.origin;
+  const originSource = origin
+    ? origin.source === 'environment'
+      ? 'Server environment (TRAVEL_ORIGIN)'
+      : origin.source === 'branch_settings'
+        ? 'Saved branch origin only (environment not configured)'
+        : 'Not configured'
+    : 'Status unavailable';
   target.innerHTML = `<dl class="admin-definition">
-    <dt>Effective source</dt><dd>${esc(source)}</dd>
-    <dt>Environment variable</dt><dd>${esc(binding.environmentVariable)}</dd>
+    <dt>Calendar effective source</dt><dd>${esc(source)}</dd>
+    <dt>Calendar environment variable</dt><dd>${esc(binding.environmentVariable)}</dd>
     <dt>Saved calendar name</dt><dd>${esc(binding.savedName || 'Not saved on this branch')}</dd>
     <dt>Effective calendar</dt><dd>${esc(binding.effectiveHint || 'Not configured')}</dd>
-    <dt>Saved value matches environment</dt><dd>${binding.configured && binding.source === 'branch_settings' ? (binding.savedValueMatchesEnvironment ? 'Yes' : 'No — branch setting overrides the environment') : 'Not applicable'}</dd>
-  </dl>`;
+    <dt>Saved calendar matches environment</dt><dd>${binding.configured && binding.source === 'branch_settings' ? (binding.savedValueMatchesEnvironment ? 'Yes' : 'No — branch setting overrides the environment') : 'Not applicable'}</dd>
+    <dt>Public booking origin source</dt><dd>${esc(originSource)}</dd>
+    <dt>Saved operating origin</dt><dd>${origin?.savedOriginConfigured ? esc(origin.savedAddress || 'Saved coordinates') : 'Not saved on this branch'}</dd>
+    <dt>Saved origin matches environment</dt><dd>${origin?.savedMatchesEnvironment === null || origin?.savedMatchesEnvironment === undefined ? 'Not comparable' : origin.savedMatchesEnvironment ? 'Yes' : 'No — values differ'}</dd>
+  </dl>
+  ${origin?.publicBookingPrecedence ? `<p class="admin-muted">${esc(origin.publicBookingPrecedence)}</p>` : ''}
+  ${origin?.warning ? `<p class="admin-warning">${esc(origin.warning)}</p>` : ''}`;
 }
 
 function fillForm(): void {

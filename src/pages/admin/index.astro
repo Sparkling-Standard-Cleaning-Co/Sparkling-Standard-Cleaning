@@ -1850,6 +1850,8 @@ import {
                 <button class="btn btn--secondary btn--small" type="button" data-admin-export="appointments">Appointments</button>
                 <button class="btn btn--secondary btn--small" type="button" data-admin-export="invoices">Invoices</button>
                 <button class="btn btn--secondary btn--small" type="button" data-admin-export="signatures">Signing evidence</button>
+                <button class="btn btn--ghost btn--small" type="button" data-admin-export="consents">Consent registry</button>
+                <button class="btn btn--ghost btn--small" type="button" data-admin-export="access_audit">Property access audit</button>
               </div>
               <p class="admin-muted">Exports are generated on demand, owner-authenticated, never cached and audit-recorded. Signing evidence includes signature status, timestamps, hashes and template versions.</p>
             </div>
@@ -2356,6 +2358,11 @@ import {
               <h2 class="admin-section-title">Security and sign-in history</h2>
               <p class="admin-muted">Session creation, sign-out, failed sign-in and throttling events. Raw IP addresses, user-agent strings, passwords and tokens are never shown.</p>
               <div data-admin-security-events></div>
+            </div>
+            <div class="admin-card" style="margin-top:1rem;" data-admin-owner-section>
+              <h2 class="admin-section-title">Deployment readiness and configuration truth</h2>
+              <p class="admin-muted">Non-secret readiness checks for integrations, payments, branch precedence, backups, alerts and retention governance. Secret values are never displayed.</p>
+              <div data-admin-readiness></div>
             </div>
             <div class="admin-card" style="margin-top:1rem;" data-admin-owner-section>
               <h2 class="admin-section-title">Audit history</h2>

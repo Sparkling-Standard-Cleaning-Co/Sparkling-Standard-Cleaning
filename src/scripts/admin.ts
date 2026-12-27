@@ -1089,6 +1089,17 @@ interface OverviewData {
   };
   recentPayments?: Array<Record<string, unknown>>;
   recentJobUpdates?: Array<Record<string, unknown>>;
+  observability?: {
+    openAlerts?: number;
+    escalatedAlerts?: number;
+    highSeverityAlerts?: number;
+    oldestAcknowledgedAt?: string | null;
+    workerVerified?: boolean;
+    bookingAvailabilityHealthy?: boolean;
+    notificationFailures?: number;
+    paymentFailures?: number;
+    note?: string;
+  };
 }
 
 function appointmentRowHtml(
@@ -1353,6 +1364,10 @@ async function loadOverview(): Promise<void> {
       ['Historical checkout failures', counts.failedCheckoutsHistory ?? 0],
       ['Abandoned checkouts', counts.abandonedCheckouts ?? 0],
       ['Failed lead deliveries', counts.failedLeadDeliveries ?? 0],
+      ['Open operational alerts', data.observability?.openAlerts ?? 0],
+      ['Escalated acknowledged alerts', data.observability?.escalatedAlerts ?? 0],
+      ['Booking availability health', data.observability?.bookingAvailabilityHealthy === true ? 'Healthy' : 'Check booking alert'],
+      ['Observability note', data.observability?.note ?? 'Lightweight D1/probe-based health indicators.'],
     ].map(([label, value]) => `<div class="admin-record"><p><strong>${esc(value)}</strong> <span class="admin-muted">${esc(label)}</span></p></div>`).join('');
   }
   const alerts = document.querySelector<HTMLElement>('[data-admin-alerts]');
@@ -1367,8 +1382,8 @@ async function loadOverview(): Promise<void> {
             const status = titleCase(String(alert.status ?? 'new'));
             const records = Array.isArray(alert.records) ? (alert.records as Array<Record<string, unknown>>) : [];
             return `<details class="admin-alert admin-attention-item admin-alert--${esc(severity)}">
-              <summary><span class="admin-status">${esc(status)}</span> <strong>${esc(alert.title ?? alert.message ?? 'Operational alert')}</strong> <span class="admin-muted">${esc(alert.message ?? '')}</span></summary>
-              <div class="admin-alert__body">
+              <summary><span class="admin-status">${esc(status)}</span>${alert.escalated === true ? ' <span class="admin-status admin-status--warn">Escalated</span>' : ''} <strong>${esc(alert.title ?? alert.message ?? 'Operational alert')}</strong> ${alert.ownerLabel ? `<span class="admin-muted">· ${esc(String(alert.ownerLabel))}</span>` : ''} <span class="admin-muted">${esc(alert.message ?? '')}</span></summary>
+              <div class="admin-alert__body">${alert.escalated === true ? `<p class="admin-warning">${esc(String(alert.escalationReason ?? 'Acknowledged alert exceeded the review window.'))}</p>` : ''}
                 <p>${esc(alert.explanation ?? '')}</p>
                 <dl class="admin-definition">
                   <dt>First seen</dt><dd>${esc(alert.firstSeen ? dateTime(alert.firstSeen) : 'Not recorded')}</dd>
@@ -9947,11 +9962,26 @@ function renderGiftAction(code: string, action: string): void {
 }
 
 async function loadReports(): Promise<void> {
-  const [data, giftData] = await Promise.all([
+  const [data, giftData, analyticsData] = await Promise.all([
     api<{ report?: Record<string, unknown> }>('/api/admin/reports'),
     api<{ configured?: boolean; summary?: Record<string, number> }>('/api/admin/gifts').catch(() => ({ configured: false, summary: {} })),
+    api<{
+      report?: {
+        sessions?: number;
+        pageViews?: number;
+        eventCount?: number;
+        rangeDays?: number;
+        consentVersion?: string;
+        note?: string;
+        funnel?: Array<{ event?: string; count?: number; sessions?: number; rateFromSessions?: number }>;
+        topPages?: Array<{ path?: string; views?: number }>;
+        sources?: Array<{ source?: string; sessions?: number }>;
+        campaigns?: Array<{ campaign?: string; source?: string; medium?: string; sessions?: number }>;
+      };
+    }>('/api/admin/analytics?days=30').catch(() => ({ report: undefined })),
   ]);
   const report = data.report ?? {};
+  const analytics = analyticsData.report;
   const giftSummary = (giftData.summary ?? {}) as Record<string, number>;
   const target = document.querySelector<HTMLElement>('[data-admin-reports]');
   if (!target) return;
@@ -9982,7 +10012,24 @@ async function loadReports(): Promise<void> {
           `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${esc(value)}</p></div>`,
       )
       .join('')}</div>`;
-  target.innerHTML = `${kpiCards([
+  target.innerHTML = `<div class="admin-card admin-report-actions" style="margin-bottom:1rem;">
+    <div class="admin-detail-head">
+      <div><h2 class="admin-section-title">Report access and exports</h2><p class="admin-muted">Open the underlying records for any metric, or export the current branch-scoped report and first-party website analytics as CSV.</p></div>
+      <div class="admin-actions">
+        <a class="btn btn--secondary btn--small" href="/api/admin/reports?format=csv">Export operations CSV</a>
+        <a class="btn btn--ghost btn--small" href="/api/admin/analytics?days=30&format=csv">Export website analytics CSV</a>
+      </div>
+    </div>
+    <div class="admin-actions" style="flex-wrap:wrap;margin-top:.5rem;">
+      <button class="btn btn--ghost btn--small" type="button" data-report-drilldown="finance">Finance &amp; receivables</button>
+      <button class="btn btn--ghost btn--small" type="button" data-report-drilldown="pipeline">Sales pipeline</button>
+      <button class="btn btn--ghost btn--small" type="button" data-report-drilldown="recurring">Recurring plans</button>
+      <button class="btn btn--ghost btn--small" type="button" data-report-drilldown="timekeeping">Timekeeping</button>
+      <button class="btn btn--ghost btn--small" type="button" data-report-drilldown="jobs">Jobs</button>
+      <button class="btn btn--ghost btn--small" type="button" data-report-drilldown="customers-recurring">Recurring customers</button>
+    </div>
+  </div>
+  ${kpiCards([
     ['Active customers', customers?.active ?? 0],
     ['Archived customers', customers?.archived ?? 0],
     ['Leads', sum(report.leads)],
@@ -10079,6 +10126,23 @@ async function loadReports(): Promise<void> {
     ['Redeemed', money(giftSummary.redeemedCents)],
   ] : [['Gift storage', 'Not configured']])}</div>
   <div class="admin-card" style="margin-top:1rem;"><h2 class="admin-section-title">Payment mix</h2><div data-admin-report-payments></div></div>
+  <div class="admin-card" style="margin-top:1rem;" data-admin-report-analytics>
+    <div class="admin-detail-head">
+      <div><h2 class="admin-section-title">Website and conversion intelligence (first-party)</h2><p class="admin-muted">${esc(analytics?.note ?? 'Consent-gated first-party analytics are unavailable for this deployment.')}</p></div>
+      <a class="btn btn--ghost btn--small" href="/api/admin/analytics?days=30&format=csv">Export CSV</a>
+    </div>
+    ${analytics
+      ? `${kpiCards([
+          ['Anonymous sessions', analytics.sessions ?? 0],
+          ['Page views', analytics.pageViews ?? 0],
+          ['Recorded events', analytics.eventCount ?? 0],
+          ['Window', `${analytics.rangeDays ?? 30} days`],
+        ])}
+        <h3>Conversion funnel</h3><div data-admin-report-funnel></div>
+        <h3>Top pages</h3><div data-admin-report-pages></div>
+        <h3>Sources and campaigns</h3><div data-admin-report-attribution></div>`
+      : ''}
+  </div>
   <details class="admin-card admin-detail-toggle" style="margin-top:1rem;">
     <summary>Reporting metric dictionary (${metricDictionary.length} metrics)</summary>
     <div class="admin-table-scroll" style="margin-top:.75rem;"><table class="admin-table"><thead><tr><th>Metric</th><th>Label</th><th>Definition</th><th>Excludes / caveats</th></tr></thead><tbody>${metricDictionary
@@ -10109,7 +10173,7 @@ async function loadReports(): Promise<void> {
   if (sourcesTable) {
     renderTable(
       sourcesTable,
-      ['Source', 'Inquiries', 'Open', 'Won', 'Lost', 'Win rate', 'Estimated value'],
+      ['Source', 'Inquiries', 'Open', 'Won', 'Lost', 'Win rate', 'Estimated value', 'Drilldown'],
       leadSources.map((row) => [
         esc(titleCase(row.source)),
         esc(row.total ?? 0),
@@ -10118,6 +10182,7 @@ async function loadReports(): Promise<void> {
         esc(row.lost ?? 0),
         esc(pct(row.winRatePercent)),
         esc(money(row.pipelineValueCents ?? 0)),
+        `<button class="btn btn--ghost btn--small" type="button" data-report-source="${esc(String(row.source ?? ''))}">Open inquiries</button>`,
       ]),
       'No inquiries recorded yet.',
     );
@@ -10157,7 +10222,85 @@ async function loadReports(): Promise<void> {
   if (monthly) renderTable(monthly, ['Month', 'Payments', 'Collected'], ((report.monthly as Array<Record<string, unknown>>) ?? []).map((row) => [esc(row.month), esc(row.payment_count), esc(money(row.payment_cents))]), 'No payment history yet.');
   const payments = target.querySelector<HTMLElement>('[data-admin-report-payments]');
   if (payments) renderTable(payments, ['Provider', 'Status', 'Count', 'Total'], ((report.payments as Array<Record<string, unknown>>) ?? []).map((row) => [esc(titleCase(row.provider)), esc(row.status), esc(row.count), esc(money(row.total_cents))]), 'No payment history yet.');
+  const funnelTable = target.querySelector<HTMLElement>('[data-admin-report-funnel]');
+  if (funnelTable) {
+    renderTable(
+      funnelTable,
+      ['Funnel step', 'Events', 'Unique sessions', 'Rate from sessions'],
+      (analytics?.funnel ?? []).map((row) => [
+        esc(titleCase(String(row.event ?? '').replaceAll('_', ' '))),
+        esc(row.count ?? 0),
+        esc(row.sessions ?? 0),
+        esc(`${row.rateFromSessions ?? 0}%`),
+      ]),
+      'No consent-granted funnel activity recorded in this window.',
+    );
+  }
+  const pagesTable = target.querySelector<HTMLElement>('[data-admin-report-pages]');
+  if (pagesTable) {
+    renderTable(
+      pagesTable,
+      ['Path', 'Page views'],
+      (analytics?.topPages ?? []).map((row) => [esc(row.path ?? '/'), esc(row.views ?? 0)]),
+      'No consented page views recorded in this window.',
+    );
+  }
+  const attributionTable = target.querySelector<HTMLElement>('[data-admin-report-attribution]');
+  if (attributionTable) {
+    renderTable(
+      attributionTable,
+      ['Type', 'Source / campaign', 'Medium', 'Sessions'],
+      [
+        ...(analytics?.sources ?? []).map((row) => ['Source', String(row.source ?? 'direct'), '', row.sessions ?? 0]),
+        ...(analytics?.campaigns ?? []).map((row) => ['Campaign', String(row.campaign ?? ''), String(row.medium ?? ''), row.sessions ?? 0]),
+      ],
+      'No attribution recorded in this window.',
+    );
+  }
 }
+
+document.addEventListener('click', (event) => {
+  const drill = (event.target as HTMLElement).closest<HTMLElement>('[data-report-drilldown]');
+  if (drill) {
+    const target = drill.dataset.reportDrilldown ?? '';
+    void (async () => {
+      if (target === 'customers-recurring') {
+        await loadView('customers');
+        const form = document.querySelector<HTMLFormElement>('[data-admin-customer-search]');
+        const statusSelect = form?.querySelector<HTMLSelectElement>('select[name="status"]');
+        const segmentSelect = form?.querySelector<HTMLSelectElement>('select[name="segment"]');
+        if (statusSelect) statusSelect.value = 'active';
+        if (segmentSelect) segmentSelect.value = 'recurring';
+        customerPage.status = 'active';
+        customerPage.segment = 'recurring';
+        customerPage.offset = 0;
+        await loadCustomers('');
+        return;
+      }
+      if (target === 'pipeline') {
+        await loadView('leads');
+        document.querySelector<HTMLElement>('[data-admin-pipeline-card]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      if (target === 'finance' || target === 'recurring' || target === 'timekeeping' || target === 'jobs') {
+        await loadView(target);
+      }
+    })().catch((error) => setAppError(friendly(error)));
+    return;
+  }
+  const source = (event.target as HTMLElement).closest<HTMLElement>('[data-report-source]');
+  if (source) {
+    const value = source.dataset.reportSource ?? '';
+    void (async () => {
+      await loadView('leads');
+      pipelineFilters.q = value;
+      const search = document.querySelector<HTMLInputElement>('[data-pipeline-search]');
+      if (search) search.value = value;
+      await loadPipeline();
+      document.querySelector<HTMLElement>('[data-admin-pipeline-card]')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    })().catch((error) => setAppError(friendly(error)));
+  }
+});
 
 interface CommunicationSettingsShape {
   schemaVersion: number;
@@ -10606,7 +10749,7 @@ document.addEventListener('submit', (event) => {
 const auditPage = { limit: 50, offset: 0 };
 
 async function loadSettings(): Promise<void> {
-  const [admins, sessions, audit, security] = await Promise.all([
+  const [admins, sessions, audit, security, readiness] = await Promise.all([
     can('admin.manage')
       ? api<{ admins?: Array<Record<string, unknown>> }>('/api/admin/accounts?view=admins')
       : Promise.resolve({ admins: [] }),
@@ -10625,6 +10768,7 @@ async function loadSettings(): Promise<void> {
       sessions: [] as Array<Record<string, unknown>>,
       events: [] as Array<Record<string, unknown>>,
     })),
+    api<Record<string, unknown>>('/api/admin/readiness').catch(() => null),
   ]);
   const mfaStatus = document.querySelector<HTMLElement>('[data-admin-view="settings"] [data-admin-mfa-status]');
   if (mfaStatus) {
@@ -10707,6 +10851,72 @@ async function loadSettings(): Promise<void> {
   const auditTarget = document.querySelector<HTMLElement>('[data-admin-audit]');
   if (auditTarget) {
     renderTable(auditTarget, ['When', 'Actor', 'Action', 'Entity', 'Success'], (audit.audit ?? []).map((entry) => [esc(dateTime(entry.created_at)), esc(entry.display_name || 'System'), esc(entry.action), esc([entry.entity_type, entry.entity_id].filter(Boolean).join(':')), Number(entry.success) ? 'Yes' : 'No']), 'No audit records yet.');
+  }
+  const readinessTarget = document.querySelector<HTMLElement>('[data-admin-readiness]');
+  if (readinessTarget) {
+    if (!readiness || readiness.ok !== true) {
+      readinessTarget.innerHTML = '<p class="admin-muted">Readiness diagnostics are available to the owner or a settings administrator.</p>';
+    } else {
+      const environment = asRecord(readiness.environment);
+      const gates = asRecord(readiness.paymentGates);
+      const backup = asRecord(readiness.backup);
+      const alertsInfo = asRecord(readiness.alerts);
+      const retention = asRecord(readiness.retention);
+      const branches = recordArray(readiness.branches);
+      const instructions = Array.isArray(readiness.setupInstructions) ? (readiness.setupInstructions as string[]) : [];
+      const envLabels: Record<string, string> = {
+        turnstileConfigured: 'Turnstile bot protection configured',
+        emailProviderConfigured: 'Email provider (Resend) configured',
+        stripeSecretConfigured: 'Stripe secret configured',
+        stripeWebhookSecretConfigured: 'Stripe webhook secret configured',
+        propertyAccessVaultConfigured: 'Encrypted property-access vault key configured',
+        privatePhotoStorageConfigured: 'Private photo storage bound',
+        photoOwnerTokenConfigured: 'Photo signing token configured',
+        backupStatusEndpointConfigured: 'Backup alert token configured',
+        backupControlConfigured: 'Backup control worker configured',
+        firstPartyAnalyticsEnabled: 'First-party analytics enabled',
+      };
+      readinessTarget.innerHTML = `<h3>Environment readiness</h3>
+        <div class="admin-grid">${Object.entries(envLabels)
+          .map(
+            ([key, label]) =>
+              `<div class="admin-card admin-kpi"><p class="admin-kpi__label">${esc(label)}</p><p class="admin-kpi__value">${environment[key] === true ? 'Ready' : 'Not set'}</p></div>`,
+          )
+          .join('')}</div>
+        <h3 style="margin-top:1rem;">Payment gates</h3>
+        <dl class="admin-definition">
+          <dt>Billing</dt><dd>${gates.billing === true ? 'Enabled' : 'Disabled'}</dd>
+          <dt>Saved cards</dt><dd>${gates.savedCards === true ? 'Enabled' : 'Disabled'}</dd>
+          <dt>Off-session charges</dt><dd>${gates.offSession === true ? 'Enabled' : 'Disabled'}</dd>
+          <dt>Automatic collection</dt><dd>${gates.automaticCollection === true ? 'Enabled' : 'Disabled'}</dd>
+          <dt>Acceptance status</dt><dd>${esc(String(gates.liveAcceptance ?? ''))}</dd>
+        </dl>
+        <h3 style="margin-top:1rem;">Branch configuration truth</h3>
+        ${branches
+          .map((branch) => {
+            const calendar = asRecord(branch.calendar);
+            const origin = asRecord(branch.origin);
+            const readinessState = asRecord(branch.readiness);
+            return `<div class="admin-record"><p><strong>${esc(String(branch.name ?? ''))}</strong> <span class="admin-status">${esc(titleCase(String(branch.lifecycle ?? '')))}</span> ${readinessState.ready === true ? '<span class="admin-status">Ready</span>' : '<span class="admin-status admin-status--warn">Not ready</span>'}</p>
+              <p class="admin-muted">Calendar source: ${esc(titleCase(String(calendar.source ?? 'not_configured').replaceAll('_', ' ')))} · Origin source: ${esc(titleCase(String(origin.source ?? 'not_configured').replaceAll('_', ' ')))}${origin.savedMatchesEnvironment === false ? ' · Saved origin differs from TRAVEL_ORIGIN' : ''}</p>
+              ${origin.warning ? `<p class="admin-warning">${esc(String(origin.warning))}</p>` : ''}
+            </div>`;
+          })
+          .join('')}
+        <h3 style="margin-top:1rem;">Backup, alerts and retention governance</h3>
+        <dl class="admin-definition">
+          <dt>Latest backup run</dt><dd>${recordArray(backup.latestRuns)[0] ? `${esc(titleCase(String(recordArray(backup.latestRuns)[0]!.status ?? '')))} · ${esc(dateTime(String(recordArray(backup.latestRuns)[0]!.recorded_at ?? '')))}` : 'No backup run recorded in D1'}</dd>
+          <dt>Open backup incidents</dt><dd>${recordArray(backup.openIncidents).length}</dd>
+          <dt>Recovery-key escrow</dt><dd>${esc(String(backup.recoveryKeyEscrow ?? ''))}</dd>
+          <dt>Open operational alerts</dt><dd>${Object.entries(asRecord(alertsInfo.openByStatus)).map(([status, count]) => `${titleCase(status)}: ${count}`).join(' · ') || 'None'}</dd>
+          <dt>Escalation policy</dt><dd>${esc(String(alertsInfo.escalationPolicy ?? ''))}</dd>
+          <dt>Retention policies</dt><dd>${esc(String(retention.activeCount ?? 0))} active · ${esc(String(retention.draftCount ?? 0))} draft · ${esc(String(retention.automaticCleanupEnabled ?? 0))} with automatic cleanup</dd>
+          <dt>Active legal holds</dt><dd>${esc(String(retention.activeLegalHolds ?? 0))}</dd>
+          <dt>Consent records (last year)</dt><dd>${recordArray(retention.consentRowsLastYear).map((row) => `${esc(titleCase(String(row.kind ?? '').replaceAll('_', ' ')))}: ${esc(String(row.count ?? 0))}`).join(' · ') || 'None'}</dd>
+        </dl>
+        <p class="admin-muted">${esc(String(retention.note ?? ''))}</p>
+        ${instructions.length ? `<div class="admin-warning"><strong>Setup still required:</strong><ul class="admin-result-list">${instructions.map((item) => `<li>${esc(item)}</li>`).join('')}</ul></div>` : '<p class="admin-status-message">All optional integration keys reported here are configured.</p>'}`;
+    }
   }
   renderPager(document.querySelector<HTMLElement>('[data-admin-audit-pagination]'), audit, 'audit-page');
 }
