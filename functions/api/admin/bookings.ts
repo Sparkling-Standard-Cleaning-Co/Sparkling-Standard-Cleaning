@@ -33,6 +33,7 @@ import {
 } from '../../../src/lib/booking/commitments.ts';
 import { getCalendarEvent } from '../../../src/lib/booking/google-calendar.ts';
 import { listChangeOrders } from '../../../src/lib/change-orders/service.ts';
+import { buildPhotoViewUrl } from '../photo-auth.ts';
 import {
   loadOrCaptureRecurringAppointmentSnapshot,
   recurringSnapshotInvoiceLines,
@@ -40,7 +41,9 @@ import {
   serializeRecurringVisitSnapshot,
 } from '../../../src/lib/admin/recurring-addons.ts';
 
-interface Env extends AdminDbEnv, ManualBookingEnv, StripeBillingEnv, InvoiceReceiptEnv {}
+interface Env extends AdminDbEnv, ManualBookingEnv, StripeBillingEnv, InvoiceReceiptEnv {
+  PHOTO_OWNER_TOKEN?: string;
+}
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -175,8 +178,10 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
           .all<Record<string, unknown>>(),
         db
           .prepare(
-            `SELECT id, kind, content_type, created_at FROM job_media
-             WHERE appointment_id = ? ORDER BY created_at DESC LIMIT 100`,
+            `SELECT jm.id, jm.kind, jm.content_type, jm.caption, jm.captured_at, jm.created_at, jm.r2_key,
+                    tm.display_name AS uploaded_by_name
+             FROM job_media jm LEFT JOIN team_members tm ON tm.id = jm.uploaded_by_team_member_id
+             WHERE jm.appointment_id = ? ORDER BY jm.created_at DESC LIMIT 100`,
           )
           .bind(appointmentId)
           .all<Record<string, unknown>>(),
@@ -211,7 +216,21 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       ]);
       const invoiceRows = invoices.results ?? [];
       const paymentRows = payments.results ?? [];
-      const photoRows = photos.results ?? [];
+      const rawPhotoRows = photos.results ?? [];
+      const photoToken = context.env.PHOTO_OWNER_TOKEN?.trim() ?? '';
+      const photoOrigin = context.env.PUBLIC_SITE_URL?.trim() || new URL(context.request.url).origin;
+      const photoRows: Array<Record<string, unknown>> = await Promise.all(
+        rawPhotoRows.map(async (row) => {
+          const r2Key = String(row.r2_key ?? '');
+          const viewUrl =
+            photoToken && r2Key
+              ? await buildPhotoViewUrl(photoOrigin, r2Key, photoToken, 3600).catch(() => null)
+              : null;
+          const safe: Record<string, unknown> = { ...row };
+          delete safe.r2_key;
+          return { ...safe, viewUrl } as Record<string, unknown>;
+        }),
+      );
       const communicationRows = communications.results ?? [];
       const moneyText = (value: unknown): string => {
         const cents = Number(value);

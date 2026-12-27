@@ -2121,6 +2121,14 @@ async function openCalendarJob(appointmentId: string): Promise<void> {
     </dl>
     <h3>Crew issue reports</h3>
     ${issueReports.length ? `<div class="admin-history">${issueReports.map((report) => `<div class="admin-record"><p><strong>${esc(titleCase(report.category))}</strong> <span class="admin-status">${esc(titleCase(report.status))}</span></p><p>${esc(report.description)}</p><p class="admin-muted">${esc(String(report.reporter_name || 'Crew member'))} · ${esc(dateTime(report.created_at))}</p></div>`).join('')}</div>` : '<p class="admin-muted">No crew issue reports are recorded for this job.</p>'}
+    <h3>Job photos</h3>
+    ${photos.length ? `<div class="admin-job-photos">${photos.map((photo) => {
+      const viewUrl = String(photo.viewUrl ?? '');
+      const caption = String(photo.caption ?? '');
+      const kind = String(photo.kind ?? 'photo');
+      const uploadedBy = String(photo.uploaded_by_name ?? '');
+      return `<figure class="admin-job-photo"><a href="${esc(viewUrl || '#')}" target="_blank" rel="noopener noreferrer">${viewUrl ? `<img src="${esc(viewUrl)}" alt="${esc(caption || `${titleCase(kind)} job photo`)}" loading="lazy" />` : '<span class="admin-muted">Photo recorded; signed preview unavailable because private photo storage is not configured on this deployment.</span>'}</a><figcaption><strong>${esc(titleCase(kind))}</strong>${caption ? ` \u00b7 ${esc(caption)}` : ''}<br /><span class="admin-muted">${uploadedBy ? `${esc(uploadedBy)} \u00b7 ` : ''}${esc(dateTime(photo.captured_at || photo.created_at))}</span></figcaption></figure>`;
+    }).join('')}</div>` : '<p class="admin-muted">No before or after job photos are recorded.</p>'}
     <h3>Change orders</h3>
     ${changeOrders.length ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Reference</th><th>Status</th><th>Adjustment</th><th>Revised price</th><th>Actions</th></tr></thead><tbody>${changeOrders.map((row) => {
       const status = String(row.effective_status ?? row.status ?? '');

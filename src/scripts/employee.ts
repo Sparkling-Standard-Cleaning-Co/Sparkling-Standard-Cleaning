@@ -92,8 +92,27 @@ function friendly(error: unknown): string {
     unauthorized: 'Your session expired. Sign in again.',
     csrf_failed: 'Your security token expired. Refresh and sign in again.',
     message_required: 'Describe the correction you need.',
+    job_not_started: 'Start the job before marking it complete.',
+    checklist_incomplete: 'Complete every checklist item before marking the job complete.',
+    job_not_startable: 'This job cannot be started from its current status.',
+    outside_service_window: 'Access is available only near the scheduled job time.',
+    access_vault_key_unavailable: 'Secure access is not configured for this deployment.',
+    access_entry_not_active: 'That access credential is no longer active.',
+    reveal_token_invalid: 'The access reveal expired. Request a new one.',
+    photo_too_large: 'That photo is too large. Use an image under 8 MB.',
+    unsupported_photo_format: 'Use a JPEG, PNG or WebP photo. Convert HEIC/HEIF photos on the phone first.',
+    photo_storage_not_configured: 'Photo storage is not configured for this deployment.',
   };
   return messages[code] ?? code.replaceAll('_', ' ');
+}
+
+async function apiForm<T>(path: string, form: FormData): Promise<T> {
+  const headers = new Headers({ Accept: 'application/json' });
+  if (csrf) headers.set('X-CSRF-Token', csrf);
+  const response = await fetch(path, { method: 'POST', headers, body: form, credentials: 'same-origin' });
+  const data = (await response.json().catch(() => ({}))) as T & { ok?: boolean; error?: string };
+  if (!response.ok || data.ok === false) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
 }
 
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -305,15 +324,46 @@ function renderJobs(): void {
       const checklist = (job.checklist as Record<string, unknown> | null) ?? null;
       const items = (checklist?.items as Array<Record<string, unknown>>) ?? [];
       const issues = Array.isArray(job.issues) ? (job.issues as Array<Record<string, unknown>>) : [];
-      return `<div class="employee-job">
-        <p class="employee-job__time">${esc(timeFormat(job.startAt))} — ${esc(shortTime(job.endAt))}</p>
+      const progress = job.progress && typeof job.progress === 'object' ? (job.progress as Record<string, unknown>) : null;
+      const media = Array.isArray(job.media) ? (job.media as Array<Record<string, unknown>>) : [];
+      const vault = Array.isArray(job.accessVault) ? (job.accessVault as Array<Record<string, unknown>>) : [];
+      const jobStatus = String(job.status ?? 'confirmed');
+      const progressStatus = String(progress?.status ?? '');
+      const completed = progressStatus === 'completed' || jobStatus === 'completed';
+      const started = progressStatus === 'in_progress';
+      const canStart = !progress && !['completed', 'cancelled', 'no_show'].includes(jobStatus);
+      const canComplete = started && !completed;
+      return `<div class="employee-job" data-employee-job="${esc(job.id)}">
+        <p class="employee-job__time">${esc(timeFormat(job.startAt))} – ${esc(shortTime(job.endAt))}</p>
         <p class="employee-job__address">${esc(job.address || 'Address not recorded')}</p>
-        <p class="employee-job__meta">${esc(job.service ?? 'Cleaning')}${job.durationMinutes ? ` · ${esc(job.durationMinutes)} minutes` : ''} · ${esc(String(job.status))}</p>
+        <p class="employee-job__meta">${esc(job.service ?? 'Cleaning')}${job.durationMinutes ? ` · ${esc(job.durationMinutes)} minutes` : ''} · ${esc(completed ? 'Completed' : started ? 'In progress' : jobStatus)}</p>
         ${job.customerFirstName ? `<p class="employee-job__meta">Customer: ${esc(job.customerFirstName)}</p>` : ''}
         ${Array.isArray(job.crew) && (job.crew as unknown[]).length ? `<p class="employee-job__crew">Crew: ${(job.crew as unknown[]).map(esc).join(', ')}</p>` : ''}
         ${job.instructions ? `<p class="employee-job__notes">${esc(job.instructions)}</p>` : ''}
+        <div class="employee-job__status-actions">
+          ${canStart ? `<button class="btn btn--primary btn--small" type="button" data-employee-job-action="start_job" data-appointment-id="${esc(job.id)}">Start job</button>` : ''}
+          ${canComplete ? `<button class="btn btn--success btn--small" type="button" data-employee-job-action="complete_job" data-appointment-id="${esc(job.id)}">Complete job</button>` : ''}
+          ${completed ? `<span class="employee-badge employee-badge--done">Field work complete · ready for office review</span>` : started ? '<span class="employee-badge">In progress</span>' : ''}
+        </div>
+        ${progress?.completionNote ? `<p class="employee-job__meta">Completion note: ${esc(progress.completionNote)}</p>` : ''}
         ${items.length ? `<ul class="employee-checklist">${items.map((item) => `<li><label><input type="checkbox" data-employee-checklist-item="${esc(item.id)}"${item.completed ? ' checked' : ''} /> <span>${esc(item.label)}</span></label></li>`).join('')}</ul>` : ''}
         ${checklist && items.length ? `<p class="employee-muted">Checklist status: ${esc(String(checklist.status ?? 'pending').replaceAll('_', ' '))}</p>` : ''}
+        ${vault.length ? `<details class="employee-vault"><summary>Secure access credentials (${vault.length})</summary><p class="employee-muted">Reveals are limited to your assigned job window and are recorded in the audit log.</p>${vault.map((entry) => `<div class="employee-vault__entry"><p><strong>${esc(String(entry.label || 'Access credential'))}</strong> <span class="employee-muted">${esc(String(entry.accessMethod ?? '').replaceAll('_', ' '))}${entry.expiresAt ? ` · expires ${esc(timeFormat(entry.expiresAt))}` : ''}</span></p><button class="btn btn--secondary btn--small" type="button" data-employee-access-reveal data-appointment-id="${esc(job.id)}" data-vault-id="${esc(entry.id)}">Reveal for this job</button><div class="employee-vault__secret" data-employee-access-secret="${esc(entry.id)}" hidden></div></div>`).join('')}</details>` : ''}
+        <details class="employee-photo">
+          <summary>Before / after photos${media.length ? ` (${media.length})` : ''}</summary>
+          <form class="employee-form" data-employee-photo-form data-appointment-id="${esc(job.id)}">
+            <label>Photo type
+              <select name="phase">
+                <option value="before">Before cleaning</option>
+                <option value="after">After cleaning</option>
+              </select>
+            </label>
+            <label>Photo <input type="file" name="photo" accept="image/jpeg,image/png,image/webp" capture="environment" required /></label>
+            <label>Caption (optional) <input name="caption" maxlength="200" placeholder="Kitchen after cleaning" /></label>
+            <button class="btn btn--secondary btn--small" type="submit">Upload photo</button>
+          </form>
+          ${media.length ? `<ul class="employee-photo-list">${media.map((item) => `<li><strong>${esc(String(item.kind ?? 'photo'))}</strong>${item.caption ? ` · ${esc(String(item.caption))}` : ''} <span class="employee-muted">${esc(timeFormat(item.createdAt))}</span></li>`).join('')}</ul>` : ''}
+        </details>
         ${issues.length ? `<div class="employee-job__issues"><p class="employee-muted">Reported issues</p>${issues.map((issue) => `<p class="employee-job__meta"><strong>${esc(String(issue.category ?? 'general').replaceAll('_', ' '))}</strong> · ${esc(String(issue.status ?? 'open'))}: ${esc(issue.description)}</p>`).join('')}</div>` : ''}
         <details class="employee-issue"><summary>Report an issue</summary>
           <form class="employee-form" data-employee-issue-form data-appointment-id="${esc(job.id)}">
@@ -335,6 +385,105 @@ function renderJobs(): void {
     })
     .join('');
 }
+
+document.addEventListener('click', (event) => {
+  const jobAction = (event.target as HTMLElement).closest<HTMLElement>('[data-employee-job-action]');
+  if (jobAction) {
+    const action = jobAction.dataset.employeeJobAction ?? '';
+    const appointmentId = jobAction.dataset.appointmentId ?? '';
+    if (!appointmentId) return;
+    if (action === 'complete_job') {
+      const confirmed = window.confirm('Mark this job complete? The office will review it and prepare the invoice if needed. Complete all checklist items first.');
+      if (!confirmed) return;
+    }
+    jobAction.setAttribute('disabled', 'true');
+    setStatus(jobsStatus, action === 'start_job' ? 'Starting job…' : 'Completing job…', 'info');
+    void api('/api/employee/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ action, appointmentId }),
+    })
+      .then(async () => {
+        await loadMe();
+        setStatus(
+          jobsStatus,
+          action === 'start_job'
+            ? 'Job started. The office can see it is in progress.'
+            : 'Job marked complete. The office will review the job file and invoice readiness.',
+          'success',
+        );
+      })
+      .catch((error) => {
+        jobAction.removeAttribute('disabled');
+        setStatus(jobsStatus, friendly(error), 'error');
+      });
+    return;
+  }
+  const revealButton = (event.target as HTMLElement).closest<HTMLElement>('[data-employee-access-reveal]');
+  if (revealButton) {
+    const appointmentId = revealButton.dataset.appointmentId ?? '';
+    const vaultId = revealButton.dataset.vaultId ?? '';
+    if (!appointmentId || !vaultId) return;
+    revealButton.setAttribute('disabled', 'true');
+    setStatus(jobsStatus, 'Requesting a time-limited access reveal…', 'info');
+    void api<{ token: string }>('/api/employee/jobs', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'request_access_reveal', appointmentId, vaultId }),
+    })
+      .then((grant) =>
+        api<{ secret: string; accessMethod: string; label: string }>('/api/employee/jobs', {
+          method: 'POST',
+          body: JSON.stringify({ action: 'reveal_access', appointmentId, token: grant.token }),
+        }),
+      )
+      .then((result) => {
+        revealButton.removeAttribute('disabled');
+        const target = document.querySelector<HTMLElement>(`[data-employee-access-secret="${CSS.escape(vaultId)}"]`);
+        if (target) {
+          target.hidden = false;
+          target.innerHTML = `<p><strong>${esc(result.label || result.accessMethod)}</strong></p><p class="employee-vault__value">${esc(result.secret)}</p><p class="employee-muted">Hidden automatically in 60 seconds. This reveal was recorded in the audit log.</p>`;
+          window.setTimeout(() => {
+            target.hidden = true;
+            target.innerHTML = '';
+          }, 60_000);
+        }
+        setStatus(jobsStatus, 'Access credential revealed for this job window.', 'success');
+      })
+      .catch((error) => {
+        revealButton.removeAttribute('disabled');
+        setStatus(jobsStatus, friendly(error), 'error');
+      });
+  }
+});
+
+document.addEventListener('submit', (event) => {
+  const photoForm = (event.target as HTMLElement).closest<HTMLFormElement>('[data-employee-photo-form]');
+  if (!photoForm) return;
+  event.preventDefault();
+  const appointmentId = photoForm.dataset.appointmentId ?? '';
+  const formData = new FormData(photoForm);
+  const photo = formData.get('photo');
+  if (!appointmentId || !(photo instanceof File) || photo.size === 0) {
+    setStatus(jobsStatus, 'Choose a photo to upload.', 'error');
+    return;
+  }
+  const button = photoForm.querySelector<HTMLButtonElement>('button[type="submit"]');
+  if (button) button.disabled = true;
+  setStatus(jobsStatus, 'Uploading photo…', 'info');
+  const payload = new FormData();
+  payload.set('appointmentId', appointmentId);
+  payload.set('phase', String(formData.get('phase') ?? 'before'));
+  payload.set('caption', String(formData.get('caption') ?? ''));
+  payload.set('photo', photo);
+  void apiForm('/api/employee/job-photo', payload)
+    .then(async () => {
+      await loadMe();
+      setStatus(jobsStatus, 'Photo uploaded to the job file. Metadata was removed.', 'success');
+    })
+    .catch((error) => {
+      if (button) button.removeAttribute('disabled');
+      setStatus(jobsStatus, friendly(error), 'error');
+    });
+});
 
 async function loadEmployeeDocuments(): Promise<void> {
   const card = document.querySelector<HTMLElement>('[data-employee-documents-card]');

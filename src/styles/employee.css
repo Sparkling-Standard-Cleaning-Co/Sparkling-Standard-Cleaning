@@ -106,3 +106,16 @@
 .employee-table th, .employee-table td { text-align: left; padding: .45rem .35rem; border-bottom: 1px solid rgba(109,52,60,.15); vertical-align: top; }
 .employee-record { border: 1px solid rgba(109,52,60,.15); border-radius: .6rem; padding: .65rem; margin: .5rem 0; }
 .employee-record p { margin: .2rem 0; }
+
+/* Employee job status, secure access reveal and job photos */
+.employee-job__status-actions { display: flex; flex-wrap: wrap; gap: .45rem; align-items: center; margin: .5rem 0; }
+.employee-badge { display: inline-flex; align-items: center; padding: .2rem .55rem; border-radius: 999px; background: #f1e6d8; color: #4d3b34; font-size: .74rem; font-weight: 600; }
+.employee-badge--done { background: #e3efe1; color: #2f5932; }
+.employee-vault, .employee-photo { margin-top: .55rem; border: 1px solid #eadfd3; border-radius: .65rem; padding: .5rem .6rem; background: #fbf6ef; }
+.employee-vault summary, .employee-photo summary { font-weight: 600; cursor: pointer; min-height: 2rem; display: flex; align-items: center; }
+.employee-vault__entry { margin-top: .5rem; display: grid; gap: .35rem; }
+.employee-vault__secret { border: 1px solid #c7a55b; background: #fff8e7; border-radius: .55rem; padding: .55rem .65rem; word-break: break-word; }
+.employee-vault__value { font-size: 1.05rem; font-weight: 700; letter-spacing: .04em; margin: .2rem 0; }
+.employee-photo-list { margin: .5rem 0 0; padding-left: 1.1rem; font-size: .82rem; display: grid; gap: .2rem; }
+.employee-photo input[type="file"] { max-width: 100%; font-size: .85rem; }
+.employee-job__notes { white-space: pre-wrap; }
