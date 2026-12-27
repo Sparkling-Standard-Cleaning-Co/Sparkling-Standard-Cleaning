@@ -4,13 +4,39 @@ The **single authoritative place for current external-platform status**. Update 
 owner confirmation or direct external verification, and date every change. Never convert an
 owner-reported setting into a code-verified fact. Historical records stay historical.
 
-Last reviewed: **2026-12-27** (production activation release).
-See the release evidence at `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`, the
-implementation tracker at `docs/verification/2026-12-26-ENTERPRISE-COMPLETION-TRACKER.md`, and
-the Tampa assessment/questionnaire at
-`docs/operations/TAMPA-BAY-READINESS-ASSESSMENT-2026-12-27.md`.
+Last reviewed: **2026-12-27** (Tampa Bay multi-location production release).
+See the release evidence at `docs/verification/2026-12-27-TAMPA-BAY-EXPANSION.md`,
+`docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`, the implementation tracker at
+`docs/verification/2026-12-27-TAMPA-BAY-IMPLEMENTATION-TRACKER.md`, and the Tampa
+launch guide at `docs/operations/TAMPA-BAY-LAUNCH.md`.
 
-**2026-12-27 production activation release - deployed:** application code **`2dae0fd`** is live
+**2026-12-27 Tampa Bay multi-location release - deployed:** application code **`5f655f0`** is live
+on `main` and `production-safe` in Cloudflare Pages production deployment
+**`1ca957ee-434a-40cb-8ae5-5ae3d592ca82`** (direct upload after the Git-triggered Pages build
+failed at the Cloudflare platform stage). Production D1 was backed up first via successful run
+`52145106747` (archive `sparkling-standard-backup-2026-12-27T17-29-24-complete.ssbk`, 291 files,
+15,235,970 bytes, SHA-256 `435877834fe7a04eb46e7131d5a236f50f45ccb96633073e75774a613e5f41cf`,
+R2/OneDrive verified, isolated restore 151 tables/91 migrations) and migrated by run
+`52145331309`: **92 migrations, 153 tables, 0 foreign-key violations**. Adds `branch_tampa`
+operating configuration (private verified Ridge Road & US Highway 19, Port Richey, FL 34668 origin;
+manager; hours/holidays; 132 ZCTAs; 20-mile editable travel limit; planning crews 0), Hayli shared
+Tampa membership, employee multi-branch assignments and personal/alternate/temporary starting
+origins, branch-scoped travel/booking/scheduling/dispatch/payroll, branch-independent pricing,
+2026–2027 Tampa county tax rates with split-ZIP fail-closed behavior, and a launch-ready Tampa
+page that toggles from prelaunch noindex to live indexable/sitemap at owner activation without a
+rebuild. Production booking-status verifies Tampa calendar **Sparkling Standard - Tampa Bookings**
+connected in America/New_York with one real bookable anchor and no fabricated planning capacity;
+Pensacola remains live on America/Chicago with planning crews 2. Tampa remains **setup/inactive**,
+prelaunch noindex, `/api/availability` returns `branch_not_bookable` and `/api/pricing` returns
+404; service-area/careers remain Pensacola-only; no live charge, refund, booking, signature,
+message, calendar event or customer-data mutation. Validation: `astro check` 0 errors, build 45
+pages, validate 2,854 links, unit **1,414 tests (1,413 pass, 1 pre-existing skip)**, local browser
+**316/316**, CI green on rerun, rehearsal 39/39 checks, source integrity and factual audit pass.
+Owner action remains: add real Tampa staffing/capacity, configure dispatch profiles, optionally
+adjust pricing/travel limit, enter any future Tampa GBP details, then activate the branch in Admin.
+Evidence: `docs/verification/2026-12-27-TAMPA-BAY-EXPANSION.md`.
+
+**2026-12-27 production activation release - superseded live source by `5f655f0`:** application code **`2dae0fd`** is live
 on `main` and `production-safe` in Cloudflare Pages production deployment
 **`c6c10a73-6a84-4728-a8ed-5094f97fb6ae`** (direct upload of the locally validated build after the
 Git-triggered build deployment failed at the Cloudflare Pages stage). Follow-up docs/CI commit

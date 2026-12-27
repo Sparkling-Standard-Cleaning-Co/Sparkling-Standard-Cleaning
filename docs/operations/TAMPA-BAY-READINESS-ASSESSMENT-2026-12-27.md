@@ -1,5 +1,12 @@
 # Tampa Bay Operational Readiness Assessment and Owner Questionnaire
 
+> **Historical pre-implementation assessment (superseded for implementation status):** the
+> code-level multi-location gaps identified below were implemented and deployed in source
+> `5f655f0` / production deployment `1ca957ee-434a-40cb-8ae5-5ae3d592ca82`. Tampa remains
+> intentionally `setup`/inactive until the owner supplies real staffing/capacity and activates it.
+> Current state and owner steps: `docs/operations/TAMPA-BAY-LAUNCH.md` and
+> `docs/verification/2026-12-27-TAMPA-BAY-EXPANSION.md`.
+
 **Assessment date:** 2026-12-27 (Pacific/Washington input, UTC 2026-12-27)
 **Scope:** `branch_tampa` in the single Sparkling Standard operations platform
 **Method:** Read-only inspection of current repository code/configuration and production D1 state; no Tampa record, price, lifecycle state, calendar, GBP, customer or transaction was created or changed.
