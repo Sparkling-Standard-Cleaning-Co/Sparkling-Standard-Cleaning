@@ -247,7 +247,7 @@ test('a signed session cookie authorizes the browser journey and rejects tamperi
   const tampered = await middleware(
     `https://${HOST}/api/estimate-checkout`,
     ENV,
-    { ...headers, Cookie: `${E2E_SESSION_COOKIE}=${session.value.slice(0, -2)}00` },
+    { ...headers, Cookie: `${E2E_SESSION_COOKIE}=${session.value.slice(0, -2)}${session.value.endsWith('00') ? '11' : '00'}` },
     'POST',
   );
   assert.equal(tampered.status, 503);

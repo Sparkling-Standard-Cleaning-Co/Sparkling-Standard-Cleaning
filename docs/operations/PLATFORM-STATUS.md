@@ -4,14 +4,41 @@ The **single authoritative place for current external-platform status**. Update 
 owner confirmation or direct external verification, and date every change. Never convert an
 owner-reported setting into a code-verified fact. Historical records stay historical.
 
-Last reviewed: **2026-11-30** (residential booking availability P0, two-crew planning capacity and
-reliability follow-up).
+Last reviewed: **2026-12-26** (enterprise CRM completion release-candidate preparation).
+See also the full implementation tracker at
+`docs/verification/2026-12-26-ENTERPRISE-COMPLETION-TRACKER.md` and the release-candidate
+report at `Downloads/Sparkling-Standard-Release-Candidate-2026-12-26/`.
+
+**2026-12-26 enterprise CRM completion release candidate - local only, NOT pushed/deployed:** branch
+`production-safe` contains the modernization completion work on top of `59cf815` (production
+baseline remains recorded source `5156a97` / deployment `2f2e495b-d34f-4985-b63b-6e97911e0de6`,
+81 production migrations). Repository migrations are **91** (`0082`â€“`0091` unapplied to
+production). Added: encrypted property-access vault with audited time-limited reveals and
+historical scan/cleanup plan; CSP without inline script execution; `__Host-ss_ops` session cookie;
+admin security-event history and session device labels; consent-gated first-party analytics and
+funnel reporting; complete customer portal payments (Stripe-hosted saved-card enrollment, default
+removal, authorization scope and automatic-payment consent); structured portal requests with admin
+resolution queue; guided Customer 360 payment setup and plan-specific authorization generation/link
+rotation; dedicated Customer 360 workspace, Today priority queue, compact pipeline cards with
+opportunity drawer, expanded role-scoped global search; schedule day/week/month/list views,
+crew-conflict flags and unified estimate-to-booking/recurring flow; employee job start/complete,
+metadata-stripped before/after job photos and assigned-crew access reveal; report CSV exports,
+drilldowns, alert escalation/ownership and owner readiness diagnostics; migration rehearsal
+(`npm run migrations:rehearse`: 81 baseline + 10 pending, 39 checks pass); performance budget,
+extended accessibility and Firefox/WebKit cross-browser coverage. Isolated mocked Stripe test-mode
+simulation passes; live Stripe acceptance, production deployment/migrations and owner decisions
+remain pending. No production data, customer message, charge, signature, calendar or worker was
+mutated. Evidence: `docs/verification/2026-12-26-MIGRATION-REHEARSAL.md`,
+`docs/verification/2026-12-26-SECURITY-GOVERNANCE-PAYMENT-COMPLETION.md`,
+`docs/operations/ACCESS-VAULT-AND-HISTORICAL-CLEANUP.md`,
+`docs/operations/STRIPE-TEST-MODE-ACCEPTANCE-RUNBOOK.md`,
+`docs/operations/BACKUP-KEY-ESCROW-AND-RESTORE.md`.
 
 **2026-12-01 performance correction and demonstration fail-safe - deployed:** application code
 **`78b1309`** is live on `main` and `production-safe`. Demonstration authorization now fails closed
 on expiry, revocation, D1 unavailability or owner deactivation; one-time exchange is atomic and exit
-blocks in-flight tabs. Corrected synthetic workloads use monthly jobs × 12 × years and cover
-600–90,000 appointments with realistic relationships. Actual month/day endpoint probes passed 50/50
+blocks in-flight tabs. Corrected synthetic workloads use monthly jobs ï¿½ 12 ï¿½ years and cover
+600ï¿½90,000 appointments with realistic relationships. Actual month/day endpoint probes passed 50/50
 and 100/100; migration 75 fixed the missing appointment booking-request index, reducing the 90,000-
 appointment requests view from 39,174.80 ms to 15.20 ms in-process. Owner primary-contact selection
 and correction are available. The approved synthetic lead/request were classified as test and the

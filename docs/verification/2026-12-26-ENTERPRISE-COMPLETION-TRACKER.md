@@ -1,57 +1,90 @@
-# Enterprise CRM Completion Tracker — 2026-12-26
+# Enterprise CRM Completion Tracker — Final State 2026-12-26
 
 **Branch:** `production-safe`  
-**Starting HEAD:** `59cf815` (final implementation `fb13995`)  
-**Production baseline (unchanged):** source `5156a97`, deployment `2f2e495b-d34f-4985-b63b-6e97911e0de6`, 81 migrations  
-**Repository migrations at start:** 86 (`0082`–`0086` unapplied to production)  
-**Session authorization:** final enterprise CRM completion directive (complete executable engineering scope; no push/deploy/production migration without explicit owner release approval)
+**Session start HEAD:** `59cf815` (implementation `fb13995`)  
+**Production baseline (unchanged; no push/deploy performed):** source `5156a97`, Cloudflare Pages deployment `2f2e495b-d34f-4985-b63b-6e97911e0de6`, 81 migrations  
+**Repository migrations:** **91** (`0082`–`0091` unapplied to production)  
+**Release status:** local, fully validated release candidate awaiting explicit owner production-release approval.
 
-## Working rules for this session
+## Final validation results (executed 2026-12-26)
 
-- No push, deploy, production migration, production secret change, live customer message or live charge.
-- Preserve existing financial snapshots, executed documents/signatures, pricing engines and authorization boundaries.
-- Every new schema change is additive (`ALTER TABLE ADD COLUMN` or new tables) except documented migration rehearsal for historical `0084`.
-- Keep `automatic_cleanup` disabled on all retention policies.
-- Use fictional/test data only.
+| Gate | Result |
+| --- | --- |
+| `npm run check` | 0 errors (435 files; 213 pre-existing hints) |
+| `npm run build` | 45 pages built |
+| `npm run validate` | passed: 2,847 internal links, SEO 45 pages/37 unique titles, marketing registry/QRs, GTM artifacts, checklist leak check |
+| `npm run integrity` | passed |
+| `npm test` | **1,396 tests: 1,395 pass, 1 pre-existing skip, 0 fail** |
+| `npm run test:browser` (Chromium) | **316/316 pass** |
+| Firefox + WebKit critical workflows (`tests/browser/cross-browser.test.mjs`) | **2/2 pass** |
+| Extended accessibility (`tests/browser/accessibility-extended.test.mjs`) | **4/4 pass** |
+| `npm audit` | **0 vulnerabilities** |
+| `npm run migrations:rehearse` | **PASS — 81 baseline + 10 pending migrations, 39/39 checks** |
+| `npm run perf:budget` | **PASS — 9 checks across 45 pages; no inline executable scripts** |
 
-## Baseline verification
+## Implemented milestones
 
-- `npm run build` passed on `59cf815` (45 pages).
-- Migrations 0001–0086 apply cleanly in the in-memory SQLite test harness.
-- Prior recorded validation on `59cf815`: unit 1,369 (1,368 pass, 1 pre-existing skip), Chromium 310/310, `astro check` 0 errors, `npm audit` 0.
+1. **Encrypted property-access vault (F-01)** — `0087`; AES-GCM service, fail-closed key, owner-only admin reveal, 120s single-use tokens, assigned-crew service-window reveal, metadata-only APIs, audit trail, property/commercial/request/employee redaction, read-only historical scan, expired purge + historical cleanup runbook. Tests: `property-access-vault.test.ts`, `employee-field-ops.test.ts`.
+2. **Security hardening (F-15)** — CSP `script-src` without `'unsafe-inline'` + `script-src-attr 'none'`; Astro external scripts; `__Host-ss_ops` Secure/HttpOnly/SameSite=Strict cookie (legacy name non-production only); origin/referer/fetch-metadata checks on admin/portal auth and admin writes; device labels; `0090` security events.
+3. **Session/security intelligence and first-party analytics** — admin session/event history UI, session last-seen/device labels, failed sign-in/rate-limit/logout events; `0088` consent-gated anonymous analytics endpoint, client module, server conversion events, admin funnel/source/campaign/top-page reporting + CSV; consent registry exports.
+4. **Portal completion** — `0089` structured requests (reschedule preferred date/window, cancellation, profile/property correction fields), admin resolution/visible response workflow in Customer 360; Stripe-hosted saved-card enrollment/removal/default, authorization display/request, automatic-payment enable/disable with explicit consent and prerequisite enforcement; session device labels; mobile section navigation; original executed PDFs preserved. Tests: `portal.test.ts`, `portal-payments.test.ts`.
+5. **Payment workflows** — Guided payment setup in Customer 360; plan-specific authorization generation with editable safe defaults; fresh signing-link rotation; signed-document reconciliation fail-closed for generic/one-time text; portal autopay gates/consent; isolated Stripe test-mode simulation for enrollment, collection, decline, authentication, uncertainty, expiry, replay and one-time prevention. Evidence: `STRIPE-TEST-MODE-ACCEPTANCE-RUNBOOK.md`, `payment-acceptance-simulation.test.ts`.
+6. **CRM workspace** — Customer 360 dedicated primary workspace (directory hidden while open, Back to customers, sticky identity header, primary quick actions + More menu, protected Admin menu for archive/privacy erasure); enriched directory columns (service/last service/next visit/readiness/balance) and saved-view segments; Today 4-column KPI grid + "Needs attention now" priority queue; compact pipeline cards + opportunity drawer with stage/ownership/follow-up/contact/task/estimate/booking/customer actions; global search expanded to properties, estimates and recurring plans with permission/branch scope. Tests: `crm-search-workspace.test.ts`, browser `admin-modernization-phase1`, `admin-pipeline`.
+7. **Unified estimate/booking and scheduling** — 10-step workflow guide + open-inquiry prefill + optional automatic recurring-plan setup using quote ongoing price/availability; calendar Day/Week/Month/List views, month cells + day drilldown, list with filters, crew-conflict detection/filter, existing morning/afternoon overflow, drag/drop, recurring one-occurrence vs future scope, reschedule/cancel and request bulk actions preserved. Browser calendar/booking suites pass.
+8. **Employee field operations** — job Start/Complete with checklist gate, field-completion audit and admin review task/invoice-readiness handoff; `0091` progress/media attribution; assigned-crew time-limited access reveal UI; metadata-stripped before/after job photo upload to private storage with signed admin preview in Job File; existing checklist issues/timeclock/training/shifts/earnings/time off/docs retained. Tests: `employee-field-ops.test.ts`, employee browser + cross-browser flows.
+9. **Reporting and operations** — report CSV export, drilldown links/actions, source-level inquiry drilldown, first-party website funnel card, alert 24h acknowledgement escalation + domain ownership labels, lightweight observability summary, Settings "Deployment readiness and configuration truth" (env presence, payment gates, branch origin/calendar precedence, backup/incident state, alert counts, retention draft count, consent counts, setup instructions, no secrets), storage exports for consent registry and property-access audit, branch diagnostics UI.
+10. **Infrastructure/assurance** — `scripts/migration-rehearsal.mjs` npm gate; `scripts/performance-budget.mjs`; CI additions (migration rehearsal, performance budget, Firefox/WebKit job); accessibility extended suite; cross-browser suite; report CSV module extraction; sanitized status refresh; backup escrow/restore runbook.
 
-## Milestones
+## 40 recommendation dispositions
 
-| # | Scope | Status | Evidence |
-| --- | --- | --- | --- |
-| 1 | F-01 encrypted property access vault, audited time-limited reveal, redaction, historical cleanup plan | In progress | — |
-| 2 | F-15 CSP, `__Host-` cookie hardening, origin strictness | Pending | — |
-| 3 | Admin security events, session visibility, first-party analytics/funnel, consent/retention controls | Pending | — |
-| 4 | Portal completion: saved-card enrollment via Stripe-hosted setup, recurring authorization display/acceptance, structured reschedule/cancellation/profile/property requests, admin resolution queue | Pending | — |
-| 5 | Guided payment setup workspace in Customer 360 + customer/plan-specific recurring authorization generation/reconciliation + Stripe test-mode simulation acceptance | Pending | — |
-| 6 | CRM interface: Customer 360 dedicated workspace, Today density, compact pipeline + opportunity drawer, global search expansion | Pending | — |
-| 7 | Scheduling: day/week/month/list views, appointment detail drawer, crew/conflict filters, bulk actions, recurring scope controls | Pending | — |
-| 8 | Employee field operations: job start/complete, before/after photo capture, schedule, training/docs transition | Pending | — |
-| 9 | Reports drilldown/export, alert escalation/ownership, config diagnostics, legacy route cleanup, backup status, maintainability extraction | Pending | — |
-| 10 | Migration rehearsal (including 0084 rebuild) and schema compatibility evidence | Pending | — |
-| 11 | Cross-browser (Firefox/WebKit), accessibility, performance CI and complete integrated validation | Pending | — |
-| 12 | Consolidated release-candidate report (MD + PDF) with screenshots and exact deployment procedure | Pending | — |
+| ID | Final disposition | Evidence / residual |
+| --- | --- | --- |
+| F-01 | Completed and verified (local RC) | Encrypted vault, audited time-limited reveals, redaction, scan/purge + cleanup plan; production key setup/cleanup at owner release |
+| F-02 | Implemented; awaiting production acceptance + legal sign-off | Plan-specific authorization generation/reconciliation/link rotation + guided UI; owner/counsel approval remains |
+| F-03 | Completed; production post-deploy observation remains | Existing fixes + tests; observe next scheduled worker run after deployment |
+| F-04 | Blocked by unavailable Stripe live/test credentials (owner) | Isolated mocked Stripe simulation passes end to end; runbook with exact env config provided |
+| F-05 | Implemented; active cleanup requires owner/counsel decision | Draft policies only (`automatic_cleanup=0`), consent writes/exports, legal holds, readiness visibility |
+| F-06 | Completed and verified | Astro 7.5.3/overrides, `npm audit` 0, CI audit gate |
+| F-07 | Blocked on GitHub admin access/owner decision | Branch protection/secret scanning/visibility external |
+| F-08 | Implemented diagnostics; stale secret removal needs Cloudflare owner action | Branch effective origin/calendar source + precedence diagnostics; removal of obsolete secrets requires owner account access |
+| F-09 | Explicit owner business decision (deferred) | `/gift-admin/` legacy page still present; retirement requires owner approval (existing browser coverage expects surface) |
+| F-10 | Implemented; awaiting portal customer pilot (O-01) | Complete portal features/tests; real-customer pilot is owner action |
+| F-11 | Completed (first-party scope) | 24h alert escalation, owner labels, worker verification, observability summary; no paid APM added (zero-budget) |
+| F-12 | Blocked on owner Cloudflare Turnstile keys | Server verification exists; readiness reports missing key and setup instruction |
+| F-13 | Explicit owner staffing/business decision | Single-owner/crew continuity requires hiring/delegation |
+| F-14 | Blocked on owner key-custody/device action | Escrow + clean-machine runbook and readiness gap reporting implemented; no custody receipt/rehearsal yet |
+| F-15 | Completed and verified | CSP without inline script execution, `script-src-attr 'none'`, `__Host-ss_ops`, origin checks, tests |
+| F-16 | Completed | Platform status reviewed 2026-12-26 + modern evidence docs; ongoing discipline |
+| F-17 | Partially implemented (incremental) | New modules extracted (`access-vault`, `security`, `report-csv`, first-party analytics, tasks/pipeline/search/portal service); `admin.ts` remains large residual |
+| F-18 | Completed and verified | Chromium 316/316, Firefox/WebKit cross-browser 2/2, extended a11y 4/4 + existing a11y 5, performance budget 9 checks |
+| UX-01 | Completed and verified | 10-destination contextual nav, collapse, mobile, legacy deep links |
+| UX-02 | Completed and verified | Customer 360 dedicated workspace, 8 lazy tabs, timeline, segments, deep links, protected admin menu |
+| UX-03 | Completed and verified | Inquiry-centered 8-stage pipeline, ownership/follow-ups/contact/tasks, compact cards + opportunity drawer |
+| UX-04 | Completed and verified | Permission-aware nav/deep-link denial/create search filtering; new property/estimate/plan search respects roles/branches |
+| UX-05 | Completed and verified | URL/Back-Forward persistence, customer/tab deep links, no PII in URLs, global search |
+| UX-06 | Completed and verified | Today command center KPIs, priority queue, schedule, tasks, finance, alerts, health/worker verification |
+| UX-07 | Completed and verified | Unified 10-step workflow guide, inquiry prefill, existing pricing engines, recurring plan setup when applicable |
+| UX-08 | Completed and verified | Day/Week/Month/List views, month/day drill, list filters, crew conflict filter, drawer actions, recurring scope, bulk actions, branch timezones |
+| UX-09 | Completed (phase) | Contextual Send Agreement from Customer 360 + existing grouped document tabs/composer; document center remains grouped |
+| UX-10 | Completed and verified | Guided payment setup in Customer 360 + plan-specific auth + portal autopay/card management |
+| UX-11 | Partially implemented (ongoing) | Shared tokens/components applied to new/modified surfaces; legacy markup migration remains incremental |
+| UX-12 | Partially implemented (ongoing) | Touched copy/error cleanup in new surfaces; repository-wide terminology sweep not exhaustive |
+| UX-13 | Completed and verified | Employee start/complete, checklist gate, issues, timeclock, photos, access reveal, schedule/training/shifts/earnings/time off/docs |
+| UX-14 | Completed | Customer timeline + Communications center + portal preferences + consent registry + exports |
+| UX-15 | Completed and verified | Metric dictionary, aging/retention/conversion/sources/labor/utilization/quality/worker/profitability readiness, drilldowns + CSV + first-party funnel |
+| UX-16 | Implemented (practical consolidation) | Settings grouped with readiness diagnostics, security history, sessions, audit; legacy pricing/branches/comms/storage remain distinct owner modules |
+| UX-17 | Partially implemented (verification scope) | Customer close/gift dead link/retirement test hardened; full legacy route matrix not exhaustively automated |
+| O-01 | Explicit owner action (pilot) | Portal ready; real customer pilot needs consenting customer |
+| O-02 | Explicit owner action (pilot) | Review automation remains owner-gated/disabled |
+| O-03 | Explicit owner business decision | Tampa activation/staffing/configuration not changed; readiness diagnostics visible |
+| O-04 | Implemented readiness; rollout awaits F-02/F-04 | Saved-card/autopay controls gated and simulated; production rollout waits legal/Stripe acceptance |
+| O-05 | Explicit owner decision | Reporting CSV exists; QuickBooks/accounting export not selected |
 
-## Migration safety log
+## Owner decisions / external gates remaining
 
-New migrations added this session are additive unless noted:
-
-- `0087_property_access_vault.sql` — new tables only.
-- `0088_first_party_analytics.sql` — new tables only.
-- `0089_portal_structured_requests.sql` — `ALTER TABLE ADD COLUMN` only.
-- `0090_admin_security_events.sql` — new table only.
-
-## Owner decisions / external gates (not used to defer executable work)
-
-- F-04 Stripe live/test credentials acceptance and production rollout approval (simulation performed locally only).
-- F-07 GitHub branch protection/visibility/secret scanning (requires GitHub admin).
-- F-12 Turnstile keys (Cloudflare account).
-- F-14 recovery-key escrow custody and clean-machine restore rehearsal.
-- F-09 legacy `/gift-admin/` retirement decision (redirect prepared; no production change).
-- Retention policy activation/cleanup approval (draft only, cleanup off).
-- Tampa activation (O-03), portal customer pilot (O-01), review automation pilot (O-02), accounting export (O-05), second bookable crew/backup admin (F-13).
+1. Authorize production release: apply migrations `0082`–`0091` after fresh verified backup, push `production-safe` to `main`, deploy, then observe a normal scheduled recurring-worker run.
+2. Configure production `PROPERTY_ACCESS_VAULT_KEY` before using vault; approve historical access-note cleanup.
+3. Stripe test-mode/live acceptance authorization and credentials; legal/counsel sign-off on customer-specific recurring authorization terms before autopay rollout.
+4. Turnstile Cloudflare keys; GitHub branch protection/secret scanning/repo visibility access; removal of obsolete Cloudflare secrets (`ADMIN_SETUP_CODE`, `GIFT_ADMIN_SETUP_CODE`, `STRIPE_TEST_SECRET`).
+5. Recovery-key escrow custody and clean-machine restore rehearsal; second bookable crew/backup admin.
+6. Legacy `/gift-admin/` retirement; retention policy approval/activation (no automatic deletion without approval); Tampa activation; portal/review pilots; accounting export decision.
