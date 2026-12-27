@@ -47,41 +47,58 @@ import '../../styles/admin.css';
         </div>
 
         <p class="admin-status-message" data-portal-action-status role="status" aria-live="polite"></p>
+        <nav class="portal-section-nav" aria-label="Portal sections">
+          <a href="#portal-appointments">Appointments</a>
+          <a href="#portal-recurring">Recurring plan</a>
+          <a href="#portal-payments">Payments &amp; autopay</a>
+          <a href="#portal-invoices">Invoices</a>
+          <a href="#portal-documents">Documents</a>
+          <a href="#portal-requests">Requests</a>
+          <a href="#portal-profile">Profile</a>
+          <a href="#portal-security">Security</a>
+        </nav>
         <div class="admin-grid" data-portal-kpis style="margin-top:1rem;"></div>
 
-        <div class="admin-card" style="margin-top:1rem;">
+        <div class="admin-card" id="portal-appointments" style="margin-top:1rem;">
           <h2 class="admin-section-title">Appointments</h2>
           <div data-portal-appointments></div>
         </div>
 
-        <div class="admin-card" style="margin-top:1rem;">
+        <div class="admin-card" id="portal-recurring" style="margin-top:1rem;">
           <h2 class="admin-section-title">Recurring plan</h2>
           <div data-portal-recurring></div>
         </div>
 
-        <div class="admin-card" style="margin-top:1rem;">
+        <div class="admin-card" id="portal-estimates" style="margin-top:1rem;">
           <h2 class="admin-section-title">Estimates and booking requests</h2>
           <p class="admin-muted">Estimates and pending booking requests are shown for your records. Rescheduling or cancellation requests are reviewed by the customer-service team before any confirmed appointment changes.</p>
           <div data-portal-estimates></div>
         </div>
 
-        <div class="admin-card" style="margin-top:1rem;">
+        <div class="admin-card" id="portal-payments" style="margin-top:1rem;">
+          <h2 class="admin-section-title">Payments, saved cards and automatic payments</h2>
+          <p class="admin-muted">Card details are entered only on Stripe's secure hosted page. Sparkling Standard stores a masked card reference (brand, last four digits and expiration), never full card numbers or security codes. Automatic payments require a signed customer-specific authorization covering your current recurring service.</p>
+          <div data-portal-payments></div>
+        </div>
+
+        <div class="admin-card" id="portal-invoices" style="margin-top:1rem;">
           <h2 class="admin-section-title">Invoices and billing</h2>
           <div data-portal-invoices></div>
+          <div data-portal-payment-history style="margin-top:1rem;"></div>
           <div class="admin-actions" style="margin-top:.75rem;">
             <button class="btn btn--secondary btn--small" type="button" data-portal-action="billing">Open secure billing portal</button>
           </div>
           <p class="admin-muted">Stripe sends the official card receipts and handles secure payment-method updates. Sparkling Standard never stores card numbers.</p>
         </div>
 
-        <div class="admin-card" style="margin-top:1rem;">
+        <div class="admin-card" id="portal-documents" style="margin-top:1rem;">
           <h2 class="admin-section-title">Documents</h2>
           <div data-portal-documents></div>
         </div>
 
-        <div class="admin-card" style="margin-top:1rem;">
+        <div class="admin-card" id="portal-requests" style="margin-top:1rem;">
           <h2 class="admin-section-title">Request help</h2>
-          <p class="admin-muted">Ask about a booking, rescheduling, billing, your service or documents. The customer-service team reviews every request.</p>
+          <p class="admin-muted">Ask about a booking, rescheduling, cancellation, billing, your service, documents, contact details or a property. Staff review every request before any confirmed appointment, invoice or property record changes.</p>
           <form class="admin-form admin-form--grid" data-portal-request-form style="max-width:none;">
             <label>Topic
               <select name="kind">
@@ -94,13 +111,40 @@ import '../../styles/admin.css';
                 <option value="profile">Update contact or property information</option>
               </select>
             </label>
-            <label>Appointment (optional)
+            <label>Appointment (required for reschedule or cancellation)
               <select name="appointmentId" data-portal-request-appointment>
                 <option value="">Not about a specific appointment</option>
               </select>
             </label>
+            <label>Preferred date (reschedule, optional)
+              <input name="preferredDate" type="date" />
+            </label>
+            <label>Preferred time (reschedule, optional)
+              <select name="preferredTime">
+                <option value="">No preference</option>
+                <option value="morning">Morning (7:00–8:30 AM start)</option>
+                <option value="afternoon">Afternoon (12:30–2:30 PM start)</option>
+                <option value="any">Any available time</option>
+              </select>
+            </label>
+            <label>Correction area (profile requests)
+              <select name="correctionField">
+                <option value="">Not applicable</option>
+                <option value="name">Name or company</option>
+                <option value="email">Email address</option>
+                <option value="phone">Phone number</option>
+                <option value="address">Property address</option>
+                <option value="property_notes">Property details or access method (no door or alarm codes)</option>
+                <option value="other">Other</option>
+              </select>
+            </label>
+            <label>Property (optional, for property corrections)
+              <select name="propertyId" data-portal-request-property>
+                <option value="">Not about a specific property</option>
+              </select>
+            </label>
             <label class="admin-field--wide">Message
-              <textarea name="message" rows="4" minlength="5" maxlength="2000" required placeholder="Tell us what you need. Do not include card numbers or sensitive documents."></textarea>
+              <textarea name="message" rows="4" minlength="5" maxlength="2000" required placeholder="Tell us what you need. Do not include door or alarm codes, card numbers or sensitive documents."></textarea>
             </label>
             <div class="admin-field--wide">
               <button class="btn btn--primary btn--small" type="submit">Send request</button>
@@ -110,7 +154,7 @@ import '../../styles/admin.css';
           <div data-portal-requests style="margin-top:1rem;"></div>
         </div>
 
-        <div class="admin-card" style="margin-top:1rem;">
+        <div class="admin-card" id="portal-profile" style="margin-top:1rem;">
           <h2 class="admin-section-title">Profile and properties</h2>
           <div data-portal-profile></div>
         </div>
@@ -120,9 +164,9 @@ import '../../styles/admin.css';
           <div data-portal-preferences></div>
         </div>
 
-        <div class="admin-card" style="margin-top:1rem;">
+        <div class="admin-card" id="portal-security" style="margin-top:1rem;">
           <h2 class="admin-section-title">Account security and sessions</h2>
-          <p class="admin-muted">Active portal sessions for your account. Revoke any session you do not recognize; revoking signs that browser out.</p>
+          <p class="admin-muted">Active portal sessions for your account, with a non-identifying device label. Revoke any session you do not recognize; revoking signs that browser out.</p>
           <div data-portal-sessions></div>
         </div>
       </div>

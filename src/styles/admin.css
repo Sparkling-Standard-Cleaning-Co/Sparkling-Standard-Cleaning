@@ -2406,3 +2406,17 @@
   .admin-topbar__actions { flex-wrap: wrap; }
   .admin-create-menu__panel { right: auto; left: 0; }
 }
+
+/* Portal section navigation and mobile layout */
+.portal-section-nav { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: 1rem; }
+.portal-section-nav a { display: inline-flex; align-items: center; min-height: 2.25rem; padding: .35rem .7rem; border: 1px solid var(--admin-border, #e5d8c8); border-radius: 999px; background: #fffdfa; color: var(--color-ink-900, #2c2421); text-decoration: none; font-size: .82rem; }
+.portal-section-nav a:hover, .portal-section-nav a:focus-visible { border-color: var(--admin-border-strong, #c7a55b); outline: none; box-shadow: 0 0 0 3px rgba(199,165,91,.25); }
+@media (max-width: 480px) {
+  .portal-section-nav { gap: .3rem; }
+  .portal-section-nav a { font-size: .78rem; padding: .3rem .6rem; }
+}
+/* Guided payment setup */
+.admin-setup-steps { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .55rem; }
+.admin-setup-step { border: 1px solid var(--admin-border, #e5d8c8); border-radius: .65rem; padding: .65rem .75rem; background: #fbf6ef; }
+.admin-setup-step--done { border-color: #b8d2b5; background: #f4faf2; }
+.admin-setup-step p { margin: 0 0 .25rem; }

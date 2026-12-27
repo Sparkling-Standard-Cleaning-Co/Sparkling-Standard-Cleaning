@@ -56,7 +56,37 @@ interface PortalRequest {
   id: string;
   kind: string;
   status: string;
+  message?: string;
+  details?: Record<string, unknown>;
   created_at: string;
+  resolved_at?: string | null;
+  customer_visible_resolution?: string;
+}
+
+interface PortalPayment {
+  id: string;
+  invoice_id?: string | null;
+  amount_cents: number;
+  status: string;
+  received_at?: string | null;
+  created_at?: string | null;
+}
+
+interface PortalSavedCard {
+  id: string;
+  brand: string;
+  last4: string;
+  expMonth?: number | null;
+  expYear?: number | null;
+  isDefault?: boolean;
+}
+
+interface PortalPaymentSetup {
+  savedCards?: PortalSavedCard[];
+  authorizations?: Array<Record<string, unknown>>;
+  automaticPayments?: Record<string, unknown> | null;
+  savedCardEnrollmentEnabled?: boolean;
+  automaticCollectionGatesReady?: boolean;
 }
 
 interface PortalEstimate {
@@ -81,6 +111,7 @@ interface PortalSessionRow {
   created_at: string;
   last_seen_at: string | null;
   expires_at: string;
+  device_label?: string | null;
   current?: number;
 }
 
@@ -91,6 +122,8 @@ interface PortalSnapshot {
   appointments?: PortalAppointment[];
   recurring?: PortalRecurring[];
   invoices?: PortalInvoice[];
+  payments?: PortalPayment[];
+  paymentSetup?: PortalPaymentSetup;
   documents?: { executed?: PortalExecuted[]; signatures?: PortalSignature[] };
   requests?: PortalRequest[];
   estimates?: PortalEstimate[];
@@ -169,6 +202,65 @@ function empty(target: string, message: string): void {
   if (element) element.innerHTML = `<p class="admin-muted">${esc(message)}</p>`;
 }
 
+function renderPortalPaymentSetup(setup: PortalPaymentSetup | undefined): void {
+  const target = document.querySelector<HTMLElement>('[data-portal-payments]');
+  if (!target) return;
+  if (!setup) {
+    target.innerHTML = '<p class="admin-muted">Payment-method setup information is not available for this account.</p>';
+    return;
+  }
+  const cards = setup.savedCards ?? [];
+  const cardsHtml = cards.length
+    ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Card</th><th>Expires</th><th>Default</th><th></th></tr></thead><tbody>${cards
+        .map(
+          (card) =>
+            `<tr><td>${esc(title(card.brand))} ending ${esc(card.last4)}</td><td>${card.expMonth && card.expYear ? `${String(card.expMonth).padStart(2, '0')}/${card.expYear}` : '—'}</td><td>${card.isDefault ? '<span class="admin-status">Default</span>' : ''}</td><td><div class="admin-actions">${card.isDefault ? '' : `<button class="btn btn--ghost btn--small" type="button" data-portal-default-card="${esc(card.id)}">Make default</button>`}<button class="btn btn--ghost btn--small" type="button" data-portal-remove-card="${esc(card.id)}">Remove</button></div></td></tr>`,
+        )
+        .join('')}</tbody></table></div>`
+    : '<p class="admin-muted">No saved card is on file.</p>';
+  const authRows = (setup.authorizations ?? []).filter((auth) =>
+    ['active', 'pending_signature', 'pending_card', 'used', 'expired', 'revoked'].includes(String(auth.status ?? '')),
+  );
+  const authHtml = authRows.length
+    ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Authorization</th><th>Status</th><th>Scope</th><th>Maximum</th><th>Timing</th><th>Expires</th></tr></thead><tbody>${authRows
+        .map(
+          (auth) =>
+            `<tr><td>${esc(title(auth.authorization_kind ?? 'one_time'))}${auth.frequency ? ` · ${esc(title(auth.frequency))}` : ''}</td><td><span class="admin-status">${esc(title(auth.status ?? ''))}</span></td><td>${esc(String(auth.service_code ?? ''))}</td><td>${esc(money(auth.max_amount_cents))}</td><td>${esc(title(auth.collection_timing ?? (Number(auth.charge_after_service) === 1 ? 'after_service' : 'on_billing_date')))}</td><td>${auth.expires_at ? esc(date(auth.expires_at)) : '—'}</td></tr>`,
+        )
+        .join('')}</tbody></table></div>`
+    : '<p class="admin-muted">No payment authorization is recorded. A signed, customer-specific recurring authorization is required before automatic payments can be enabled.</p>';
+  const state = setup.automaticPayments;
+  const auth = (state?.authorization && typeof state.authorization === 'object'
+    ? state.authorization
+    : null) as Record<string, unknown> | null;
+  const stateHtml = state
+    ? `<div class="admin-record">
+        <p><strong>Automatic payments</strong> <span class="admin-status">${state.enabled === true ? 'Enabled' : 'Off'}</span></p>
+        <p class="admin-muted">Authorization: ${esc(title(state.authorizationStatus ?? 'unverified'))} · Saved card: ${esc(title(String(state.paymentMethodStatus ?? 'missing').replaceAll('_', ' ')))} · ${state.ready === true ? 'Prerequisites complete' : `Prerequisites: ${esc(((state.prerequisites as string[] | undefined) ?? []).map((item) => title(item.replaceAll('_', ' '))).join(', ') || 'not complete')}`}</p>
+        ${auth ? `<p class="admin-muted">Covered service: ${esc(String((state.scope as Record<string, unknown> | null)?.serviceCode ?? auth.serviceCode ?? ''))} · Maximum ${esc(money(auth.maxAmountCents))} per charge · First eligible charge ${esc(String(auth.firstChargeDate ?? '—'))} · Expires ${esc(String(auth.expiresAt ?? '—'))}</p>` : ''}
+        ${state.processingPayment ? `<p class="admin-warning">A card payment is processing (${esc(money((state.processingPayment as Record<string, unknown>).amountCents))}).</p>` : ''}
+        ${Array.isArray(state.prerequisites) && (state.prerequisites as string[]).length ? `<ul class="admin-result-list">${(state.prerequisites as string[]).map((item) => `<li>${esc(title(item.replaceAll('_', ' ')))}</li>`).join('')}</ul>` : ''}
+        ${setup.automaticCollectionGatesReady === true
+          ? state.enabled === true
+            ? `<form class="admin-form" data-portal-autopay-form style="max-width:none;"><input type="hidden" name="enabled" value="no" /><button class="btn btn--secondary btn--small" type="submit">Turn off automatic payments</button></form>`
+            : state.ready === true
+              ? `<form class="admin-form" data-portal-autopay-form style="max-width:none;"><input type="hidden" name="enabled" value="yes" /><label><input type="checkbox" name="consent" value="yes" required /> I consent to automatic charges after each completed recurring visit under the signed authorization above, up to the stated maximum and before it expires. I can turn this off at any time.</label><button class="btn btn--primary btn--small" type="submit">Enable automatic payments</button></form>`
+              : '<p class="admin-muted">Automatic payments can be enabled after a verified customer-specific recurring authorization and a saved card are in place.</p>'
+          : '<p class="admin-muted">Automatic collection is not enabled for online enrollment on this deployment. You can still manage saved cards or request a payment authorization.</p>'}
+      </div>`
+    : '';
+  const enrollmentButton = setup.savedCardEnrollmentEnabled === true
+    ? '<button class="btn btn--primary btn--small" type="button" data-portal-add-card>Add a card securely</button>'
+    : '<p class="admin-muted">Secure saved-card enrollment is not enabled on this deployment yet. Contact customer service for payment help.</p>';
+  target.innerHTML = `<h3 style="font-size:.95rem;">Saved cards</h3>
+    ${cardsHtml}
+    <div class="admin-actions" style="margin-top:.5rem;">${enrollmentButton}<button class="btn btn--ghost btn--small" type="button" data-portal-request-authorization>Request a new payment authorization</button></div>
+    <h3 style="font-size:.95rem;margin-top:1rem;">Payment authorizations</h3>
+    ${authHtml}
+    <h3 style="font-size:.95rem;margin-top:1rem;">Automatic payments</h3>
+    ${stateHtml || '<p class="admin-muted">Automatic payment status is not available.</p>'}`;
+}
+
 function render(snapshot: PortalSnapshot): void {
   const customer = snapshot.customer;
   const name = customer ? [customer.first_name, customer.last_name].filter(Boolean).join(' ') || customer.company_name : 'Customer';
@@ -193,10 +285,21 @@ function render(snapshot: PortalSnapshot): void {
     appointmentSelect.innerHTML = `<option value="">Not about a specific appointment</option>${appointments
       .map(
         (appointment) =>
-          `<option value="${esc(appointment.id)}">${esc(appointment.reference)} · ${esc(date(appointment.start_at))} · ${esc(title(appointment.status))}</option>`,
+          `<option value="${esc(appointment.id)}">${esc(appointment.reference)} \u00b7 ${esc(date(appointment.start_at))} \u00b7 ${esc(title(appointment.status))}</option>`,
       )
       .join('')}`;
     if (current) appointmentSelect.value = current;
+  }
+  const propertySelect = document.querySelector<HTMLSelectElement>('[data-portal-request-property]');
+  if (propertySelect) {
+    const current = propertySelect.value;
+    propertySelect.innerHTML = `<option value="">Not about a specific property</option>${(snapshot.properties ?? [])
+      .map(
+        (property) =>
+          `<option value="${esc(property.id)}">${esc(property.label || 'Service property')} \u00b7 ${esc([property.line1, property.city].filter(Boolean).join(', '))}</option>`,
+      )
+      .join('')}`;
+    if (current) propertySelect.value = current;
   }
   const balance = invoices.reduce((total, invoice) => total + (Number(invoice.balance_cents) || 0), 0);
   const next = appointments.find((appointment) => ['pending', 'confirmed'].includes(appointment.status));
@@ -249,7 +352,16 @@ function render(snapshot: PortalSnapshot): void {
   const requestsTarget = document.querySelector<HTMLElement>('[data-portal-requests]');
   if (requestsTarget) {
     requestsTarget.innerHTML = requests.length
-      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Submitted</th><th>Topic</th><th>Status</th></tr></thead><tbody>${requests.map((request) => `<tr><td>${esc(date(request.created_at))}</td><td>${esc(title(request.kind))}</td><td>${esc(title(request.status))}</td></tr>`).join('')}</tbody></table></div>`
+      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Submitted</th><th>Topic</th><th>Status</th><th>Details</th></tr></thead><tbody>${requests
+          .map((request) => {
+            const details = request.details && typeof request.details === 'object' ? request.details : {};
+            const detailBits = Object.entries(details)
+              .filter(([, value]) => value !== '' && value !== null && value !== undefined)
+              .map(([key, value]) => `${title(key.replaceAll('_', ' '))}: ${String(value)}`)
+              .join(' · ');
+            return `<tr><td>${esc(date(request.created_at))}</td><td>${esc(title(request.kind))}</td><td>${esc(title(request.status))}</td><td>${esc(detailBits)}${request.customer_visible_resolution ? `<br /><strong>Response:</strong> ${esc(request.customer_visible_resolution)}` : ''}</td></tr>`;
+          })
+          .join('')}</tbody></table></div>`
       : '<p class="admin-muted">No requests submitted.</p>';
   }
 
@@ -281,6 +393,20 @@ function render(snapshot: PortalSnapshot): void {
     estimatesTarget.innerHTML = `<h3 style="font-size:.95rem;">Estimates</h3>${estimateRows}<h3 style="font-size:.95rem;margin-top:1rem;">Booking requests</h3>${requestRows}`;
   }
 
+  renderPortalPaymentSetup(snapshot.paymentSetup);
+  const paymentHistory = document.querySelector<HTMLElement>('[data-portal-payment-history]');
+  if (paymentHistory) {
+    const payments = snapshot.payments ?? [];
+    paymentHistory.innerHTML = payments.length
+      ? `<h3 style="font-size:.95rem;">Payment history</h3><div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Date</th><th>Status</th><th>Amount</th><th>Invoice</th></tr></thead><tbody>${payments
+          .map(
+            (payment) =>
+              `<tr><td>${esc(date(payment.received_at || payment.created_at))}</td><td>${esc(title(payment.status))}</td><td>${esc(money(payment.amount_cents))}</td><td>${esc(payment.invoice_id ?? '—')}</td></tr>`,
+          )
+          .join('')}</tbody></table></div>`
+      : '<p class="admin-muted">No payment history is recorded yet.</p>';
+  }
+
   const preferences = document.querySelector<HTMLElement>('[data-portal-preferences]');
   if (preferences) {
     const optedIn = Number(snapshot.customer?.marketing_consent ?? 0) === 1;
@@ -296,10 +422,10 @@ function render(snapshot: PortalSnapshot): void {
   const sessionsTarget = document.querySelector<HTMLElement>('[data-portal-sessions]');
   if (sessionsTarget) {
     sessionsTarget.innerHTML = sessions.length
-      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Session</th><th>Signed in</th><th>Last activity</th><th>Expires</th><th></th></tr></thead><tbody>${sessions
+      ? `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th>Session</th><th>Device</th><th>Signed in</th><th>Last activity</th><th>Expires</th><th></th></tr></thead><tbody>${sessions
           .map(
             (session) =>
-              `<tr><td>${Number(session.current) === 1 ? '<span class="admin-status">This device</span>' : 'Other device'}</td><td>${esc(date(session.created_at))}</td><td>${esc(session.last_seen_at ? date(session.last_seen_at) : '—')}</td><td>${esc(date(session.expires_at))}</td><td>${Number(session.current) === 1 ? '<span class="admin-muted">Use Sign out above</span>' : `<button class="btn btn--ghost btn--small" type="button" data-portal-revoke-session="${esc(session.id)}">Revoke</button>`}</td></tr>`,
+              `<tr><td>${Number(session.current) === 1 ? '<span class="admin-status">This device</span>' : 'Other device'}</td><td>${esc(session.device_label || 'Unknown device')}</td><td>${esc(date(session.created_at))}</td><td>${esc(session.last_seen_at ? date(session.last_seen_at) : '—')}</td><td>${esc(date(session.expires_at))}</td><td>${Number(session.current) === 1 ? '<span class="admin-muted">Use Sign out above</span>' : `<button class="btn btn--ghost btn--small" type="button" data-portal-revoke-session="${esc(session.id)}">Revoke</button>`}</td></tr>`,
           )
           .join('')}</tbody></table></div>`
       : '<p class="admin-muted">No active session information is available.</p>';
@@ -377,12 +503,31 @@ document.querySelector<HTMLFormElement>('[data-portal-request-form]')?.addEventL
   if (status) status.textContent = 'Sending…';
   setError();
   const appointmentId = String(data.get('appointmentId') ?? '');
+  const kind = String(data.get('kind') ?? 'question');
+  const preferredDate = String(data.get('preferredDate') ?? '').trim();
+  const preferredTime = String(data.get('preferredTime') ?? '').trim();
+  const correctionField = String(data.get('correctionField') ?? '').trim();
+  const propertyId = String(data.get('propertyId') ?? '').trim();
+  const requestType =
+    kind === 'reschedule'
+      ? 'reschedule'
+      : kind === 'cancellation'
+        ? 'cancellation'
+        : kind === 'profile'
+          ? 'profile_correction'
+          : 'general';
+  const details: Record<string, string> = { requestType };
+  if (preferredDate) details.preferredDate = preferredDate;
+  if (preferredTime) details.preferredTime = preferredTime;
+  if (correctionField) details.correctionField = correctionField;
+  if (propertyId) details.propertyId = propertyId;
   void api<{ message?: string }>('/api/portal/data', {
     method: 'POST',
     body: JSON.stringify({
       action: 'service_request',
-      kind: data.get('kind'),
+      kind,
       message: data.get('message'),
+      details,
       ...(appointmentId ? { appointmentId } : {}),
     }),
   }).then((result) => {
@@ -396,6 +541,25 @@ document.querySelector<HTMLFormElement>('[data-portal-request-form]')?.addEventL
 });
 
 document.querySelector<HTMLElement>('[data-portal-dashboard]')?.addEventListener('submit', (event) => {
+  const autopayForm = (event.target as HTMLElement).closest<HTMLFormElement>('[data-portal-autopay-form]');
+  if (autopayForm) {
+    event.preventDefault();
+    const data = new FormData(autopayForm);
+    const enabled = data.get('enabled') === 'yes';
+    setActionStatus(enabled ? 'Enabling automatic payments...' : 'Turning off automatic payments...');
+    setError();
+    void api<{ automaticPayments?: Record<string, unknown> }>('/api/portal/data', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'set_autopay', enabled, consent: data.get('consent') === 'yes' }),
+    })
+      .then(() => loadDashboard())
+      .then(() => setActionStatus(enabled ? 'Automatic payments enabled under your signed authorization.' : 'Automatic payments turned off.'))
+      .catch((error) => {
+        setActionStatus('');
+        setError(error instanceof Error ? error.message : 'Unable to update automatic payments.');
+      });
+    return;
+  }
   const form = (event.target as HTMLElement).closest<HTMLFormElement>('[data-portal-preferences-form]');
   if (!form) return;
   event.preventDefault();
@@ -415,6 +579,76 @@ document.querySelector<HTMLElement>('[data-portal-dashboard]')?.addEventListener
 });
 
 document.querySelector<HTMLElement>('[data-portal-dashboard]')?.addEventListener('click', (event) => {
+  const addCard = (event.target as HTMLElement).closest<HTMLElement>('[data-portal-add-card]');
+  if (addCard) {
+    setActionStatus('Opening secure Stripe card setup...');
+    setError();
+    void api<{ url?: string }>('/api/portal/data', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'create_card_setup' }),
+    })
+      .then((result) => {
+        if (result.url) window.location.assign(result.url);
+        else setError('Secure card setup is not available right now.');
+      })
+      .catch((error) => {
+        setActionStatus('');
+        setError(error instanceof Error ? error.message : 'Unable to open secure card setup.');
+      });
+    return;
+  }
+  const defaultCard = (event.target as HTMLElement).closest<HTMLElement>('[data-portal-default-card]');
+  if (defaultCard) {
+    const paymentMethodId = defaultCard.dataset.portalDefaultCard ?? '';
+    setActionStatus('Updating default card...');
+    setError();
+    void api('/api/portal/data', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'set_default_card', paymentMethodId }),
+    })
+      .then(() => loadDashboard())
+      .then(() => setActionStatus('Default card updated.'))
+      .catch((error) => {
+        setActionStatus('');
+        setError(error instanceof Error ? error.message : 'Unable to update the default card.');
+      });
+    return;
+  }
+  const removeCard = (event.target as HTMLElement).closest<HTMLElement>('[data-portal-remove-card]');
+  if (removeCard) {
+    const paymentMethodId = removeCard.dataset.portalRemoveCard ?? '';
+    if (!window.confirm('Remove this saved card? Automatic payments will be turned off if no longer usable.')) return;
+    setActionStatus('Removing saved card...');
+    setError();
+    void api<{ automaticPaymentsDisabled?: boolean }>('/api/portal/data', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'remove_card', paymentMethodId }),
+    })
+      .then(async (result) => {
+        await loadDashboard();
+        setActionStatus(result.automaticPaymentsDisabled ? 'Saved card removed and automatic payments turned off.' : 'Saved card removed.');
+      })
+      .catch((error) => {
+        setActionStatus('');
+        setError(error instanceof Error ? error.message : 'Unable to remove the saved card.');
+      });
+    return;
+  }
+  const requestAuth = (event.target as HTMLElement).closest<HTMLElement>('[data-portal-request-authorization]');
+  if (requestAuth) {
+    setActionStatus('Sending payment authorization request...');
+    setError();
+    void api<{ message?: string }>('/api/portal/data', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'request_payment_authorization' }),
+    })
+      .then((result) => loadDashboard().then(() => setActionStatus(result.message ?? 'Request received.')))
+      .catch((error) => {
+        setActionStatus('');
+        setError(error instanceof Error ? error.message : 'Unable to request a payment authorization.');
+      });
+    return;
+  }
   const revoke = (event.target as HTMLElement).closest<HTMLElement>('[data-portal-revoke-session]');
   if (revoke) {
     const sessionId = revoke.dataset.portalRevokeSession ?? '';

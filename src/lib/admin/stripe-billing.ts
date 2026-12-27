@@ -627,6 +627,8 @@ async function createHostedSetupSession(
     email: string;
     name: string;
     authorizationId?: string | null;
+    successPath?: string;
+    cancelPath?: string;
   },
   env: StripeBillingEnv,
   idempotencyKey: string,
@@ -643,12 +645,14 @@ async function createHostedSetupSession(
   );
   const origin = (env.PUBLIC_SITE_URL?.trim() || 'https://sparkling-standard.com').replace(/\/+$/, '');
   const enrollmentId = `pmenr_${crypto.randomUUID()}`;
+  const successPath = input.successPath ?? '/payment-authorization/';
+  const cancelPath = input.cancelPath ?? '/payment-authorization/';
   const form = new URLSearchParams();
   form.set('mode', 'setup');
   form.set('customer', stripeCustomerId);
   form.set('payment_method_types[0]', 'card');
-  form.set('success_url', `${origin}/payment-authorization/?status=card_saved&session_id={CHECKOUT_SESSION_ID}`);
-  form.set('cancel_url', `${origin}/payment-authorization/?status=card_cancelled`);
+  form.set('success_url', `${origin}${successPath}?status=card_saved&session_id={CHECKOUT_SESSION_ID}`);
+  form.set('cancel_url', `${origin}${cancelPath}?status=card_cancelled`);
   form.set('metadata[checkout_kind]', 'saved_card_setup');
   form.set('metadata[customer_id]', input.customerId);
   form.set('metadata[enrollment_id]', enrollmentId);
@@ -774,6 +778,56 @@ export async function createCustomerCardSetupSession(
     env,
     `customer-card-setup-${customerId}-${crypto.randomUUID()}`,
   );
+  return { url: setup.url, sessionId: setup.sessionId, enrollmentId: setup.enrollmentId };
+}
+
+/**
+ * Customer-initiated saved-card enrollment from the customer portal. Uses the
+ * same Stripe-hosted setup session and webhook reconciliation as the
+ * administrator workflow; no raw card data touches this application.
+ */
+export async function createPortalSavedCardSetupSession(
+  db: D1Database,
+  customerId: string,
+  env: StripeBillingEnv,
+): Promise<{ url: string; sessionId: string; enrollmentId: string }> {
+  if (env.ADMIN_STRIPE_SAVED_CARDS_ENABLED !== 'true') {
+    throw new AdminAuthError(503, 'saved_cards_disabled');
+  }
+  const customer = await db
+    .prepare(
+      `SELECT c.id, c.first_name, c.last_name, c.company_name,
+              (SELECT value FROM customer_contacts cc WHERE cc.customer_id = c.id AND cc.kind = 'email' ORDER BY cc.is_primary DESC, cc.created_at ASC LIMIT 1) AS email
+       FROM customers c WHERE c.id = ? AND c.status = 'active' AND c.source <> 'financial_system' LIMIT 1`,
+    )
+    .bind(customerId)
+    .first<Record<string, unknown>>();
+  if (!customer) throw new AdminAuthError(404, 'customer_not_found');
+  if (!customer.email) throw new AdminAuthError(400, 'customer_email_required');
+  const name =
+    [customer.first_name, customer.last_name].filter(Boolean).join(' ') ||
+    String(customer.company_name ?? '') ||
+    'Customer';
+  const setup = await createHostedSetupSession(
+    db,
+    null,
+    {
+      customerId,
+      email: String(customer.email),
+      name,
+      successPath: '/portal/',
+      cancelPath: '/portal/',
+    },
+    env,
+    `portal-card-setup-${customerId}-${crypto.randomUUID()}`,
+  );
+  await audit(db, {
+    actorUserId: null,
+    action: 'portal.payment_method_enrollment_created',
+    entityType: 'customer',
+    entityId: customerId,
+    detail: setup.enrollmentId,
+  }).catch(() => undefined);
   return { url: setup.url, sessionId: setup.sessionId, enrollmentId: setup.enrollmentId };
 }
 

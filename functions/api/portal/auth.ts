@@ -1,6 +1,7 @@
 import { adminDb, type AdminDbEnv } from '../../../src/lib/admin/d1.ts';
 import { AdminAuthError } from '../../../src/lib/admin/operations.ts';
 import { checkPublicRateLimit, clientIp, consumePublicRateLimit, PUBLIC_RATE_LIMITS } from '../../../src/lib/public-rate-limit.ts';
+import { deviceLabel } from '../../../src/lib/admin/security.ts';
 import {
   clearPortalCookieHeader,
   hashPortalToken,
@@ -24,10 +25,12 @@ function json(body: unknown, status = 200, headers: Record<string, string> = {})
   });
 }
 
-async function requestHashes(request: Request): Promise<{ ipHash: string; userAgentHash: string }> {
+async function requestHashes(request: Request): Promise<{ ipHash: string; userAgentHash: string; deviceLabel: string }> {
+  const userAgent = request.headers.get('User-Agent') ?? 'unknown';
   return {
     ipHash: await hashPortalToken(clientIp(request)),
-    userAgentHash: await hashPortalToken(request.headers.get('User-Agent') ?? 'unknown'),
+    userAgentHash: await hashPortalToken(userAgent),
+    deviceLabel: deviceLabel(userAgent),
   };
 }
 

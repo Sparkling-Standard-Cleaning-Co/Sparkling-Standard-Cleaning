@@ -324,6 +324,50 @@ export async function createPaymentAuthorization(
   return { id: authorizationId, token, expiresAt };
 }
 
+export async function regeneratePaymentAuthorizationLink(
+  db: D1Database,
+  actor: AdminActor,
+  authorizationIdInput: string,
+): Promise<{ id: string; token: string; expiresAt: string }> {
+  const authorizationId = textValue(authorizationIdInput);
+  if (!authorizationId) throw new AdminAuthError(400, 'authorization_required');
+  const row = await db
+    .prepare(
+      `SELECT pa.id, pa.status, pa.customer_id, c.primary_branch_id
+       FROM payment_authorizations pa JOIN customers c ON c.id = pa.customer_id
+       WHERE pa.id = ? AND c.source <> 'financial_system' LIMIT 1`,
+    )
+    .bind(authorizationId)
+    .first<{ id: string; status: string; customer_id: string; primary_branch_id: string | null }>();
+  if (!row) throw new AdminAuthError(404, 'authorization_not_found');
+  if (actor.role !== 'owner') {
+    if (!actor.branchId || row.primary_branch_id !== actor.branchId) {
+      throw new AdminAuthError(403, 'forbidden');
+    }
+  }
+  if (row.status !== 'pending_signature') {
+    throw new AdminAuthError(409, 'authorization_not_pending_signature');
+  }
+  const token = randomToken(32);
+  const expiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `UPDATE payment_authorizations
+       SET signing_token_hash = ?, token_expires_at = ?, updated_at = ?
+       WHERE id = ? AND status = 'pending_signature'`,
+    )
+    .bind(await hashToken(token), expiresAt, now, authorizationId)
+    .run();
+  await audit(db, {
+    actorUserId: actor.id,
+    action: 'payment_authorization.link_regenerated',
+    entityType: 'payment_authorization',
+    entityId: authorizationId,
+  });
+  return { id: authorizationId, token, expiresAt };
+}
+
 export async function getPaymentAuthorization(
   db: D1Database,
   token: string,

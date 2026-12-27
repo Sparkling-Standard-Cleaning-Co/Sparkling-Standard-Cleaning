@@ -3411,7 +3411,7 @@ function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace
             <p class="admin-muted">Payment method: ${esc(String(authorization.savedPaymentMethodLabel || 'Not linked'))} · Used ${esc(String(Number(authorization.usageCount) || 0))} time(s)${Number(authorization.usageTotalCents) > 0 ? ` (${esc(money(Number(authorization.usageTotalCents)))} collected)` : ''}${authorization.lastUsedAt ? ` · Last ${esc(dateTime(String(authorization.lastUsedAt)))}` : ''}${authorization.revokedAt ? ` · Revoked ${esc(dateTime(String(authorization.revokedAt)))}` : ''}</p>
             ${sourceSigningRequestId ? `<p class="admin-muted">Structured record reconciled from executed signed document${authorization.reconciledAt ? ` on ${esc(dateTime(String(authorization.reconciledAt)))}` : ''}${authorization.sourceDocumentSha256 ? ` · Document SHA-256 ${esc(String(authorization.sourceDocumentSha256))}` : ''}.</p>` : ''}
             ${details}
-            <div class="admin-actions">${revocable ? `<button class="btn btn--danger btn--small" type="button" data-admin-action="authorization-revoke" data-id="${esc(customerId)}" data-authorization-id="${esc(id)}">Revoke authorization</button>` : ''}${canWrite && effectiveStatus === 'pending_card' ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-card-setup-auth" data-id="${esc(customerId)}" data-authorization-id="${esc(id)}">Open hosted card setup</button>` : ''}${sourceSigningRequestId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(sourceSigningRequestId)}">View source signed packet</button>` : ''}</div>
+            <div class="admin-actions">${revocable ? `<button class="btn btn--danger btn--small" type="button" data-admin-action="authorization-revoke" data-id="${esc(customerId)}" data-authorization-id="${esc(id)}">Revoke authorization</button>` : ''}${canWrite && effectiveStatus === 'pending_signature' ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-regenerate-auth-link" data-id="${esc(customerId)}" data-authorization-id="${esc(id)}">Issue fresh signing link</button>` : ''}${canWrite && effectiveStatus === 'pending_card' ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-card-setup-auth" data-id="${esc(customerId)}" data-authorization-id="${esc(id)}">Open hosted card setup</button>` : ''}${sourceSigningRequestId ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="document-request-open" data-id="${esc(sourceSigningRequestId)}">View source signed packet</button>` : ''}</div>
           </div>`;
         })
         .join('')
@@ -3501,8 +3501,105 @@ function billingWorkspaceCard(customerId: string, rawAuto: unknown, rawWorkspace
   ]
     .filter(Boolean)
     .join('');
+  const activeMethods = methods.filter((method) => String(method.status) === 'active');
+  const defaultMethod = activeMethods.find((method) => method.isDefault === true) ?? activeMethods[0] ?? null;
+  const activePlans = context.recurringPlans.filter((plan) => String(plan.status ?? '') === 'active');
+  const activeRecurringAuthorization = authorizations.find(
+    (authorization) =>
+      String(authorization.authorizationKind ?? '') === 'recurring' &&
+      String(authorization.effectiveStatus ?? '') === 'active',
+  );
+  const pendingAuthorization = authorizations.find((authorization) =>
+    ['pending_signature', 'pending_card'].includes(String(authorization.effectiveStatus ?? '')),
+  );
+  const failedPayments = context.payments.filter((payment) =>
+    ['failed', 'partially_refunded'].includes(String(payment.status ?? '')),
+  );
+  const setupSteps = [
+    {
+      title: 'Stripe customer association',
+      status: profile.stripeCustomerId ? 'Linked' : 'Not linked yet',
+      ok: Boolean(profile.stripeCustomerId),
+      detail: profile.stripeCustomerId
+        ? `Stripe customer ${String(profile.stripeCustomerId)} is associated with this customer.`
+        : 'Adding a payment method through Stripe-hosted setup creates and links the Stripe customer.',
+      action: canWrite
+        ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-add-method" data-id="${esc(customerId)}">${profile.stripeCustomerId ? 'Add another card' : 'Add payment method'}</button>`
+        : '',
+    },
+    {
+      title: 'Saved card',
+      status: defaultMethod ? 'Saved card on file' : activeMethods.length ? 'Saved card on file (no default)' : 'Missing',
+      ok: activeMethods.length > 0,
+      detail: defaultMethod
+        ? `${titleCase(String(defaultMethod.brand ?? 'Card'))} ending ${String(defaultMethod.last4 ?? '')}${defaultMethod.expMonth && defaultMethod.expYear ? `, expires ${String(defaultMethod.expMonth).padStart(2, '0')}/${String(defaultMethod.expYear)}` : ''}. Only masked metadata is stored.`
+        : 'No active saved card. Use Stripe-hosted card entry; card numbers never touch this site.',
+      action: '',
+    },
+    {
+      title: 'Customer-specific signed authorization',
+      status: activeRecurringAuthorization
+        ? 'Active recurring authorization'
+        : pendingAuthorization
+          ? titleCase(String(pendingAuthorization.effectiveStatus ?? '').replaceAll('_', ' '))
+          : activePlans.length
+            ? 'Not linked to the current plan'
+            : 'Not recorded',
+      ok: Boolean(activeRecurringAuthorization),
+      detail: activeRecurringAuthorization
+        ? `${titleCase(String(activeRecurringAuthorization.frequency ?? ''))} · ${money(Number(activeRecurringAuthorization.maxAmountCents) || 0)} maximum per charge · ${String(activeRecurringAuthorization.propertyAddress ?? 'No property')} · expires ${activeRecurringAuthorization.expiresAt ? dateTime(String(activeRecurringAuthorization.expiresAt)) : 'not set'} · ${reconciliationTimingLabel(String(activeRecurringAuthorization.collectionTiming ?? 'after_service'))}.`
+        : pendingAuthorization
+          ? `Authorization ${String(pendingAuthorization.id ?? '')} is ${titleCase(String(pendingAuthorization.effectiveStatus ?? '').replaceAll('_', ' '))}. Issue a fresh signing link or complete Stripe-hosted card setup.`
+          : 'A generic signed packet or previous one-time payment is not sufficient. Create a customer- and plan-specific authorization, or review and link an executed plan-specific document.',
+      action: [
+        activePlans.length
+          ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-plan-authorization" data-id="${esc(customerId)}" data-plan-id="${esc(String(activePlans[0]?.id ?? ''))}">Generate from current plan</button>`
+          : '',
+        pendingAuthorization && String(pendingAuthorization.effectiveStatus ?? '') === 'pending_signature' && canWrite
+          ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-regenerate-auth-link" data-id="${esc(customerId)}" data-authorization-id="${esc(String(pendingAuthorization.id ?? ''))}">Issue fresh signing link</button>`
+          : '',
+        canWrite
+          ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-request-authorization" data-id="${esc(customerId)}">Open authorization form</button>`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(''),
+    },
+    {
+      title: 'Automatic payments',
+      status: auto.enabled === true ? 'On' : auto.ready === true ? 'Ready to enable' : 'Off',
+      ok: auto.enabled === true,
+      detail:
+        auto.enabled === true
+          ? `Enabled. ${auto.collectionBlockedReason ? `Collection is blocked: ${automaticPaymentPrerequisiteLabel(String(auto.collectionBlockedReason))}.` : 'A verified recurring authorization and linked card cover automatic collection.'}`
+          : Array.isArray(auto.prerequisites) && auto.prerequisites.length
+            ? `Needs ${(auto.prerequisites as unknown[]).map((code) => automaticPaymentPrerequisiteLabel(String(code))).join('; ')}.`
+            : 'Prerequisites are complete; open the automatic-payments section to enable it.',
+      action: `<button class="btn btn--ghost btn--small" type="button" data-admin-action="billing-scroll-automatic" data-id="${esc(customerId)}">Review automatic payments</button>`,
+    },
+    {
+      title: 'Outstanding invoices and payment issues',
+      status: openInvoices.length ? `${openInvoices.length} open invoice(s)` : 'None outstanding',
+      ok: openInvoices.length === 0 && failedPayments.length === 0,
+      detail: `${openInvoices.length ? `${money(openBalance)} outstanding. ` : ''}${failedPayments.length ? `${failedPayments.length} failed or reversed payment(s) need review.` : 'No failed payments recorded.'}${auto.processingPayment ? ' A saved-card payment is currently processing; reconcile its outcome before retrying.' : ''}`,
+      action: openInvoices.length && canWrite
+        ? `<button class="btn btn--secondary btn--small" type="button" data-admin-action="billing-collect-invoice" data-invoice-id="${esc(String(openInvoices[0]?.id ?? ''))}">Collect invoice payment</button>`
+        : '',
+    },
+  ];
+  const guidedSetup = `<div class="admin-billing-section admin-payment-setup" data-payment-setup-guide="${esc(customerId)}">
+      <h4>Guided payment setup</h4>
+      <ol class="admin-setup-steps">${setupSteps
+        .map(
+          (step, index) =>
+            `<li class="admin-setup-step${step.ok ? ' admin-setup-step--done' : ''}"><p><strong>${index + 1}. ${esc(step.title)}</strong> <span class="admin-status">${esc(step.status)}</span></p><p class="admin-muted">${esc(step.detail)}</p>${step.action ? `<div class="admin-actions">${step.action}</div>` : ''}</li>`,
+        )
+        .join('')}</ol>
+      <p class="admin-muted">No charge is made by completing these steps. Automatic collection remains gated by the signed authorization scope and the four production payment gates.</p>
+    </div>`;
   return `<h3>Billing &amp; Payments</h3>
     <div class="admin-card" data-billing-workspace="${esc(customerId)}">
+      ${guidedSetup}
       <div class="admin-billing-grid">
         <div>
           <h4>Billing profile</h4>
@@ -4308,6 +4405,7 @@ function customerOverviewTabHtml(customerId: string, data: Record<string, unknow
   const properties = recordArray(data.propertiesSummary);
   const timeline = recordArray(data.timeline);
   const tasks = recordArray(data.tasks);
+  const portalRequests = recordArray(data.portalRequests);
   const recurringPlans = recordArray(data.recurringPlans).filter((plan) =>
     ['active', 'paused'].includes(String(plan.status ?? '')),
   );
@@ -4330,6 +4428,38 @@ function customerOverviewTabHtml(customerId: string, data: Record<string, unknow
             `<div class="admin-record"><strong>${esc(titleCase(contact.kind))}</strong>: ${esc(contact.value)}${Number(contact.is_primary) === 1 ? ' <span class="admin-status">Primary</span>' : ''}${canWrite ? `<div class="admin-actions"><button class="btn btn--ghost btn--small" type="button" data-admin-action="contact-primary" data-id="${esc(customerId)}" data-contact-id="${esc(contact.id)}">Select as primary</button><button class="btn btn--ghost btn--small" type="button" data-admin-action="contact-correct" data-id="${esc(customerId)}" data-contact-id="${esc(contact.id)}" data-contact-kind="${esc(contact.kind)}" data-contact-value="${esc(contact.value)}">Correct value</button></div>` : ''}</div>`,
         )
         .join('') || '<p class="admin-muted">No contacts recorded.</p>'}</div>`;
+  const portalRequestCard = portalRequests.length
+    ? `<div class="admin-card" style="margin-top:1rem;" data-customer-portal-requests>
+        <div class="admin-detail-head"><h3>Customer portal requests</h3><span class="admin-muted">${portalRequests.filter((request) => !['resolved', 'closed'].includes(String(request.status ?? ''))).length} open</span></div>
+        <p class="admin-muted">Customer-submitted requests are requests only. Nothing is changed on the account, appointment or property until your team reviews and applies it. Customer-visible resolutions appear in the portal.</p>
+        ${portalRequests
+          .map((request) => {
+            const details = asRecord(request.details);
+            const detailBits = Object.entries(details)
+              .filter(([, value]) => value !== '' && value !== null && value !== undefined)
+              .map(([key, value]) => `${titleCase(key.replaceAll('_', ' '))}: ${String(value)}`)
+              .join(' · ');
+            const open = !['resolved', 'closed'].includes(String(request.status ?? ''));
+            return `<div class="admin-record" data-portal-request="${esc(request.id)}">
+              <p><strong>${esc(titleCase(String(request.kind ?? 'request')))}</strong> <span class="admin-status">${esc(titleCase(String(request.status ?? 'received')))}</span> <span class="admin-muted">· submitted ${esc(dateTime(String(request.createdAt ?? '')))}</span></p>
+              ${request.appointmentId ? `<p class="admin-muted">Appointment: ${esc(String(request.appointmentId))}</p>` : ''}
+              <p>${esc(String(request.message ?? ''))}</p>
+              ${detailBits ? `<p class="admin-muted">${esc(detailBits)}</p>` : ''}
+              ${request.customerVisibleResolution ? `<p class="admin-muted"><strong>Customer-visible response:</strong> ${esc(String(request.customerVisibleResolution))}</p>` : ''}
+              ${canWrite && open ? `<details class="admin-detail-toggle"><summary>Review or resolve request</summary>
+                <form class="admin-form admin-form--grid" data-form="portal-request-update" style="max-width:none">
+                  <input type="hidden" name="customerId" value="${esc(customerId)}" />
+                  <input type="hidden" name="requestId" value="${esc(request.id)}" />
+                  <label>Status <select name="status"><option value="received"${request.status === 'received' ? ' selected' : ''}>Received</option><option value="reviewing"${request.status === 'reviewing' ? ' selected' : ''}>Reviewing</option><option value="resolved"${request.status === 'resolved' ? ' selected' : ''}>Resolved</option><option value="closed"${request.status === 'closed' ? ' selected' : ''}>Closed</option></select></label>
+                  <label class="admin-field--wide">Internal resolution note <textarea name="resolutionNote" rows="2" maxlength="2000">${esc(request.resolutionNote ?? '')}</textarea></label>
+                  <label class="admin-field--wide">Customer-visible response (optional) <textarea name="customerVisibleResolution" rows="2" maxlength="1000">${esc(request.customerVisibleResolution ?? '')}</textarea></label>
+                  <button class="btn btn--secondary btn--small" type="submit">Save request review</button>
+                </form></details>` : ''}
+            </div>`;
+          })
+          .join('')}
+      </div>`
+    : '';
   return `<div class="admin-customer-overview-grid">
       <div class="admin-customer-overview-column">
         <div class="admin-card">
@@ -4344,6 +4474,7 @@ function customerOverviewTabHtml(customerId: string, data: Record<string, unknow
         ${reviewCard}
       </div>
       <div class="admin-customer-overview-column">
+        ${portalRequestCard}
         <div class="admin-card">
           <div class="admin-detail-head"><h3>Tasks</h3><span class="admin-muted">${tasks.length} recorded</span></div>
           ${!anonymized && canWrite ? `<form class="admin-inline-form admin-task-quick-form" data-task-customer-form="${esc(customerId)}"><input type="hidden" name="customerId" value="${esc(customerId)}" /><label class="admin-task-quick-form__title">New task <input name="title" type="text" maxlength="200" placeholder="Follow up with customer…" required /></label><label>Due <input name="dueDate" type="date" /></label><button class="btn btn--secondary btn--small" type="submit">Add task</button></form>` : ''}
@@ -13256,6 +13387,24 @@ document.addEventListener('submit', (event) => {
       .then(() => openCustomer(customerId))
       .catch((error) => setAppError(friendly(error)));
   }
+  if (kind === 'portal-request-update') {
+    const customerId = value('customerId');
+    void api('/api/admin/portal-requests', {
+      method: 'POST',
+      body: JSON.stringify({
+        action: 'update',
+        id: value('requestId'),
+        status: value('status'),
+        resolutionNote: value('resolutionNote'),
+        customerVisibleResolution: value('customerVisibleResolution'),
+      }),
+    })
+      .then(async () => {
+        setSuccess('Portal request review saved.');
+        await openCustomer(customerId);
+      })
+      .catch((error) => setAppError(friendly(error)));
+  }
   if (kind === 'access-create' || kind === 'access-update') {
     const propertyId = form.dataset.propertyId || value('propertyId');
     const isoOrEmpty = (raw: string) => (raw && Number.isFinite(Date.parse(raw)) ? new Date(raw).toISOString() : '');
@@ -14057,6 +14206,48 @@ async function prefillRevisedAuthorization(
   );
 }
 
+async function prefillAuthorizationFromPlan(customerId: string, planId: string): Promise<void> {
+  if (!planId) {
+    setAppError('Choose an active recurring plan first.');
+    return;
+  }
+  try {
+    const params = new URLSearchParams({
+      view: 'signed-authorization-review',
+      customerId,
+      planId,
+      collectionTiming: 'after_service',
+    });
+    const data = await api<SignedAuthorizationReviewData & { ok?: boolean }>(
+      `/api/admin/payment-authorizations?${params.toString()}`,
+    );
+    signedAuthorizationReviewState = data;
+    await prefillRevisedAuthorization(customerId, planId, 'after_service');
+    const plan = data.plans.find((entry) => entry.id === planId);
+    const form = document.querySelector<HTMLFormElement>(
+      `[data-billing-workspace="${CSS.escape(customerId)}"] form[data-payment-auth-form]`,
+    );
+    if (!form || !plan) return;
+    const maxField = form.querySelector<HTMLInputElement>('[name="maxAmount"]');
+    if (maxField) maxField.value = (plan.ongoingPriceCents / 100).toFixed(2);
+    const expiryField = form.querySelector<HTMLInputElement>('[name="expiresAt"]');
+    if (expiryField && plan.firstChargeDate) {
+      const expiry = new Date(`${plan.firstChargeDate}T23:59:00`);
+      if (Number.isFinite(expiry.getTime())) {
+        expiry.setFullYear(expiry.getFullYear() + 1);
+        const local = new Date(expiry.getTime() - expiry.getTimezoneOffset() * 60_000);
+        expiryField.value = local.toISOString().slice(0, 16);
+      }
+    }
+    maxField?.focus();
+    setSuccess(
+      'Plan-specific recurring authorization prefilled from the active plan (service, property, frequency, price, maximum per charge, first eligible charge date and a one-year expiration). Review the terms, then choose Create signing link. No request has been created or sent yet.',
+    );
+  } catch (error) {
+    setAppError(friendly(error));
+  }
+}
+
 async function linkSignedAuthorizationFromReview(
   customerId: string,
   button: HTMLElement,
@@ -14603,6 +14794,28 @@ document.addEventListener('click', (event) => {
         })
         .catch((error) => setAppError(friendly(error)));
     });
+    return;
+  }
+  if (actionName === 'billing-plan-authorization') {
+    void prefillAuthorizationFromPlan(id, target.dataset.planId ?? '');
+    return;
+  }
+  if (actionName === 'billing-regenerate-auth-link') {
+    const authorizationId = target.dataset.authorizationId ?? '';
+    setAppError();
+    void api<{ link: string; expiresAt: string }>('/api/admin/payment-authorizations', {
+      method: 'POST',
+      body: JSON.stringify({ action: 'regenerate_link', authorizationId }),
+    })
+      .then((result) => {
+        const targetEl = document.querySelector<HTMLElement>('[data-billing-auth-result]');
+        if (targetEl) {
+          targetEl.innerHTML = `<div class="admin-record"><p><strong>Fresh single-use signing link</strong> (expires ${esc(dateTime(result.expiresAt))})</p><p><a href="${esc(result.link)}" target="_blank" rel="noopener noreferrer">${esc(result.link)}</a></p><p class="admin-muted">The previous link, if any, is no longer valid. Signing records the customer-specific authorization only; no charge is made and automatic payments stay unchanged.</p></div>`;
+          targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        setSuccess('Fresh payment authorization signing link created. No card was saved and no charge was made.');
+      })
+      .catch((error) => setAppError(friendly(error)));
     return;
   }
   if (actionName === 'billing-request-authorization') {

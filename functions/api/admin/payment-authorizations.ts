@@ -4,6 +4,7 @@ import { verifyPassword } from '../../../src/lib/admin/auth.ts';
 import {
   createPaymentAuthorization,
   listPaymentAuthorizations,
+  regeneratePaymentAuthorizationLink,
   revokePaymentAuthorization,
   type AuthorizationKind,
   type CollectionTiming,
@@ -187,6 +188,16 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       const origin = (context.env.PUBLIC_SITE_URL?.trim() || new URL(context.request.url).origin).replace(/\/+$/, '');
       const link = `${origin}/payment-authorization/?token=${encodeURIComponent(result.token)}`;
       return json({ ok: true, ...result, link });
+    }
+    if (action === 'regenerate_link') {
+      const result = await regeneratePaymentAuthorizationLink(
+        db,
+        actor,
+        String(body.authorizationId ?? ''),
+      );
+      const origin = (context.env.PUBLIC_SITE_URL?.trim() || new URL(context.request.url).origin).replace(/\/+$/, '');
+      const link = `${origin}/payment-authorization/?token=${encodeURIComponent(result.token)}`;
+      return json({ ok: true, id: result.id, expiresAt: result.expiresAt, link });
     }
     if (action === 'link_signed_authorization') {
       const result = await linkSignedAuthorization(db, actor, {

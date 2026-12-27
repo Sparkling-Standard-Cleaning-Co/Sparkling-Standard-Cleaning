@@ -17,6 +17,7 @@ import { loadAutomaticPaymentState } from './automatic-payments.ts';
 import { loadBillingWorkspace } from './billing-workspace.ts';
 import { listTasks } from './tasks.ts';
 import { normalizePipelineStage, pipelineStageForStatus } from './pipeline.ts';
+import { listCustomerPortalRequests } from '../portal/service.ts';
 
 function now(): string {
   return new Date().toISOString();
@@ -872,7 +873,7 @@ export async function getCustomer360(
   };
 
   if (tab === 'overview') {
-    const [timeline, tasks, appointments, reviewState] = await Promise.all([
+    const [timeline, tasks, appointments, reviewState, portalRequests] = await Promise.all([
       loadTimeline(false),
       loadTasks(5),
       loadEnrichedAppointments(5, true),
@@ -881,6 +882,7 @@ export async function getCustomer360(
         .bind(customerId)
         .first<Record<string, unknown>>()
         .catch(() => null),
+      listCustomerPortalRequests(db, { customerId, limit: 20 }).catch(() => []),
     ]);
     return {
       ...base,
@@ -889,6 +891,7 @@ export async function getCustomer360(
       upcomingAppointments: appointments,
       recurringPlans: planRows,
       reviewState,
+      portalRequests,
     };
   }
 
