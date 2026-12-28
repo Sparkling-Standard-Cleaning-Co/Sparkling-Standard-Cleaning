@@ -71,15 +71,26 @@ import {
   type OwnerEmailAttachment,
 } from '../../src/lib/forms/owner-email.ts';
 import { buildPhotoViewUrl } from './photo-auth.ts';
-import { createPendingBookingRequest } from '../../src/lib/booking/requests.ts';
+import {
+  createPendingBookingRequest,
+  createPendingReviewRequest,
+} from '../../src/lib/booking/requests.ts';
 import type { BookingHold } from '../../src/lib/booking/holds.ts';
+import { planCrew } from '../../src/lib/booking/crew.ts';
+import { zonedTimeToUtc } from '../../src/lib/booking/time.ts';
+import { recordBookingReviewAlert } from '../../src/lib/booking/operational-review.ts';
+import { bookingConfig } from '../../src/config/booking.ts';
+import { zipReference } from '../../src/config/geography.ts';
 import { paymentLedger, type LedgerBucket } from '../../src/lib/payments/ledger.ts';
 import { resolveRoute } from '../../src/lib/travel/server-routing.ts';
 import type { D1Database } from '../../src/lib/admin/d1.ts';
 import { persistLeadSubmission, updateLeadDelivery } from '../../src/lib/admin/lead-persistence.ts';
 import { recordServerAnalyticsEvent } from '../../src/lib/analytics/first-party.ts';
 import { requestPricingConfig } from '../../src/lib/pricing/server.ts';
-import { resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
+import {
+  isApprovedTampaServiceCounty,
+  resolveServiceBranchStrict,
+} from '../../src/lib/branches/registry.ts';
 import { branchTravelOrigin } from '../../src/lib/branches/operations.ts';
 import { reverseGeocode } from '../../src/lib/location/server-geocode.ts';
 import {
@@ -208,6 +219,13 @@ const SERVER_OWNED_KEYS = new Set([
   'terms_record_status',
   'booking_request_id',
   'booking_request_status',
+  'booking_hold_status',
+  'assignment_status',
+  'review_reason',
+  'required_crew_size',
+  'requested_window',
+  'travel_distance_miles',
+  'travel_duration_minutes',
 ]);
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -233,6 +251,60 @@ function sanitizePreferredDate(fields: Record<string, string>): void {
     fields.preferred_date_note =
       'submitted preferred date was invalid or out of range (beyond the 60-day scheduling window) and was discarded';
   }
+}
+
+function preferredStartMinutes(raw: string): { minutes: number; label: string } {
+  const value = raw.trim();
+  const match = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(value);
+  if (match) {
+    let hour = Number(match[1]);
+    const minute = Number(match[2]);
+    const meridiem = (match[3] ?? '').toUpperCase();
+    if (Number.isFinite(hour) && Number.isFinite(minute)) {
+      if (meridiem === 'PM' && hour < 12) hour += 12;
+      if (meridiem === 'AM' && hour === 12) hour = 0;
+      const minutes = Math.max(7 * 60, Math.min(18 * 60 + 45, hour * 60 + minute));
+      const hour12 = ((Math.floor(minutes / 60) + 11) % 12) + 1;
+      const suffix = minutes >= 12 * 60 ? 'PM' : 'AM';
+      return {
+        minutes,
+        label: `${hour12}:${String(minutes % 60).padStart(2, '0')} ${suffix}`,
+      };
+    }
+  }
+  if (/afternoon|second|12:30/i.test(value)) {
+    return { minutes: 12 * 60 + 30, label: '12:30 PM' };
+  }
+  if (/morning|first|7:00/i.test(value)) {
+    return { minutes: 7 * 60, label: '7:00 AM' };
+  }
+  return { minutes: 7 * 60, label: '7:00 AM' };
+}
+
+function reviewCrewPlan(
+  laborHours: number | null,
+  startMinutes: number,
+): { crewSize: number; durationMinutes: number } {
+  if (laborHours !== null && Number.isFinite(laborHours) && laborHours > 0) {
+    const plan = planCrew({
+      laborHours,
+      startMinutes,
+      workdayEndMinutes: 19 * 60,
+      minimumJobMinutes: bookingConfig.minimumJobMinutes,
+      maximumJobMinutes: bookingConfig.maximumJobMinutes,
+      maxCrewSize: bookingConfig.maxCrewSize,
+      efficiency: bookingConfig.crewEfficiency,
+      slotMinutes: bookingConfig.slotMinutes,
+    });
+    return {
+      crewSize: Math.max(1, Math.min(bookingConfig.maxCrewSize, plan.crewSize)),
+      durationMinutes: Math.max(
+        bookingConfig.minimumJobMinutes,
+        Math.min(bookingConfig.maximumJobMinutes, plan.durationMinutes),
+      ),
+    };
+  }
+  return { crewSize: 1, durationMinutes: 120 };
 }
 
 function json(body: unknown, status = 200): Response {
@@ -555,11 +627,13 @@ export async function onRequestPost(context: {
   // never trusted; a mismatch is flagged for owner review rather than rejected.
   // When the owner switch is off, every client-supplied price field is removed
   // and the request is recorded as a scope review only.
+  let serverDestinationCounty = '';
   if (clean.request_type === 'facility_estimate') {
     // Do not trust the client's travel fields. Re-resolve and re-route the
     // facility destination server-side; the verified flag is only true for an
     // exact geocoded address with a live route and a real driving duration.
     const facilityDestination = await resolveServerDestination(clean, env).catch(() => null);
+    serverDestinationCounty = facilityDestination?.county ?? '';
     const facilityOrigin = branchOrigin;
     const facilityRoute =
       facilityOrigin && facilityDestination
@@ -575,6 +649,22 @@ export async function onRequestPost(context: {
       routedTravelVerified: facilityTravelVerified,
       pricingConfig,
     });
+    if (
+      branch.id === 'branch_tampa' &&
+      facilityDestination?.county &&
+      !isApprovedTampaServiceCounty(facilityDestination.county)
+    ) {
+      return json(
+        {
+          ok: false,
+          error: 'service_area_inquiry_required',
+          reason: 'outside_service_county',
+          message:
+            'This address is outside the approved Tampa Bay service counties. Please request a personal service-area review.',
+        },
+        409,
+      );
+    }
     if (!facility.pricingEnabled) stripFacilityPricingFields(clean);
     clean.facility_quote_verified = !facilityTravelVerified
       ? 'unverifiable'
@@ -665,8 +755,32 @@ export async function onRequestPost(context: {
         env,
         Date.now(),
         pricingConfig,
-        { branchId: branch.id, origin: branchOrigin, travelLimitMiles: branch.travelLimitMiles },
+        {
+          branchId: branch.id,
+          origin: branchOrigin,
+          travelLimitMiles: branch.travelLimitMiles,
+          travelEnforcementMode: branch.travelEnforcementMode,
+          travelWarningMiles: branch.travelWarningMiles,
+          travelCriticalMiles: branch.travelCriticalMiles,
+        },
       );
+      serverDestinationCounty = verification.travel.destinationCounty ?? '';
+      if (
+        branch.id === 'branch_tampa' &&
+        verification.travel.destinationCounty &&
+        !isApprovedTampaServiceCounty(verification.travel.destinationCounty)
+      ) {
+        return json(
+          {
+            ok: false,
+            error: 'service_area_inquiry_required',
+            reason: 'outside_service_county',
+            message:
+              'This address is outside the approved Tampa Bay service counties. Please request a personal service-area review.',
+          },
+          409,
+        );
+      }
       clean.verification_status = 'authoritative';
       clean.quote_verified = verification.status;
       clean.client_price = verification.clientPrice !== null ? String(verification.clientPrice) : '';
@@ -781,6 +895,25 @@ export async function onRequestPost(context: {
       };
     }
   }
+  if (branch.id === 'branch_tampa' && transactionalRequest) {
+    let destinationCounty = serverDestinationCounty;
+    if (!destinationCounty) {
+      const destination = await resolveServerDestination(clean, env).catch(() => null);
+      destinationCounty = destination?.county ?? '';
+    }
+    if (destinationCounty && !isApprovedTampaServiceCounty(destinationCounty)) {
+      return json(
+        {
+          ok: false,
+          error: 'service_area_inquiry_required',
+          reason: 'outside_service_county',
+          message:
+            'This address is outside the approved Tampa Bay service counties. Please request a personal service-area review.',
+        },
+        409,
+      );
+    }
+  }
 
   // Customer photos: validate every submitted reference against this request's
   // server-generated prefix and confirm the object exists in private storage.
@@ -836,6 +969,19 @@ export async function onRequestPost(context: {
       ? { PHOTOS_BUCKET: env.PHOTOS_BUCKET as unknown as LedgerBucket }
       : {}),
   });
+  interface ActiveHoldSummary {
+    id: string;
+    start: string;
+    end: string;
+    durationMinutes?: number;
+    resourceIds?: string[];
+    crewSize?: number;
+    requiredCrewSize?: number;
+    staffingPending?: boolean;
+    planningPending?: boolean;
+    branchId?: string;
+  }
+  let activeHold: ActiveHoldSummary | null = null;
   if (!clean.booking_hold_id) {
     delete clean.booking_slot_start;
     delete clean.booking_slot_end;
@@ -860,9 +1006,13 @@ export async function onRequestPost(context: {
           end?: string;
           expiresAt?: string;
           reference?: string;
+          durationMinutes?: number;
+          resourceIds?: string[];
           crewSize?: number;
           requiredCrewSize?: number;
           staffingPending?: boolean;
+          planningPending?: boolean;
+          branchId?: string;
         } = {};
         try {
           hold = JSON.parse((await object.text?.()) ?? '{}');
@@ -878,6 +1028,18 @@ export async function onRequestPost(context: {
           if (hold.end) clean.booking_slot_end = hold.end;
           if (hold.expiresAt) clean.booking_hold_expires_at = hold.expiresAt;
           if (hold.reference) clean.booking_hold_reference = hold.reference;
+          activeHold = {
+            id: holdId,
+            start: hold.start ?? '',
+            end: hold.end ?? '',
+            ...(hold.durationMinutes ? { durationMinutes: hold.durationMinutes } : {}),
+            ...(Array.isArray(hold.resourceIds) ? { resourceIds: hold.resourceIds } : {}),
+            ...(hold.crewSize ? { crewSize: hold.crewSize } : {}),
+            ...(hold.requiredCrewSize ? { requiredCrewSize: hold.requiredCrewSize } : {}),
+            ...(hold.staffingPending ? { staffingPending: true } : {}),
+            ...(hold.planningPending ? { planningPending: true } : {}),
+            ...(hold.branchId ? { branchId: hold.branchId } : {}),
+          };
           if (hold.staffingPending) {
             clean.staffing_pending = 'yes';
             clean.required_crew_size = String(hold.requiredCrewSize ?? hold.crewSize ?? 2);
@@ -898,6 +1060,120 @@ export async function onRequestPost(context: {
           }
         }
       }
+    }
+  }
+
+  // A reservation request may still be submitted when a live slot cannot be
+  // confirmed (crew/capacity/staffing unavailable). It is recorded as pending
+  // assignment for management review, never as a confirmed appointment and
+  // never with an automatic payment commitment.
+  let reviewPending = false;
+  if (
+    clean.request_type === 'reservation_request' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(clean.preferred_date ?? '')
+  ) {
+    const requestedDate = clean.preferred_date as string;
+    const branchTimeZone = branch.timezone || 'America/Chicago';
+    const laborHoursRaw = Number(
+      clean.estimated_labor_hours ?? clean.verified_labor_hours ?? clean.labor_hours ?? '',
+    );
+    const laborHours = Number.isFinite(laborHoursRaw) && laborHoursRaw > 0 ? laborHoursRaw : null;
+    const clock = preferredStartMinutes(clean.preferred_time ?? '');
+    const fallbackStart = zonedTimeToUtc(
+      requestedDate,
+      `${String(Math.floor(clock.minutes / 60)).padStart(2, '0')}:${String(clock.minutes % 60).padStart(2, '0')}`,
+      branchTimeZone,
+    ).toISOString();
+    const plan = reviewCrewPlan(laborHours, clock.minutes);
+    const needsReview =
+      !activeHold || activeHold.staffingPending === true || activeHold.planningPending === true;
+    if (needsReview) {
+      reviewPending = true;
+      const startIso = activeHold?.start || fallbackStart;
+      const endIso =
+        activeHold?.end ||
+        new Date(Date.parse(startIso) + plan.durationMinutes * 60_000).toISOString();
+      const durationMinutes =
+        activeHold?.durationMinutes ||
+        Math.max(30, Math.round((Date.parse(endIso) - Date.parse(startIso)) / 60_000));
+      const requiredCrewSize = Math.max(
+        1,
+        Math.round(activeHold?.requiredCrewSize ?? plan.crewSize),
+      );
+      if (!activeHold) {
+        const syntheticHoldId = `${requestedDate}__${crypto.randomUUID()}`;
+        const requestId = `BR-${syntheticHoldId}`;
+        const destinationLat = Number(clean.pin_latitude);
+        const destinationLng = Number(clean.pin_longitude);
+        const zipPoint = zipReference[String(clean.zip ?? '').slice(0, 5)];
+        const destination =
+          Number.isFinite(destinationLat) &&
+          Number.isFinite(destinationLng) &&
+          (Math.abs(destinationLat) > 0.000001 || Math.abs(destinationLng) > 0.000001)
+            ? { lat: destinationLat, lng: destinationLng }
+            : zipPoint
+              ? { lat: zipPoint.lat, lng: zipPoint.lng }
+              : null;
+        const locationText =
+          [
+            clean.service_address,
+            clean.address_unit,
+            clean.address_city,
+            clean.address_state,
+            clean.zip,
+          ]
+            .filter(Boolean)
+            .join(', ') || 'Service address on request';
+        clean.booking_hold_id = syntheticHoldId;
+        clean.booking_hold_status = 'pending_review';
+        clean.booking_slot_start = startIso;
+        clean.booking_slot_end = endIso;
+        delete clean.booking_hold_expires_at;
+        clean.booking_request_id = requestId;
+        clean.preferred_time = clock.label;
+        if (holdBucket && destination) {
+          try {
+            const request = await createPendingReviewRequest(holdBucket, {
+              id: syntheticHoldId,
+              date: requestedDate,
+              start: startIso,
+              end: endIso,
+              durationMinutes,
+              destination,
+              locationText,
+              reference: clean.quote_reference || requestId,
+              branchId: branch.id,
+              crewSize: requiredCrewSize,
+              requiredCrewSize,
+              reviewReason:
+                'Customer requested this date and start window; live staffing/capacity could not be confirmed, so the request requires operational review.',
+            });
+            clean.booking_request_id = request.id;
+            clean.booking_request_status = 'pending_assignment';
+          } catch {
+            clean.booking_request_status = 'pending_request_storage_failed';
+          }
+        }
+      } else {
+        clean.booking_request_id =
+          clean.booking_request_id ||
+          `BR-${activeHold.id}`;
+        clean.booking_request_status = 'pending_assignment';
+      }
+      clean.assignment_status = 'pending_assignment';
+      clean.required_crew_size = String(requiredCrewSize);
+      clean.review_reason =
+        activeHold?.staffingPending || activeHold?.planningPending
+          ? 'Employee assignment or capacity cannot be confirmed for the requested time.'
+          : 'The requested time could not be confirmed against live staffing; management review is required.';
+    } else if (activeHold) {
+      clean.assignment_status = 'assigned';
+      clean.required_crew_size = String(
+        activeHold.requiredCrewSize ??
+          activeHold.crewSize ??
+          activeHold.resourceIds?.length ??
+          1,
+      );
     }
   }
 
@@ -925,6 +1201,62 @@ export async function onRequestPost(context: {
         name: error instanceof Error ? error.name : 'unknown',
       });
       return json({ ok: false, error: 'request_storage_failed' }, 503);
+    }
+    if (
+      clean.request_type === 'reservation_request' &&
+      (clean.quote_reference || clean.booking_request_id) &&
+      !(clean.payment_choice === 'pay_now' && clean.assignment_status !== 'pending_assignment')
+    ) {
+      const travelMilesRaw = Number(clean.travel_distance_miles ?? clean.travel_one_way_miles ?? '');
+      const travelMinutesRaw = Number(clean.travel_duration_minutes ?? '');
+      const laborHoursRaw = Number(
+        clean.estimated_labor_hours ?? clean.verified_labor_hours ?? clean.labor_hours ?? '',
+      );
+      try {
+        const review = await recordBookingReviewAlert(env.DB, env as unknown as CommunicationEnv, {
+          reference: clean.quote_reference || clean.booking_request_id || 'request',
+          requestId: clean.booking_request_id ?? null,
+          branchId: branch.id,
+          customerName: clean.name || clean.organization || 'Customer',
+          service:
+            clean.service_label ||
+            clean.service_type ||
+            clean.facility_type ||
+            clean.inquiry_type ||
+            'Cleaning service',
+          requestedDate: clean.preferred_date ?? '',
+          requestedWindow: clean.preferred_time || 'Preferred start',
+          requestedStartAt: clean.booking_slot_start ?? '',
+          travelOneWayMiles: Number.isFinite(travelMilesRaw) && travelMilesRaw > 0 ? travelMilesRaw : null,
+          travelDurationMinutes:
+            Number.isFinite(travelMinutesRaw) && travelMinutesRaw > 0 ? travelMinutesRaw : null,
+          hasConfirmedSlot: !reviewPending && Boolean(activeHold),
+          assignmentStatus:
+            clean.assignment_status === 'assigned' ||
+            clean.assignment_status === 'pending_assignment'
+              ? clean.assignment_status
+              : activeHold
+                ? 'assigned'
+                : 'pending_assignment',
+          staffingPending: activeHold?.staffingPending === true || clean.staffing_pending === 'yes',
+          planningPending: activeHold?.planningPending === true,
+          assignedResourceIds: activeHold?.resourceIds ?? [],
+          ...(Number(clean.required_crew_size) > 0
+            ? { requiredCrewSize: Number(clean.required_crew_size) }
+            : {}),
+          laborHours: Number.isFinite(laborHoursRaw) && laborHoursRaw > 0 ? laborHoursRaw : null,
+          paymentChoice: clean.payment_choice ?? 'reserve',
+          bookingStatus: 'pending',
+          notify: true,
+        });
+        if (review.issues.length > 0 && !clean.review_reason) {
+          clean.review_reason = review.issues.map((issue) => issue.description).join(' ');
+        }
+      } catch (error) {
+        console.error('[lead] booking_review_alert_failed', {
+          name: error instanceof Error ? error.name : 'unknown',
+        });
+      }
     }
   }
   const notification = buildLeadNotification(clean);

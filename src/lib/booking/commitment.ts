@@ -10,6 +10,7 @@ import { bookingConfig } from '../../config/booking.ts';
 import type { D1Database } from '../admin/d1.ts';
 import { audit, type AdminActor } from '../admin/operations.ts';
 import { sendOperationalNotification, type CommunicationEnv } from '../admin/communications.ts';
+import { recordBookingReviewAlert } from './operational-review.ts';
 import { evaluateDocumentGate } from '../documents/service.ts';
 import {
   calendarEnvForBranchWithDb,
@@ -505,8 +506,10 @@ export async function commitConfirmedBooking(
     }
     if (requestRow) {
       await db
-        .prepare("UPDATE booking_requests SET status = 'confirmed', updated_at = ? WHERE id = ?")
-        .bind(new Date().toISOString(), requestRow.id)
+        .prepare(
+          "UPDATE booking_requests SET status = 'confirmed', assignment_status = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(staffingPending ? 'pending_assignment' : 'confirmed', new Date().toISOString(), requestRow.id)
         .run();
     }
     // Record the assigned crew so the Job File and staffing warning show the
@@ -626,6 +629,46 @@ export async function commitConfirmedBooking(
     entityId: appointmentId,
     detail: `${reference}:${eventId}:${resourceIds.join(',')}`,
   });
+  const travelMilesRaw = Number(text(fields.travel_distance_miles, 20));
+  const travelMinutesRaw = Number(text(fields.travel_duration_minutes, 20));
+  const laborHoursRaw = Number(
+    text(fields.estimated_labor_hours, 20) ||
+      text(fields.verified_labor_hours, 20) ||
+      text(fields.labor_hours, 20),
+  );
+  await recordBookingReviewAlert(db, env as unknown as CommunicationEnv, {
+    reference,
+    requestId: requestRow?.id ?? null,
+    appointmentId,
+    branchId,
+    customerName:
+      text(fields.name, 120) ||
+      text(fields.organization, 120) ||
+      text(input.customerName, 120) ||
+      'Customer',
+    service:
+      text(fields.service_label, 120) ||
+      text(fields.service_type, 80) ||
+      text(fields.facility_type, 80) ||
+      'Cleaning service',
+    requestedDate: hold?.date ?? localDate(start, timeZone),
+    requestedWindow:
+      text(fields.preferred_time, 40) || localTime(start, timeZone),
+    requestedStartAt: start,
+    travelOneWayMiles: Number.isFinite(travelMilesRaw) && travelMilesRaw > 0 ? travelMilesRaw : null,
+    travelDurationMinutes:
+      Number.isFinite(travelMinutesRaw) && travelMinutesRaw > 0 ? travelMinutesRaw : null,
+    hasConfirmedSlot: !staffingPending,
+    assignmentStatus: staffingPending ? 'pending_assignment' : 'assigned',
+    staffingPending,
+    planningPending,
+    assignedResourceIds: resourceIds,
+    requiredCrewSize,
+    laborHours: Number.isFinite(laborHoursRaw) && laborHoursRaw > 0 ? laborHoursRaw : null,
+    paymentChoice: 'pay_now',
+    bookingStatus: 'confirmed',
+    notify: true,
+  }).catch(() => undefined);
   if (staffingPending) {
     // Critical operational notice: the customer's time and payment are
     // preserved, but the crew is not secured yet. Never present this as a

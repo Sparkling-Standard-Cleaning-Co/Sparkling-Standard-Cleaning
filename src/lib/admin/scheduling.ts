@@ -3,9 +3,15 @@ import { AdminAuthError, audit } from './operations.ts';
 import { activeEntitlementForCustomer, FRIENDS15_CODE } from '../promotions/entitlements.ts';
 import type { D1Database } from './d1.ts';
 import { bookingConfig } from '../../config/booking.ts';
+import { branchConfig } from '../../config/branches.ts';
 import { defaultActiveBranch } from './branches.ts';
 import { employeeOnboardingStatus, evaluateDocumentGate } from '../documents/service.ts';
-import { googleConfigured, updateCalendarEvent, type GoogleCalendarEnv } from '../booking/google-calendar.ts';
+import {
+  calendarEnvForBranchWithDb,
+  googleConfigured,
+  updateCalendarEvent,
+  type GoogleCalendarEnv,
+} from '../booking/google-calendar.ts';
 import { recurringOccurrenceWindow } from './recurring-schedule.ts';
 import {
   addonTotalCents,
@@ -281,7 +287,14 @@ export async function confirmRequest(
   const startAt = String(row.start_at ?? '');
   const endAt = String(row.end_at ?? '');
   const branchId = (row.branch_id as string | null) ?? actor.branchId;
-  const requestedCrew = Math.max(1, teamMemberIds.length);
+  const timeZone = branchConfig(branchId)?.timezone ?? bookingConfig.timeZone;
+  const storedCrew = Number(
+    payload.required_crew_size ?? payload.requiredCrewSize ?? payload.booked_crew_size ?? 0,
+  );
+  const requestedCrew = Math.max(
+    1,
+    teamMemberIds.length || (Number.isFinite(storedCrew) && storedCrew > 0 ? Math.round(storedCrew) : 1),
+  );
   const assigned = await assertNoOverlap(
     db,
     branchId,
@@ -298,8 +311,8 @@ export async function confirmRequest(
       .prepare(
         `INSERT INTO appointments
          (id, branch_id, customer_id, property_id, booking_request_id, status, start_at, end_at,
-          duration_minutes, crew_size, source, reference)
-         VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, 'admin', ?)`,
+          timezone, duration_minutes, crew_size, source, reference)
+         VALUES (?, ?, ?, ?, ?, 'confirmed', ?, ?, ?, ?, ?, 'admin', ?)`,
       )
       .bind(
         appointmentId,
@@ -309,12 +322,13 @@ export async function confirmRequest(
         requestId,
         startAt,
         endAt,
+        timeZone,
         Number(row.duration_minutes) || 120,
         assigned.length,
         reference,
       ),
     db
-      .prepare("UPDATE booking_requests SET status = 'confirmed', updated_at = ? WHERE id = ?")
+      .prepare("UPDATE booking_requests SET status = 'confirmed', assignment_status = 'confirmed', updated_at = ? WHERE id = ?")
       .bind(now(), requestId),
     db
       .prepare("UPDATE booking_holds SET status = 'confirmed' WHERE request_id = ?")
@@ -898,7 +912,16 @@ export async function syncAppointmentCalendarResources(
   db: D1Database,
   appointmentId: string,
 ): Promise<void> {
-  if (!googleConfigured(env)) return;
+  const appointment = await db
+    .prepare('SELECT branch_id FROM appointments WHERE id = ? LIMIT 1')
+    .bind(appointmentId)
+    .first<{ branch_id: string | null }>();
+  const branchEnv = await calendarEnvForBranchWithDb(
+    env,
+    db,
+    appointment?.branch_id ?? 'branch_pensacola',
+  );
+  if (!branchEnv || !googleConfigured(branchEnv)) return;
   const link = await db
     .prepare(
       `SELECT provider_event_id FROM calendar_links
@@ -916,7 +939,7 @@ export async function syncAppointmentCalendarResources(
     .bind(appointmentId)
     .all<{ booking_resource_id: string }>();
   const resourceIds = (resources.results ?? []).map((row) => row.booking_resource_id).filter(Boolean);
-  await updateCalendarEvent(env, link.provider_event_id, { resourceIds });
+  await updateCalendarEvent(branchEnv, link.provider_event_id, { resourceIds });
 }
 
 export async function updateAppointmentStatus(

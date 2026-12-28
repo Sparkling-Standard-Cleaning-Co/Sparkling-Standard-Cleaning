@@ -33,6 +33,12 @@ export interface TravelCalculationInput {
   maxInstantDistanceMiles: number;
   /** Branch-specific one-way travel limit (editable owner setting). */
   maxOneWayMiles?: number | undefined;
+  /** Branch travel policy. `warn` keeps warnings internal and non-blocking. */
+  travelEnforcementMode?: 'block' | 'warn' | undefined;
+  /** Configurable branch warning threshold (one-way miles). */
+  travelWarningMiles?: number | undefined;
+  /** Configurable branch critical-warning threshold (one-way miles). */
+  travelCriticalMiles?: number | undefined;
   /** Ordinary driving-time boundary in minutes (defaults to the shared config). */
   maxDrivingMinutes?: number | undefined;
   /** Additional review band beyond the boundary (defaults to the shared config). */
@@ -79,7 +85,10 @@ export function calculateTravelAdjustment(input: TravelCalculationInput): Travel
 
     // Driving-time policy (owner-approved boundary + review band). When the
     // provider answered with a duration, minutes decide eligibility — not the
-    // provisional ZIP zone and not straight-line miles.
+    // provisional ZIP zone and not straight-line miles. In `warn` branch mode
+    // (Tampa Bay) the configured service area controls eligibility and these
+    // thresholds create internal operational warnings instead of blocking.
+    const warningOnly = input.travelEnforcementMode === 'warn';
     const maxMinutes = input.maxDrivingMinutes ?? travelConfig.maxDrivingMinutes;
     const reviewBand = input.reviewBandMinutes ?? travelConfig.reviewBandMinutes;
     const durationMinutes =
@@ -96,21 +105,29 @@ export function calculateTravelAdjustment(input: TravelCalculationInput): Travel
         drivingTimeStatus = 'within';
       } else if (durationMinutes <= maxMinutes + reviewBand) {
         drivingTimeStatus = 'review_band';
-        requiresManualConfirmation = true;
-        reason = `About ${formatDriveDuration(durationMinutes)} of driving is just beyond our usual instant-estimate boundary, so we confirm it personally before booking.`;
+        requiresManualConfirmation = !warningOnly;
+        reason = warningOnly
+          ? `About ${formatDriveDuration(durationMinutes)} of driving is beyond the typical local travel time; our team will review travel operationally.`
+          : `About ${formatDriveDuration(durationMinutes)} of driving is just beyond our usual instant-estimate boundary, so we confirm it personally before booking.`;
       } else {
         drivingTimeStatus = 'beyond';
-        requiresManualConfirmation = true;
-        reason = `About ${formatDriveDuration(durationMinutes)} of driving is beyond our usual service boundary — send a request anyway and we will tell you honestly whether we can help.`;
+        requiresManualConfirmation = !warningOnly;
+        reason = warningOnly
+          ? `About ${formatDriveDuration(durationMinutes)} of driving is a long trip; our team will review travel operationally.`
+          : `About ${formatDriveDuration(durationMinutes)} of driving is beyond our usual service boundary — send a request anyway and we will tell you honestly whether we can help.`;
       }
     } else {
-      // Distance-only provider answer: keep the hard safety cap.
-      requiresManualConfirmation = input.routed.oneWayMiles > input.maxInstantDistanceMiles;
-      if (requiresManualConfirmation) {
-        reason = `Route distance (${Math.round(input.routed.oneWayMiles)} mi one way) exceeds the instant-estimate range; travel is confirmed personally.`;
+      // Distance-only provider answer: keep the hard safety cap only in the
+      // legacy blocking policy.
+      if (!warningOnly) {
+        requiresManualConfirmation = input.routed.oneWayMiles > input.maxInstantDistanceMiles;
+        if (requiresManualConfirmation) {
+          reason = `Route distance (${Math.round(input.routed.oneWayMiles)} mi one way) exceeds the instant-estimate range; travel is confirmed personally.`;
+        }
       }
     }
     if (
+      !warningOnly &&
       typeof input.maxOneWayMiles === 'number' &&
       Number.isFinite(input.maxOneWayMiles) &&
       input.maxOneWayMiles > 0 &&
@@ -119,6 +136,37 @@ export function calculateTravelAdjustment(input: TravelCalculationInput): Travel
       drivingTimeStatus = 'beyond';
       requiresManualConfirmation = true;
       reason = `This branch's current one-way travel limit is ${Math.round(input.maxOneWayMiles)} miles; this address is ${Math.round(input.routed.oneWayMiles)} miles away and needs personal confirmation.`;
+    }
+
+    const warningThreshold =
+      typeof input.travelWarningMiles === 'number' && input.travelWarningMiles > 0
+        ? input.travelWarningMiles
+        : warningOnly
+          ? 25
+          : 0;
+    const criticalThreshold =
+      typeof input.travelCriticalMiles === 'number' && input.travelCriticalMiles > 0
+        ? input.travelCriticalMiles
+        : warningOnly
+          ? Math.max(50, warningThreshold)
+          : 0;
+    let operationalTravelWarning: TravelEstimate['operationalTravelWarning'] = 'none';
+    let operationalTravelWarningReason: string | undefined;
+    const miles = input.routed.oneWayMiles;
+    if (criticalThreshold > 0 && miles > criticalThreshold) {
+      operationalTravelWarning = 'critical';
+      operationalTravelWarningReason = `Estimated one-way travel is ${Math.round(miles)} miles, above the ${Math.round(criticalThreshold)}-mile elevated review threshold.`;
+    } else if (warningThreshold > 0 && miles > warningThreshold) {
+      operationalTravelWarning = 'warning';
+      operationalTravelWarningReason = `Estimated one-way travel is ${Math.round(miles)} miles, above the ${Math.round(warningThreshold)}-mile warning threshold.`;
+    } else if (
+      warningOnly &&
+      durationMinutes !== null &&
+      durationMinutes > maxMinutes &&
+      operationalTravelWarning === 'none'
+    ) {
+      operationalTravelWarning = 'warning';
+      operationalTravelWarningReason = `Estimated driving time is about ${formatDriveDuration(durationMinutes)}.`;
     }
 
     return {
@@ -132,6 +180,14 @@ export function calculateTravelAdjustment(input: TravelCalculationInput): Travel
       gasPriceSource,
       adjustment,
       requiresManualConfirmation,
+      ...(operationalTravelWarning !== 'none'
+        ? {
+            operationalTravelWarning,
+            ...(operationalTravelWarningReason
+              ? { operationalTravelWarningReason }
+              : {}),
+          }
+        : {}),
       method: input.routed.method === 'route' ? 'route' : 'straight_line_estimate',
       verified: input.routed.verified === true || input.routed.method === 'route',
       ...(reason ? { reason } : {}),

@@ -40,6 +40,7 @@ import { evaluateDocumentGate } from '../documents/service.ts';
 import { queueReviewForAppointment } from '../reviews/service.ts';
 import { availabilityForDate, type BookingEnv } from '../booking/service.ts';
 import {
+  calendarEnvForBranchWithDb,
   createCalendarEvent,
   deleteCalendarEvent,
   findCalendarEventByReference,
@@ -55,7 +56,7 @@ import {
   resolveRoute,
   type RoutingEnv,
 } from '../travel/server-routing.ts';
-import { branchTravelOrigin } from '../branches/operations.ts';
+import { branchTravelOrigin, branchTravelPolicy } from '../branches/operations.ts';
 
 export type ManualEngine = 'residential' | 'str' | 'commercial' | 'church';
 
@@ -385,6 +386,7 @@ function estimateContext(
   config: PricingConfig,
   routed: EstimateContext['travel']['routed'],
   promotionCode: string,
+  travelPolicy?: Awaited<ReturnType<typeof branchTravelPolicy>>,
 ): EstimateContext {
   return {
     pricingConfig: config,
@@ -399,6 +401,16 @@ function estimateContext(
         surrounding: config.travel.zoneAdjustments.surrounding.value,
       },
       maxInstantDistanceMiles: config.travel.clientDefaults.maxInstantDistanceMiles.value,
+      ...(travelPolicy
+        ? {
+            travelEnforcementMode: travelPolicy.mode,
+            travelWarningMiles: travelPolicy.warningMiles,
+            travelCriticalMiles: travelPolicy.criticalMiles,
+            ...(travelPolicy.mode === 'block' && travelPolicy.limitMiles > 0
+              ? { maxOneWayMiles: travelPolicy.limitMiles }
+              : {}),
+          }
+        : {}),
       maxDrivingMinutes: config.drivingPolicy.maxDrivingMinutes.value,
       reviewBandMinutes: config.drivingPolicy.reviewBandMinutes.value,
     },
@@ -662,7 +674,11 @@ export async function priceEstimateInput(
       entitlement: null,
     };
   }
-  const estimate = calculateEstimate(draft, estimateContext(config, routed, input.promotionCode ?? ''));
+  const travelPolicy = await branchTravelPolicy(db, priceContext.branchId ?? 'branch_pensacola');
+  const estimate = calculateEstimate(
+    draft,
+    estimateContext(config, routed, input.promotionCode ?? '', travelPolicy),
+  );
   const amount = selectInstantAmount(estimate, config.instantQuote.selection.value, config);
   const priced = estimate.status === 'estimated' && amount !== null;
   const eligibleCleaningCents = Math.max(0, Math.round((estimate.pricing.basePrice + estimate.pricing.extrasSubtotal) * 100));
@@ -1502,6 +1518,7 @@ export async function confirmManualBooking(
     date: startAt.slice(0, 10),
     durationMinutes: duration,
     destination,
+    branchId: branchId === 'branch_tampa' ? 'branch_tampa' : 'branch_pensacola',
     crewSize: Math.max(1, teamMemberIds.length || Number(fields.booked_crew_size) || 1),
     ...(crew.bookingResourceIds.length > 0 ? { requiredResourceIds: crew.bookingResourceIds } : {}),
   });
@@ -1517,6 +1534,8 @@ export async function confirmManualBooking(
 
   const reference = String(row.quote_reference ?? '').trim();
   if (!reference) throw new AdminAuthError(400, 'reference_required');
+  const calendarEnv =
+    (await calendarEnvForBranchWithDb(env, db, branchId ?? 'branch_pensacola')) ?? env;
   const commitment = await db
     .prepare('SELECT * FROM booking_commitments WHERE reference = ? LIMIT 1')
     .bind(reference)
@@ -1533,15 +1552,15 @@ export async function confirmManualBooking(
       .run();
   }
 
-  let eventId = await deps.findEvent(env, reference);
+  let eventId = await deps.findEvent(calendarEnv, reference);
   let eventOwned = false;
   if (eventId) {
-    const event = await deps.getEvent(env, eventId).catch(() => null);
+    const event = await deps.getEvent(calendarEnv, eventId).catch(() => null);
     if (!event || event.status === 'cancelled') eventId = null;
   }
   const oldAppointmentId = String(row.existing_appointment ?? '');
   if (!eventId) {
-    const created = await deps.createEvent(env, {
+    const created = await deps.createEvent(calendarEnv, {
       summary: `Sparkling Standard Cleaning - ${reference}`,
       description: `Owner-created booking ${reference}. Resources: ${exact.resourceIds.join(', ')}.`,
       location: context.propertyAddress,
@@ -1616,7 +1635,7 @@ export async function confirmManualBooking(
       )
       .bind(`cal_${crypto.randomUUID()}`, appointmentId, eventId, now()),
     db
-      .prepare("UPDATE booking_requests SET status = 'confirmed', updated_at = ? WHERE id = ?")
+      .prepare("UPDATE booking_requests SET status = 'confirmed', assignment_status = 'confirmed', updated_at = ? WHERE id = ?")
       .bind(now(), requestId),
     db
       .prepare("UPDATE booking_holds SET status = 'confirmed' WHERE request_id = ?")
@@ -1639,7 +1658,7 @@ export async function confirmManualBooking(
   } catch (error) {
     let compensated = false;
     if (eventOwned && eventId) {
-      compensated = await deps.deleteEvent(env, eventId).then((result) => result.ok).catch(() => false);
+      compensated = await deps.deleteEvent(calendarEnv, eventId).then((result) => result.ok).catch(() => false);
     }
     await markBookingCommitment(db, commitmentId, compensated ? 'compensated' : 'failed', {
       eventId,
@@ -1790,7 +1809,9 @@ export async function cancelManualBooking(
     : null;
   const eventId = link?.provider_event_id ?? '';
   if (eventId) {
-    const deleted = await deps.deleteEvent(env, eventId);
+    const branchId = row.branch_id === 'branch_tampa' ? 'branch_tampa' : 'branch_pensacola';
+    const calendarEnv = (await calendarEnvForBranchWithDb(env, db, branchId)) ?? env;
+    const deleted = await deps.deleteEvent(calendarEnv, eventId);
     if (!deleted.ok) throw new AdminAuthError(502, deleted.reason ?? 'calendar_delete_failed');
   }
   const statements: D1PreparedStatement[] = [
@@ -1907,8 +1928,9 @@ export async function rescheduleManualBooking(
     : await resolveCrew(db, [], exact.resourceIds);
   if (assigned.length === 0) throw new AdminAuthError(409, 'crew_unresolved');
 
+  const calendarEnv = (await calendarEnvForBranchWithDb(env, db, branchId)) ?? env;
   if (calendarEventId) {
-    const updated = await deps.updateEvent(env, calendarEventId, {
+    const updated = await deps.updateEvent(calendarEnv, calendarEventId, {
       start: exact.start,
       end: exact.end,
       timeZone: branchTimeZone,
@@ -1952,7 +1974,7 @@ export async function rescheduleManualBooking(
     else for (const statement of statements) await statement.run();
   } catch (error) {
     if (calendarEventId) {
-      await deps.updateEvent(env, calendarEventId, {
+      await deps.updateEvent(calendarEnv, calendarEventId, {
         start: oldStart,
         end: oldEnd,
         timeZone: branchTimeZone,

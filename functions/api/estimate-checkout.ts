@@ -61,7 +61,10 @@ import {
   type PaymentStorageEnv,
 } from '../../src/lib/payments/ledger.ts';
 import { resolveRoute, type LatLng } from '../../src/lib/travel/server-routing.ts';
-import { resolveServiceBranchStrict } from '../../src/lib/branches/registry.ts';
+import {
+  isApprovedTampaServiceCounty,
+  resolveServiceBranchStrict,
+} from '../../src/lib/branches/registry.ts';
 import { branchTravelOrigin } from '../../src/lib/branches/operations.ts';
 import { recurringSchedulingEnabled } from '../../src/lib/booking/recurring-gate.ts';
 import { legalTerms } from '../../src/config/legal.ts';
@@ -984,7 +987,14 @@ async function verifyResidentialPayment(
   fields: Record<string, string>,
   env: Env,
   pricingConfig: Awaited<ReturnType<typeof requestPricingConfig>>,
-  branch: { id: string; origin: LatLng | null; travelLimitMiles: number },
+  branch: {
+    id: string;
+    origin: LatLng | null;
+    travelLimitMiles: number;
+    travelEnforcementMode?: 'block' | 'warn';
+    travelWarningMiles?: number;
+    travelCriticalMiles?: number;
+  },
 ): Promise<CandidateResult> {
   const quoted = Number(fields.quoted_price);
   if (!Number.isFinite(quoted) || quoted <= 0) return { ok: false, reason: 'quote_missing' };
@@ -993,6 +1003,15 @@ async function verifyResidentialPayment(
     branchId: branch.id,
     origin: branch.origin,
     travelLimitMiles: branch.travelLimitMiles,
+    ...(branch.travelEnforcementMode
+      ? { travelEnforcementMode: branch.travelEnforcementMode }
+      : {}),
+    ...(branch.travelWarningMiles !== undefined
+      ? { travelWarningMiles: branch.travelWarningMiles }
+      : {}),
+    ...(branch.travelCriticalMiles !== undefined
+      ? { travelCriticalMiles: branch.travelCriticalMiles }
+      : {}),
   });
   if (verification.configMatch === 'mismatch') return { ok: false, reason: 'quote_stale' };
   if (verification.verifiedPrice === null) return { ok: false, reason: 'quote_not_verified' };
@@ -1569,6 +1588,9 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
           id: branchResolution.branch.id,
           origin: branchOrigin,
           travelLimitMiles: branchResolution.branch.travelLimitMiles,
+          travelEnforcementMode: branchResolution.branch.travelEnforcementMode,
+          travelWarningMiles: branchResolution.branch.travelWarningMiles,
+          travelCriticalMiles: branchResolution.branch.travelCriticalMiles,
         });
 
   if (!candidate.ok) {
@@ -1581,6 +1603,28 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     return json(
       { ok: false, error: 'quote_not_payable', reason: candidate.reason },
       400,
+    );
+  }
+  if (
+    branchResolution.branch.id === 'branch_tampa' &&
+    candidate.verifiedCounty &&
+    !isApprovedTampaServiceCounty(candidate.verifiedCounty)
+  ) {
+    await recordCheckoutFailure(
+      env,
+      fields,
+      'service_area_inquiry_required',
+      'Verified address county is outside the approved Tampa Bay service counties.',
+    );
+    return json(
+      {
+        ok: false,
+        error: 'service_area_inquiry_required',
+        reason: 'outside_service_county',
+        message:
+          'This address is outside the approved Tampa Bay service counties. Please request a personal service-area review.',
+      },
+      409,
     );
   }
 

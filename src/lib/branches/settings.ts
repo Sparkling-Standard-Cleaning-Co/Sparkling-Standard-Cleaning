@@ -65,6 +65,9 @@ export interface BranchSettings {
   originLng: number | null;
   originPlaceId: string;
   travelLimitMiles: number | null;
+  travelEnforcementMode: 'block' | 'warn';
+  travelWarningMiles: number;
+  travelCriticalMiles: number;
   services: Record<'residential' | 'str' | 'commercial' | 'church', ServiceMode>;
   gbpStatus: BranchPublicConfig['gbpStatus'];
   gbpUrl: string;
@@ -163,7 +166,26 @@ export function rowToBranchSettings(row: BranchRow): BranchSettings | null {
     originLng: row.origin_lng === null || row.origin_lng === undefined ? null : Number(row.origin_lng),
     originPlaceId: row.origin_place_id || '',
     originVerifiedAt: row.origin_verified_at || null,
-    travelLimitMiles: row.travel_limit_miles === null || row.travel_limit_miles === undefined ? base.travelLimitMiles : Number(row.travel_limit_miles),
+    travelLimitMiles:
+      row.travel_limit_miles === null || row.travel_limit_miles === undefined
+        ? base.travelLimitMiles > 0
+          ? base.travelLimitMiles
+          : null
+        : Number(row.travel_limit_miles) > 0
+          ? Number(row.travel_limit_miles)
+          : null,
+    travelEnforcementMode:
+      row.travel_enforcement_mode === 'warn' || row.travel_enforcement_mode === 'block'
+        ? row.travel_enforcement_mode
+        : base.travelEnforcementMode,
+    travelWarningMiles:
+      row.travel_warning_miles === null || row.travel_warning_miles === undefined
+        ? base.travelWarningMiles
+        : Number(row.travel_warning_miles),
+    travelCriticalMiles:
+      row.travel_critical_miles === null || row.travel_critical_miles === undefined
+        ? base.travelCriticalMiles
+        : Number(row.travel_critical_miles),
     services: {
       residential: SERVICE_MODES.includes(services.residential as ServiceMode)
         ? (services.residential as ServiceMode)
@@ -206,7 +228,8 @@ export async function listBranchSettings(db: D1Database): Promise<BranchSettings
                 review_request_max_per_customer, calendar_id, calendar_name,
                 launch_note, service_area_json, hours_json, services_json,
                 address_line1, postal_code, origin_lat, origin_lng,
-                origin_place_id, travel_limit_miles, manager_admin_user_id, gbp_profile_id,
+                origin_place_id, travel_limit_miles, travel_enforcement_mode,
+                travel_warning_miles, travel_critical_miles, manager_admin_user_id, gbp_profile_id,
                 gbp_maps_url, planning_crews, holidays_json, origin_verified_at, launch_ready_at
          FROM branches ORDER BY CASE WHEN id = 'branch_pensacola' THEN 0 ELSE 1 END, id`,
       )
@@ -343,10 +366,37 @@ function normalizeInput(input: Record<string, unknown>, existing: BranchSettings
   if (originLngRaw !== null && (!Number.isFinite(originLngRaw) || originLngRaw < -180 || originLngRaw > 180)) {
     throw new BranchSettingsError('origin_longitude_invalid');
   }
-  const travelLimitRaw = input.travelLimitMiles === null || input.travelLimitMiles === undefined || input.travelLimitMiles === '' ? null : Number(input.travelLimitMiles);
+  const travelLimitInput = input.travelLimitMiles === null || input.travelLimitMiles === undefined || input.travelLimitMiles === ''
+    ? null
+    : Number(input.travelLimitMiles);
+  const travelLimitRaw = travelLimitInput === 0 ? null : travelLimitInput;
   if (travelLimitRaw !== null && (!Number.isFinite(travelLimitRaw) || travelLimitRaw <= 0 || travelLimitRaw > 500)) {
     throw new BranchSettingsError('travel_limit_invalid');
   }
+  const travelModeRaw = input.travelEnforcementMode === undefined || input.travelEnforcementMode === ''
+    ? existing.travelEnforcementMode
+    : text(input.travelEnforcementMode, 12).toLowerCase();
+  if (travelModeRaw !== 'block' && travelModeRaw !== 'warn') {
+    throw new BranchSettingsError('travel_enforcement_mode_invalid');
+  }
+  const travelWarningRaw = input.travelWarningMiles === undefined
+    ? existing.travelWarningMiles
+    : input.travelWarningMiles === null || input.travelWarningMiles === ''
+      ? 0
+      : Number(input.travelWarningMiles);
+  if (!Number.isFinite(travelWarningRaw) || travelWarningRaw < 0 || travelWarningRaw > 500) {
+    throw new BranchSettingsError('travel_warning_invalid');
+  }
+  const travelCriticalRaw = input.travelCriticalMiles === undefined
+    ? existing.travelCriticalMiles
+    : input.travelCriticalMiles === null || input.travelCriticalMiles === ''
+      ? 0
+      : Number(input.travelCriticalMiles);
+  if (!Number.isFinite(travelCriticalRaw) || travelCriticalRaw < 0 || travelCriticalRaw > 500) {
+    throw new BranchSettingsError('travel_critical_invalid');
+  }
+  const travelWarningMiles = travelWarningRaw > 0 ? travelWarningRaw : existing.travelWarningMiles;
+  const travelCriticalMiles = travelCriticalRaw > 0 ? travelCriticalRaw : Math.max(existing.travelCriticalMiles, travelWarningMiles);
   const originChanged =
     originLatRaw !== existing.originLat ||
     originLngRaw !== existing.originLng ||
@@ -378,6 +428,9 @@ function normalizeInput(input: Record<string, unknown>, existing: BranchSettings
     originPlaceId: text(input.originPlaceId, 200),
     originVerifiedAt,
     travelLimitMiles: travelLimitRaw,
+    travelEnforcementMode: travelModeRaw,
+    travelWarningMiles,
+    travelCriticalMiles: Math.max(travelWarningMiles, travelCriticalMiles),
     services,
     gbpStatus,
     gbpUrl,
@@ -410,7 +463,12 @@ function normalizeInput(input: Record<string, unknown>, existing: BranchSettings
     if (!next.originAddress || next.originLat === null || next.originLng === null) {
       throw new BranchSettingsError('launch_origin_required');
     }
-    if (next.travelLimitMiles === null) throw new BranchSettingsError('launch_travel_limit_required');
+    if (next.travelEnforcementMode === 'block' && next.travelLimitMiles === null) {
+      throw new BranchSettingsError('launch_travel_limit_required');
+    }
+    if (next.travelEnforcementMode === 'warn' && !(next.travelWarningMiles > 0)) {
+      throw new BranchSettingsError('launch_travel_warning_required');
+    }
   }
   return next;
 }
@@ -470,6 +528,9 @@ export async function saveBranchSettings(
       longitude: next.originLng,
       placeId: next.originPlaceId,
       travelLimitMiles: next.travelLimitMiles,
+      travelEnforcementMode: next.travelEnforcementMode,
+      travelWarningMiles: next.travelWarningMiles,
+      travelCriticalMiles: next.travelCriticalMiles,
     },
     services: next.services,
     gbpStatus: next.gbpStatus,
@@ -506,6 +567,7 @@ export async function saveBranchSettings(
            review_request_max_per_customer = ?, calendar_id = ?, calendar_name = ?,
            address_line1 = ?, city = ?, state = ?, postal_code = ?, origin_lat = ?, origin_lng = ?,
            origin_place_id = ?, origin_verified_at = ?, travel_limit_miles = ?,
+           travel_enforcement_mode = ?, travel_warning_miles = ?, travel_critical_miles = ?,
            manager_admin_user_id = ?, planning_crews = ?, launch_ready_at = ?,
            launch_note = ?, service_area_json = ?, hours_json = ?, holidays_json = ?, services_json = ?,
            status = ?, updated_at = ?
@@ -538,6 +600,9 @@ export async function saveBranchSettings(
         next.originPlaceId,
         next.originVerifiedAt,
         next.travelLimitMiles,
+        next.travelEnforcementMode,
+        next.travelWarningMiles,
+        next.travelCriticalMiles,
         next.managerAdminUserId || null,
         next.planningCrews,
         next.lifecycle === 'live' ? next.launchReadyAt ?? timestamp : next.launchReadyAt,
@@ -688,11 +753,19 @@ export async function branchOperationalReadiness(
         : 'Legacy server environment travel origin is configured for Pensacola.'
       : 'No branch operating origin configured.',
   );
+  const travelPolicyOk =
+    settings.travelEnforcementMode === 'warn'
+      ? settings.travelWarningMiles > 0 && settings.travelCriticalMiles >= settings.travelWarningMiles
+      : settings.travelLimitMiles !== null && settings.travelLimitMiles > 0;
   add(
-    'branch_travel_limit_missing',
-    'Travel limit',
-    settings.travelLimitMiles !== null,
-    settings.travelLimitMiles !== null ? settings.travelLimitMiles + ' mile one-way limit' : 'No travel limit configured.',
+    'branch_travel_policy_missing',
+    'Travel policy and warning thresholds',
+    travelPolicyOk,
+    settings.travelEnforcementMode === 'warn'
+      ? `Advisory mode: warning ${settings.travelWarningMiles} mi, elevated ${settings.travelCriticalMiles} mi one-way. County/ZIP service area controls eligibility.`
+      : settings.travelLimitMiles !== null
+        ? `${settings.travelLimitMiles} mile one-way hard limit (legacy blocking policy).`
+        : 'No travel policy configured.',
   );
   let pricingPublished = 0;
   try {

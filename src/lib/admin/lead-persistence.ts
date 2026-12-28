@@ -229,12 +229,20 @@ export async function persistLeadSubmission(
         : new Date(Date.parse(startAt) + 120 * 60_000).toISOString();
     const durationMinutes = Math.max(30, Math.round((Date.parse(endAt) - Date.parse(startAt)) / 60_000));
     const requestId = (fields.booking_request_id ?? '').trim() || `request_${holdId}`;
+    const assignmentStatus = fields.assignment_status === 'pending_assignment'
+      ? 'pending_assignment'
+      : fields.assignment_status === 'assigned'
+        ? 'assigned'
+        : '';
+    const travelMilesRaw = Number(fields.travel_distance_miles ?? '');
+    const travelMinutesRaw = Number(fields.travel_duration_minutes ?? '');
     await db
       .prepare(
         `INSERT OR IGNORE INTO booking_requests
          (id, hold_id, branch_id, customer_id, property_id, status, quote_reference, requested_date,
-          start_at, end_at, duration_minutes, payload_json)
-         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?)`,
+          start_at, end_at, duration_minutes, payload_json, assignment_status, review_reason,
+          travel_distance_miles, travel_duration_minutes, travel_warning_level)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         requestId,
@@ -248,24 +256,31 @@ export async function persistLeadSubmission(
         endAt,
         durationMinutes,
         JSON.stringify(fields),
+        assignmentStatus,
+        (fields.review_reason ?? '').slice(0, 500),
+        Number.isFinite(travelMilesRaw) && travelMilesRaw > 0 ? travelMilesRaw : null,
+        Number.isFinite(travelMinutesRaw) && travelMinutesRaw > 0 ? Math.round(travelMinutesRaw) : null,
+        (fields.travel_warning_level ?? '').slice(0, 20),
       )
       .run();
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO booking_holds
-         (id, request_id, status, quote_reference, start_at, end_at, expires_at, payload_json)
-         VALUES (?, ?, 'held', ?, ?, ?, ?, ?)`,
-      )
-      .bind(
-        holdId,
-        requestId,
-        fields.quote_reference ?? '',
-        startAt,
-        endAt,
-        fields.booking_hold_expires_at ?? new Date(Date.parse(startAt) + 30 * 60_000).toISOString(),
-        JSON.stringify(fields),
-      )
-      .run();
+    if (assignmentStatus !== 'pending_assignment' && fields.booking_hold_status === 'held') {
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO booking_holds
+           (id, request_id, status, quote_reference, start_at, end_at, expires_at, payload_json)
+           VALUES (?, ?, 'held', ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          holdId,
+          requestId,
+          fields.quote_reference ?? '',
+          startAt,
+          endAt,
+          fields.booking_hold_expires_at ?? new Date(Date.parse(startAt) + 30 * 60_000).toISOString(),
+          JSON.stringify(fields),
+        )
+        .run();
+    }
   }
 
   const leadId = `lead_${crypto.randomUUID()}`;

@@ -11,7 +11,10 @@ import type { BookingEnv } from '../../../src/lib/booking/service.ts';
 import { onRequestPost as bookingAdminPost } from '../booking-admin.ts';
 import { sendBookingEmail, type BookingEmailKind } from '../../../src/lib/forms/booking-email.ts';
 import { DEPARTMENT_ADDRESSES, readCommunicationSettings, sendOperationalNotification } from '../../../src/lib/admin/communications.ts';
-import { updateCalendarEvent } from '../../../src/lib/booking/google-calendar.ts';
+import {
+  calendarEnvForBranchWithDb,
+  updateCalendarEvent,
+} from '../../../src/lib/booking/google-calendar.ts';
 import {
   beginBookingCommitment,
   markBookingCommitment,
@@ -23,6 +26,7 @@ import {
   confirmManualBooking,
   rescheduleManualBooking,
 } from '../../../src/lib/admin/manual-booking.ts';
+import { resolveBookingReviewAlert } from '../../../src/lib/booking/operational-review.ts';
 
 interface Env extends AdminDbEnv, BookingEnv {
   BOOKING_OWNER_TOKEN?: string;
@@ -215,6 +219,25 @@ async function bulkEligibility(
     return { ok: false, error: 'linked_evidence_retained' };
   }
   return { ok: true };
+}
+
+async function teamMemberIdsForResourceIds(
+  db: NonNullable<ReturnType<typeof adminDb>>,
+  resourceIds: ReadonlyArray<string>,
+): Promise<string[]> {
+  if (resourceIds.length === 0) return [];
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT id FROM team_members WHERE status = 'active' AND is_bookable = 1
+           AND booking_resource_id IN (${resourceIds.map(() => '?').join(',')})`,
+      )
+      .bind(...resourceIds)
+      .all<{ id: string }>();
+    return (rows.results ?? []).map((row) => row.id);
+  } catch {
+    return [];
+  }
 }
 
 function branchTimeZone(branchId: unknown): string {
@@ -481,6 +504,7 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         `SELECT r.id, r.customer_id, r.status, r.quote_reference, r.requested_date, r.start_at, r.end_at,
                 r.duration_minutes, r.payload_json, r.created_at, r.closed_at, r.closed_reason, r.decline_reason,
                 r.archived_at, r.duplicate_of_request_id, r.previous_status, ${isTestSelect},
+                r.assignment_status, r.review_reason, r.travel_distance_miles, r.travel_warning_level,
                 r.payment_status, r.payment_reference, r.payment_amount_cents, r.paid_at,
                 c.first_name, c.last_name, p.line1, p.city, p.state, p.postal_code,
                 a.id AS appointment_id, a.status AS appointment_status,
@@ -915,6 +939,12 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         entityId: requestId,
         detail: duplicateOf ? reason + ' -> ' + duplicateOf : reason,
       });
+      await resolveBookingReviewAlert(db, {
+        reference: String(row.quote_reference ?? ''),
+        requestId,
+        note: `Request closed: ${reason}`,
+        actorUserId: actor.id,
+      }).catch(() => undefined);
       return json({ ok: true, closed: true, duplicateOf });
     }
 
@@ -983,6 +1013,13 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
           : [];
         try {
           const result = await confirmManualBooking(context.env, db, actor, requestId, teamMemberIds);
+          await resolveBookingReviewAlert(db, {
+            reference: String(row.quote_reference ?? ''),
+            requestId,
+            note: `Request confirmed as appointment ${result.reference}.`,
+            actorUserId: actor.id,
+            automatic: true,
+          }).catch(() => undefined);
           const confirmedRow = await requestRow(db, actor, requestId);
           const email = body.notify === false
             ? { status: 'skipped_no_email', recipient: false }
@@ -1024,9 +1061,16 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         owned: true,
         attempts: 1,
       }).catch(() => undefined);
-      const teamMemberIds = Array.isArray(body.teamMemberIds)
+      const requestedTeamMemberIds = Array.isArray(body.teamMemberIds)
         ? body.teamMemberIds.map((value) => String(value)).filter(Boolean).slice(0, 12)
         : [];
+      const slot = (calendar.data.slot ?? {}) as Record<string, unknown>;
+      const slotResourceIds = Array.isArray(slot.resourceIds)
+        ? slot.resourceIds.filter((value): value is string => typeof value === 'string')
+        : [];
+      const teamMemberIds = requestedTeamMemberIds.length > 0
+        ? requestedTeamMemberIds
+        : await teamMemberIdsForResourceIds(db, slotResourceIds);
       try {
         const eventId = calendarEventId;
         const result = await confirmRequest(db, actor, requestId, teamMemberIds, eventId);
@@ -1036,6 +1080,13 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
           attempts: 2,
         }).catch(() => undefined);
         await syncAppointmentCalendarResources(context.env, db, result.appointmentId).catch(() => undefined);
+        await resolveBookingReviewAlert(db, {
+          reference: commitmentReference,
+          requestId,
+          note: `Request confirmed as appointment ${result.reference}.`,
+          actorUserId: actor.id,
+          automatic: true,
+        }).catch(() => undefined);
         const recurring = await recurringPlanForConfirmedRequest(
           context,
           db,
@@ -1096,6 +1147,12 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
           body.notify === true
             ? await sendForRequest(context, db, actor, row, 'decline', { reason })
             : { status: 'skipped_not_requested', recipient: false };
+        await resolveBookingReviewAlert(db, {
+          reference: String(row.quote_reference ?? ''),
+          requestId,
+          note: `Request declined: ${reason || 'declined by staff'}`,
+          actorUserId: actor.id,
+        }).catch(() => undefined);
         return json({ ok: true, calendarEventId: cancelled.calendarEventId, email });
       }
       const calendar = await bookingAction(context, { id: requestId, action: 'decline' });
@@ -1125,6 +1182,12 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         body.notify === true
           ? await sendForRequest(context, db, actor, row, 'decline', { reason })
           : { status: 'skipped_not_requested', recipient: false };
+      await resolveBookingReviewAlert(db, {
+        reference: String(row.quote_reference ?? ''),
+        requestId,
+        note: `Request declined: ${reason || 'declined by staff'}`,
+        actorUserId: actor.id,
+      }).catch(() => undefined);
       return json({ ok: true, email });
     }
 
@@ -1275,6 +1338,12 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
           entityId: requestId,
           detail: reason,
         });
+        await resolveBookingReviewAlert(db, {
+          reference: String(row.quote_reference ?? ''),
+          requestId,
+          note: `Appointment cancelled: ${reason || 'cancelled by staff'}`,
+          actorUserId: actor.id,
+        }).catch(() => undefined);
         const email =
           body.notify === true
             ? await sendForRequest(context, db, actor, row, 'cancellation', { reason })
@@ -1310,7 +1379,13 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       } catch {
         const eventId = String(row.calendar_event_id ?? '');
         if (eventId && row.start_at && row.end_at) {
-          await updateCalendarEvent(context.env, eventId, {
+          const calendarEnv =
+            (await calendarEnvForBranchWithDb(
+              context.env,
+              db,
+              String(row.branch_id ?? 'branch_pensacola'),
+            )) ?? context.env;
+          await updateCalendarEvent(calendarEnv, eventId, {
             start: String(row.start_at),
             end: String(row.end_at),
             timeZone: branchTimeZone(row.branch_id),
@@ -1379,6 +1454,14 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
         }
       }
       await updateRequestStatus(db, actor, requestId, status);
+      if (status === 'declined' || status === 'released' || status === 'expired') {
+        await resolveBookingReviewAlert(db, {
+          reference: String(row.quote_reference ?? ''),
+          requestId,
+          note: `Request status changed to ${status}.`,
+          actorUserId: actor.id,
+        }).catch(() => undefined);
+      }
       return json({ ok: true });
     }
 

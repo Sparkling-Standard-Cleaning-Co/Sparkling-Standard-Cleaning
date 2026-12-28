@@ -66,6 +66,9 @@ interface RoutePayload {
   zone: string;
   branchId: string;
   travelLimitMiles: number;
+  travelEnforcementMode: 'block' | 'warn';
+  travelWarningMiles: number;
+  travelCriticalMiles: number;
 }
 
 function json(body: unknown, status = 200): Response {
@@ -208,6 +211,9 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     zone,
     branchId: branch.id,
     travelLimitMiles: branch.travelLimitMiles,
+    travelEnforcementMode: branch.travelEnforcementMode,
+    travelWarningMiles: branch.travelWarningMiles,
+    travelCriticalMiles: branch.travelCriticalMiles,
   };
 
   routeCache.set(cacheKey, { expires: Date.now() + cacheSeconds * 1000, value: payload });

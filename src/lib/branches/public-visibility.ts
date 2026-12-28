@@ -123,11 +123,11 @@ export function applyTampaPageVisibility(html: string, enabled: boolean): string
   );
   output = output.replace(
     /<title>[^<]*<\/title>/i,
-    '<title>Tampa Bay Cleaning Services | Sparkling Standard</title>',
+    '<title>Tampa Bay Cleaning Services in Pasco, Pinellas &amp; Hillsborough | Sparkling Standard</title>',
   );
   output = output.replace(
     /(<meta name="description" content=")[^"]*(")/i,
-    '$1Sparkling Standard provides residential, recurring, deep, move-in/move-out and short-term rental cleaning in approved Tampa Bay communities, with personalized commercial and church cleaning proposals.$2',
+    '$1Sparkling Standard provides residential, recurring, deep, move-in/move-out and short-term rental cleaning across approved Pasco, Pinellas and Hillsborough County communities, with personalized commercial and church cleaning proposals.$2',
   );
   output = removeMarked(output, 'data-tampa-prelaunch');
   output = output.replace(/<([a-z0-9]+)([^>]*)\bdata-tampa-live\b([^>]*)>/gi, (_tag, name, before, after) => {

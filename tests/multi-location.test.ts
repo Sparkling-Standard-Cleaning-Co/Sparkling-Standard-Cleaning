@@ -70,16 +70,17 @@ async function publishTampaBaseline(db: TestD1): Promise<void> {
   await publishPricingVersion(db, { id: draft.id, branchId: BRANCH_TAMPA, actor });
 }
 
-test('Tampa migration seeds the verified private origin, contact, hours and shared owner staffing without activating the branch', async () => {
+test('Tampa migration seeds the verified private origin, contact, hours and owner-activated branch state', async () => {
   const db = migratedDb();
   const row = db.raw.prepare(
     `SELECT status, lifecycle_status, public_phone, public_email, address_line1, city, state, postal_code,
-            origin_lat, origin_lng, travel_limit_miles, planning_crews, hours_json, services_json,
-            service_area_json, gbp_status
+            origin_lat, origin_lng, travel_limit_miles, travel_enforcement_mode, travel_warning_miles,
+            travel_critical_miles, planning_crews, hours_json, services_json,
+            service_area_json, gbp_status, review_url, gbp_profile_id
      FROM branches WHERE id = ?`,
   ).get(BRANCH_TAMPA) as Record<string, unknown>;
-  assert.equal(row.status, 'inactive');
-  assert.equal(row.lifecycle_status, 'setup');
+  assert.equal(row.status, 'active');
+  assert.equal(row.lifecycle_status, 'live');
   assert.equal(row.public_phone, '(850) 426-8479');
   assert.equal(row.public_email, 'customer-service@sparkling-standard.com');
   assert.equal(row.address_line1, 'Ridge Road & US Highway 19');
@@ -87,9 +88,14 @@ test('Tampa migration seeds the verified private origin, contact, hours and shar
   assert.equal(row.postal_code, '34668');
   assert.ok(Math.abs(Number(row.origin_lat) - 28.2804511) < 0.0001);
   assert.ok(Math.abs(Number(row.origin_lng) - -82.7172131) < 0.0001);
-  assert.equal(Number(row.travel_limit_miles), 20);
+  assert.equal(row.travel_limit_miles, null);
+  assert.equal(row.travel_enforcement_mode, 'warn');
+  assert.equal(Number(row.travel_warning_miles), 25);
+  assert.equal(Number(row.travel_critical_miles), 50);
   assert.equal(Number(row.planning_crews), 0);
-  assert.equal(row.gbp_status, 'not_created');
+  assert.equal(row.gbp_status, 'prepared');
+  assert.equal(row.gbp_profile_id, 'ChIJi_Vpj_skGSsRgFv1McDwZ8g');
+  assert.equal(row.review_url, 'https://g.page/r/CYBb9THA8GfIEBM/review');
   const hours = normalizeBranchHours(String(row.hours_json));
   assert.equal(hours.workdayStart, '07:00');
   assert.equal(hours.workdayEnd, '19:00');
@@ -100,8 +106,9 @@ test('Tampa migration seeds the verified private origin, contact, hours and shar
   assert.equal(services.commercial, 'estimate_enabled');
   assert.equal(services.church, 'estimate_enabled');
   const zips = JSON.parse(String(row.service_area_json)).zips as string[];
-  assert.equal(zips.length, 132);
+  assert.equal(zips.length, 127);
   assert.equal(zips.includes('34609'), false, 'Hernando-only ZIP is not part of the approved three-county registry');
+  assert.equal(zips.includes('33810'), false, 'Polk-dominated ZIP is not part of the approved three-county registry');
   const membership = db.raw
     .prepare("SELECT COUNT(*) AS count FROM team_member_branches WHERE team_member_id = 'team_hayli' AND branch_id = ?")
     .get(BRANCH_TAMPA) as { count: number };

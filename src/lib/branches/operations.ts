@@ -2,7 +2,12 @@
 // This is the single source for branch travel origins, branch hours and
 // branch capacity so public and administrative paths cannot drift.
 import type { D1Database } from '../admin/d1.ts';
-import { BRANCH_PENSACOLA, branchConfig, type BranchId } from '../../config/branches.ts';
+import {
+  BRANCH_PENSACOLA,
+  branchConfig,
+  type BranchId,
+  type TravelEnforcementMode,
+} from '../../config/branches.ts';
 import { parseLatLng, type LatLng } from '../travel/server-routing.ts';
 
 export const DEFAULT_WORKDAYS: ReadonlyArray<number> = [0, 1, 2, 3, 4, 5, 6];
@@ -141,6 +146,22 @@ export async function branchTravelOrigin(
   return { origin: null, source: 'not_configured' };
 }
 
+export interface BranchTravelPolicy {
+  mode: TravelEnforcementMode;
+  /** Legacy hard one-way limit used only while mode is `block`. */
+  limitMiles: number;
+  /** One-way mileage threshold that raises an internal operational warning. */
+  warningMiles: number;
+  /** One-way mileage threshold that raises an elevated travel warning. */
+  criticalMiles: number;
+}
+
+function positiveNumber(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) && number > 0 ? Math.min(500, number) : null;
+}
+
 export async function branchTravelLimit(
   db: D1Database | null | undefined,
   branchId: string,
@@ -151,15 +172,79 @@ export async function branchTravelLimit(
         .prepare('SELECT travel_limit_miles FROM branches WHERE id = ? LIMIT 1')
         .bind(branchId)
         .first<{ travel_limit_miles?: number | null }>();
-      const value = Number(row?.travel_limit_miles);
-      if (row?.travel_limit_miles !== null && row?.travel_limit_miles !== undefined && Number.isFinite(value) && value > 0) {
-        return Math.min(500, value);
-      }
+      const value = positiveNumber(row?.travel_limit_miles);
+      if (value !== null) return value;
     } catch {
       // Older database before the branch travel limit column was populated.
     }
   }
   return branchConfig(branchId)?.travelLimitMiles ?? 0;
+}
+
+/**
+ * Single branch travel policy. Service-area geography determines public
+ * eligibility; `block` preserves the legacy Pensacola hard travel limit while
+ * `warn` records internal operational warnings without rejecting eligible
+ * addresses.
+ */
+export async function branchTravelPolicy(
+  db: D1Database | null | undefined,
+  branchId: string,
+): Promise<BranchTravelPolicy> {
+  const base = branchConfig(branchId);
+  let mode: TravelEnforcementMode =
+    base?.travelEnforcementMode ?? (branchId === BRANCH_PENSACOLA ? 'block' : 'warn');
+  let limitMiles = base?.travelLimitMiles ?? 0;
+  let warningMiles = base?.travelWarningMiles ?? 0;
+  let criticalMiles = base?.travelCriticalMiles ?? 0;
+  if (db) {
+    try {
+      const row = await db
+        .prepare(
+          `SELECT travel_limit_miles, travel_enforcement_mode, travel_warning_miles,
+                  travel_critical_miles
+           FROM branches WHERE id = ? LIMIT 1`,
+        )
+        .bind(branchId)
+        .first<{
+          travel_limit_miles?: number | null;
+          travel_enforcement_mode?: string | null;
+          travel_warning_miles?: number | null;
+          travel_critical_miles?: number | null;
+        }>();
+      if (row?.travel_enforcement_mode === 'warn' || row?.travel_enforcement_mode === 'block') {
+        mode = row.travel_enforcement_mode;
+      }
+      const limit = positiveNumber(row?.travel_limit_miles);
+      if (limit !== null) limitMiles = limit;
+      const warning = positiveNumber(row?.travel_warning_miles);
+      if (warning !== null) warningMiles = warning;
+      const critical = positiveNumber(row?.travel_critical_miles);
+      if (critical !== null) criticalMiles = critical;
+    } catch {
+      // Older database before the warning-policy columns were added.
+    }
+  }
+  if (!(warningMiles > 0)) warningMiles = mode === 'block' ? limitMiles : 25;
+  if (!(criticalMiles > 0)) criticalMiles = Math.max(warningMiles, mode === 'block' ? limitMiles : 50);
+  return {
+    mode,
+    limitMiles: mode === 'block' ? limitMiles : 0,
+    warningMiles,
+    criticalMiles: Math.max(warningMiles, criticalMiles),
+  };
+}
+
+export function travelWarningForPolicy(
+  policy: Pick<BranchTravelPolicy, 'warningMiles' | 'criticalMiles'>,
+  oneWayMiles: number | null | undefined,
+): 'none' | 'warning' | 'critical' {
+  if (oneWayMiles === null || oneWayMiles === undefined || !Number.isFinite(oneWayMiles)) {
+    return 'none';
+  }
+  if (policy.criticalMiles > 0 && oneWayMiles > policy.criticalMiles) return 'critical';
+  if (policy.warningMiles > 0 && oneWayMiles > policy.warningMiles) return 'warning';
+  return 'none';
 }
 
 export async function branchPlanningCrews(

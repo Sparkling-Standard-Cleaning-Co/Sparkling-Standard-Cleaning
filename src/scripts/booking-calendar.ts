@@ -204,6 +204,7 @@ export function initBookingCalendar(
   let selectedPeriod: Period | null = null;
   let availableSlots: Slot[] = [];
   let liveAvailability = false;
+  let requestMode = false;
   let timesSeq = 0;
   let timesAbort: AbortController | null = null;
   let timesLoading = false;
@@ -430,17 +431,27 @@ export function initBookingCalendar(
       const preview = monthDays.get(selectedDate);
       const previewOpen = period === 'first' ? preview?.morningAvailable : preview?.afternoonAvailable;
       const hasPreview = Boolean(preview?.known);
-      const available = liveAvailability ? periodMinutes(period).some(timeIsEnabled) : previewOpen !== false;
-      button.disabled = liveAvailability ? !available : hasPreview ? !previewOpen : false;
+      const previewClosed = preview?.reason === 'day_closed' || preview?.reason === 'past_cutoff' || preview?.reason === 'beyond_window';
+      let available: boolean;
+      let label: string;
+      if (liveAvailability) {
+        available = periodMinutes(period).some(timeIsEnabled);
+        label = available ? 'Available' : 'Fully booked';
+      } else if (requestMode) {
+        available = !previewClosed;
+        label = available ? 'Request review' : 'Unavailable';
+      } else {
+        available = previewOpen !== false;
+        label = hasPreview
+          ? previewOpen ? 'Available to request' : 'Unavailable'
+          : 'Check availability';
+      }
+      button.disabled = !available;
       button.classList.toggle('is-unavailable', button.disabled);
       const status = button.querySelector<HTMLElement>('[data-period-status]');
       if (status) {
-        status.textContent = liveAvailability
-          ? available ? 'Available' : 'Fully booked'
-          : hasPreview
-            ? previewOpen ? 'Available to request' : 'Unavailable'
-            : 'Check availability';
-        status.dataset.state = liveAvailability || hasPreview ? (available ? 'open' : 'full') : 'unknown';
+        status.textContent = label;
+        status.dataset.state = available ? 'open' : (liveAvailability || hasPreview || requestMode ? 'full' : 'unknown');
       }
     }
     if (timesLoading) {
@@ -470,6 +481,7 @@ export function initBookingCalendar(
   function clearTimes(message = 'Select a date to see preferred start times.'): void {
     availableSlots = [];
     liveAvailability = false;
+    requestMode = false;
     loadedTimesDate = '';
     setTimesLoading(false);
     if (emptyEl) emptyEl.hidden = true;
@@ -505,6 +517,7 @@ export function initBookingCalendar(
       selectedPeriod = null;
       selectedTime = null;
       selectedMinutes = null;
+      requestMode = false;
       if (picker) picker.hidden = true;
     }
     setTimesLoading(true);
@@ -549,6 +562,8 @@ export function initBookingCalendar(
       if (!response.ok || data.ok !== true || data.enabled !== true) {
         availableSlots = [];
         liveAvailability = false;
+        const outsideArea = data.reason === 'service_area_inquiry_required' || data.reason === 'branch_not_bookable';
+        requestMode = !outsideArea;
         const messages: Record<string, string> = {
           service_area_inquiry_required:
             'This address is outside the standard online booking area. Request a reservation and our team will review travel and availability with you.',
@@ -584,7 +599,6 @@ export function initBookingCalendar(
         return;
       }
       availableSlots = data.slots ?? [];
-      liveAvailability = true;
       if (data.timeZone) {
         timeZone = data.timeZone;
         root.dataset.timezone = data.timeZone;
@@ -594,9 +608,16 @@ export function initBookingCalendar(
           `Live times from the Sparkling Standard booking calendar in ${data.timeZoneLabel ?? zoneLabel(data.timeZone)}.`;
       }
       if (availableSlots.length === 0) {
-        if (emptyEl) emptyEl.hidden = false;
-        setStatus('No appointments are available on this date. Choose another date.', 'error');
+        liveAvailability = false;
+        requestMode = true;
+        if (emptyEl) emptyEl.hidden = true;
+        setStatus(
+          'No automated appointment times are available for this date with current staffing. You can still request this date and a preferred start; our team will review and confirm.',
+          'info',
+        );
       } else {
+        liveAvailability = true;
+        requestMode = false;
         if (emptyEl) emptyEl.hidden = true;
         setStatus('Choose First Appointment or Afternoon Appointment.');
       }
@@ -754,10 +775,14 @@ export function initBookingCalendar(
     if (!day.known) {
       return { morning: 'AM ?', afternoon: 'PM ?', title: 'Live availability could not be confirmed for this date.', unavailable: false };
     }
-    const morning = day.morningAvailable ? 'AM +' : 'AM x';
-    const afternoon = day.afternoonAvailable ? 'PM +' : 'PM x';
-    const title = `${shortDateLabel(dateKey)}. Morning: ${day.morningAvailable ? `${day.morningSlots} start times available${day.morningSlots <= 2 ? ' (limited)' : ''}` : 'fully booked'}; Afternoon: ${day.afternoonAvailable ? `${day.afternoonSlots} start times available${day.afternoonSlots <= 2 ? ' (limited)' : ''}` : 'fully booked'}`;
-    return { morning, afternoon, title, unavailable: !day.morningAvailable && !day.afternoonAvailable };
+    const closed = day.reason === 'day_closed' || day.reason === 'past_cutoff' || day.reason === 'beyond_window';
+    const requestable = !closed && !day.morningAvailable && !day.afternoonAvailable;
+    const morning = day.morningAvailable ? 'AM +' : requestable ? 'AM ?' : 'AM x';
+    const afternoon = day.afternoonAvailable ? 'PM +' : requestable ? 'PM ?' : 'PM x';
+    const title = requestable
+      ? `${shortDateLabel(dateKey)}. No automated times with current staffing; you can request this date for operational review.`
+      : `${shortDateLabel(dateKey)}. Morning: ${day.morningAvailable ? `${day.morningSlots} start times available${day.morningSlots <= 2 ? ' (limited)' : ''}` : 'fully booked'}; Afternoon: ${day.afternoonAvailable ? `${day.afternoonSlots} start times available${day.afternoonSlots <= 2 ? ' (limited)' : ''}` : 'fully booked'}`;
+    return { morning, afternoon, title, unavailable: !day.morningAvailable && !day.afternoonAvailable && !requestable };
   }
 
   function renderCalendar(): void {
@@ -987,12 +1012,13 @@ export function initBookingCalendar(
           ok?: boolean;
           enabled?: boolean;
           slots?: Slot[];
+          reason?: string;
         };
         if (!response.ok || data.ok !== true || data.enabled !== true) {
           return {
             status: 'preferred',
             message:
-              'Your preferred time is saved. Live scheduling is unavailable right now, so our team will confirm the exact time with you.',
+              'Your preferred time is saved. Live staffing could not be confirmed right now, so our team will review and confirm the exact time with you. No payment will be collected for a pending request.',
             alternatives: [],
           };
         }
@@ -1008,7 +1034,7 @@ export function initBookingCalendar(
             message:
               slots.length > 0
                 ? 'That start time is no longer available with your final details. Choose one of these real alternatives, or send your request and we will help.'
-                : 'No online times remain for that date with your final details. Send your request and we will offer the closest available time.',
+                : 'Live staffing could not be confirmed for that date and time. You can send this preferred request for operational review; our team will confirm the exact time with you and no payment will be collected.',
             alternatives: slots.slice(0, 8),
           };
         }

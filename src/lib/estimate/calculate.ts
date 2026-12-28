@@ -52,6 +52,10 @@ export interface EstimateContext {
     maxInstantDistanceMiles: number;
     /** Optional branch-specific one-way travel limit. */
     maxOneWayMiles?: number;
+    /** Branch travel policy (`warn` treats thresholds as internal warnings). */
+    travelEnforcementMode?: 'block' | 'warn';
+    travelWarningMiles?: number;
+    travelCriticalMiles?: number;
     /** Optional policy overrides (default to the shared travel config). */
     maxDrivingMinutes?: number;
     reviewBandMinutes?: number;

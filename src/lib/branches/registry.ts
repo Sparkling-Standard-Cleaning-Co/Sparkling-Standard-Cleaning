@@ -34,6 +34,9 @@ export interface BranchRow {
   origin_lng: number | null;
   origin_place_id: string;
   travel_limit_miles: number | null;
+  travel_enforcement_mode?: 'block' | 'warn' | null;
+  travel_warning_miles?: number | null;
+  travel_critical_miles?: number | null;
   public_phone: string;
   public_email: string;
   gbp_status: BranchPublicConfig['gbpStatus'];
@@ -59,7 +62,8 @@ export interface BranchRow {
 
 const BRANCH_COLUMNS = `id, name, status, lifecycle_status, public_slug, public_name,
   region_label, timezone, address_line1, city, state, postal_code, origin_lat, origin_lng,
-  origin_place_id, travel_limit_miles, public_phone, public_email, gbp_status,
+  origin_place_id, travel_limit_miles, travel_enforcement_mode, travel_warning_miles,
+  travel_critical_miles, public_phone, public_email, gbp_status,
   gbp_url, review_url, review_requests_enabled, review_request_delay_hours,
   review_request_max_per_customer, calendar_id, calendar_name, launch_note,
   service_area_json, hours_json, services_json, manager_admin_user_id, gbp_profile_id,
@@ -142,6 +146,18 @@ export function branchRowToConfig(row: BranchRow): BranchPublicConfig | null {
       row.travel_limit_miles === null || row.travel_limit_miles === undefined
         ? base.travelLimitMiles
         : Number(row.travel_limit_miles),
+    travelEnforcementMode:
+      row.travel_enforcement_mode === 'warn' || row.travel_enforcement_mode === 'block'
+        ? row.travel_enforcement_mode
+        : base.travelEnforcementMode,
+    travelWarningMiles:
+      row.travel_warning_miles === null || row.travel_warning_miles === undefined
+        ? base.travelWarningMiles
+        : Number(row.travel_warning_miles),
+    travelCriticalMiles:
+      row.travel_critical_miles === null || row.travel_critical_miles === undefined
+        ? base.travelCriticalMiles
+        : Number(row.travel_critical_miles),
     publicPhone: row.public_phone || base.publicPhone,
     publicEmail: row.public_email || base.publicEmail,
     gbpStatus: row.gbp_status || base.gbpStatus,
@@ -234,11 +250,29 @@ export interface BranchResolution {
  * Pensacola. An unknown ZIP or an unrecognised state is an out-of-area
  * inquiry, not a Pensacola booking.
  */
+const TAMPA_SERVICE_COUNTIES = new Set(['pasco', 'pinellas', 'hillsborough']);
+
+function normalizedCounty(value: string | null | undefined): string {
+  return String(value ?? '').trim().replace(/\s+County$/i, '').toLowerCase();
+}
+
+export function isApprovedTampaServiceCounty(value: string | null | undefined): boolean {
+  const county = normalizedCounty(value);
+  return !county || TAMPA_SERVICE_COUNTIES.has(county);
+}
+
 export async function resolveServiceBranchStrict(
   db: D1Database | null | undefined,
-  input: { requestedBranchId?: string | null; zip?: string | null; state?: string | null },
+  input: {
+    requestedBranchId?: string | null;
+    zip?: string | null;
+    state?: string | null;
+    county?: string | null;
+  },
 ): Promise<BranchResolution> {
   const zip = normalizeZip(input.zip ?? null);
+  const county = normalizedCounty(input.county);
+  const tampaCountyAllowed = !county || TAMPA_SERVICE_COUNTIES.has(county);
   const pensacola = await effectiveBranch(db, BRANCH_PENSACOLA);
   const tampa = await effectiveBranch(db, BRANCH_TAMPA);
   if (zip) {
@@ -250,6 +284,7 @@ export async function resolveServiceBranchStrict(
     );
     const inTampa = Boolean(
       tampa &&
+        tampaCountyAllowed &&
         (tampa.serviceAreaZips.includes(zip) ||
           branchConfigs[BRANCH_TAMPA].serviceAreaZips.includes(zip)),
     );
@@ -266,6 +301,9 @@ export async function resolveServiceBranchStrict(
   }
   const requested = input.requestedBranchId?.trim() ?? '';
   if (isBranchId(requested)) {
+    if (requested === BRANCH_TAMPA && !tampaCountyAllowed) {
+      return { branch: null, reason: 'outside_service_area' };
+    }
     const branch = await effectiveBranch(db, requested);
     if (branch) return { branch, reason: 'matched_requested' };
   }
@@ -319,6 +357,9 @@ export function branchPublicPayload(branch: BranchPublicConfig): Record<string, 
     services: branch.services,
     serviceCounties: branch.serviceCounties,
     travelLimitMiles: branch.travelLimitMiles,
+    travelEnforcementMode: branch.travelEnforcementMode,
+    travelWarningMiles: branch.travelWarningMiles,
+    travelCriticalMiles: branch.travelCriticalMiles,
     capabilities: branch.capabilities,
     hours: branch.hoursLabel,
     phone: branch.publicPhone,

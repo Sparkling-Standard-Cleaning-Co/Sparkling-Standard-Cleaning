@@ -20,8 +20,8 @@ import { BRANCH_PENSACOLA, branchConfig, type BranchId } from '../../config/bran
 import {
   branchOperatingHours,
   branchPlanningCrews,
-  branchTravelLimit,
   branchTravelOrigin,
+  branchTravelPolicy,
 } from '../branches/operations.ts';
 import {
   calculateAvailability,
@@ -85,7 +85,9 @@ async function exceedsBranchTravelLimit(
   origin: LatLng,
   destination: LatLng,
 ): Promise<boolean> {
-  const limit = await branchTravelLimit(env.DB, branchId);
+  const policy = await branchTravelPolicy(env.DB, branchId);
+  if (policy.mode !== 'block') return false;
+  const limit = policy.limitMiles;
   if (!(limit > 0)) return false;
   const route = await resolveRoute(env, origin, destination).catch(() => null);
   return Boolean(route?.verified && route.oneWayMiles > limit);

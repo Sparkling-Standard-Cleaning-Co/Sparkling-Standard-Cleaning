@@ -3,8 +3,29 @@ import BaseLayout from '../../layouts/BaseLayout.astro';
 import Breadcrumbs from '../../components/Breadcrumbs.astro';
 import TampaInquiryForm from '../../components/TampaInquiryForm.astro';
 import { business, contactPhone } from '../../config/business.ts';
+import { breadcrumbNode, businessEntityId } from '../../lib/schema.ts';
 
 const phone = contactPhone();
+const site = Astro.site ?? new URL('https://sparkling-standard.com');
+const breadcrumbSchema = breadcrumbNode(site, [
+  { name: 'Home', path: '/' },
+  { name: 'Tampa Bay', path: '/locations/tampa-bay/' },
+]);
+const serviceSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'Service',
+  name: 'Tampa Bay cleaning services',
+  serviceType: 'Residential, short-term rental, commercial and church cleaning',
+  description:
+    'Owner-operated residential, recurring, deep, move-in/move-out, short-term rental, commercial and church cleaning across approved Pasco, Pinellas and Hillsborough County communities.',
+  url: new URL('/locations/tampa-bay/', site).toString(),
+  provider: { '@id': businessEntityId(site) },
+  areaServed: [
+    { '@type': 'AdministrativeArea', name: 'Pasco County, Florida' },
+    { '@type': 'AdministrativeArea', name: 'Pinellas County, Florida' },
+    { '@type': 'AdministrativeArea', name: 'Hillsborough County, Florida' },
+  ],
+};
 const faqSchema = {
   '@context': 'https://schema.org',
   '@type': 'FAQPage',
@@ -14,7 +35,7 @@ const faqSchema = {
       name: 'Which Tampa Bay areas does Sparkling Standard serve?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'Approved coverage is focused on Pasco, Pinellas and Hillsborough Counties. Every address is confirmed individually against approved ZIP coverage, actual drive time from our Tampa Bay dispatch area and current staffing capacity.',
+        text: 'Approved coverage is Pasco, Pinellas and Hillsborough Counties. Every address is confirmed against the approved ZIP and county service territory. Actual drive time and current staffing are reviewed operationally and do not automatically reject an eligible address.',
       },
     },
     {
@@ -22,7 +43,7 @@ const faqSchema = {
       name: 'Can I book an online estimate and appointment in Tampa Bay?',
       acceptedAnswer: {
         '@type': 'Answer',
-        text: 'Online estimates and booking are available when the Tampa Bay branch is active and real staff availability is configured. When online booking is not available, send a Tampa Bay inquiry and we will confirm scope, timing and availability personally.',
+        text: 'Online estimates and booking requests are available in Tampa Bay. When staffing and capacity support the requested time, normal booking scheduling applies. When employee assignment or capacity needs review, you can still submit your preferred date and window; our team will review it and confirm. No payment is collected for a pending reservation request.',
       },
     },
     {
@@ -47,9 +68,9 @@ const faqSchema = {
 
 <BaseLayout
   title="Tampa Bay Cleaning Services | Sparkling Standard"
-  description="Sparkling Standard provides residential, recurring, deep, move-in/move-out, short-term rental and proposal-based commercial and church cleaning in approved Tampa Bay communities. Confirm your address and availability with us."
+  description="Sparkling Standard provides residential, recurring, deep, move-in/move-out, short-term rental and proposal-based commercial and church cleaning in approved Pasco, Pinellas and Hillsborough County communities."
   noindex={true}
-  schema={[faqSchema]}
+  schema={[breadcrumbSchema, serviceSchema, faqSchema]}
 >
   <section class="section section--tight">
     <div class="container container--narrow">
@@ -206,7 +227,7 @@ const faqSchema = {
       <details class="faq-item">
         <summary>Can I get an instant price and book online right now?</summary>
         <p data-tampa-prelaunch>Online booking for Tampa Bay is enabled only when real local staff availability is configured. Send an inquiry now and we will confirm scope and availability personally in the meantime.</p>
-        <p data-tampa-live hidden>Yes — once your address is confirmed, the residential estimator provides an instant proposed price and real appointment availability drawn from our Tampa Bay staff and calendar.</p>
+        <p data-tampa-live hidden>Yes — once your address is confirmed, the residential estimator provides an instant proposed price and live appointment availability from our Tampa Bay staff and calendar. If staffing or capacity requires review, submit your preferred date and start time and our team will confirm; no payment is collected for a pending request.</p>
       </details>
       <details class="faq-item">
         <summary>Are commercial and church cleanings priced online?</summary>

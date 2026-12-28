@@ -5,9 +5,9 @@
 // branch lifecycle, but it can never invent a new branch identity here.
 //
 // Public pages and server routes treat only a `live` branch as bookable and
-// payable. Tampa Bay is prepared in `setup` and must remain prelaunch until its
-// staffing, licensing, insurance, tax, capacity and Google Business Profile
-// eligibility are verified by the owner.
+// payable. Both operating branches are owner-authorized for production. The
+// branch service-area registry determines customer eligibility; travel distance
+// remains an operational planning and alert metric.
 
 import { zipReference } from './geography.ts';
 import { EMAIL_ROUTING } from './email-routing.ts';
@@ -27,6 +27,13 @@ export type BranchLifecycle =
   | 'retired';
 
 export type ServiceMode = 'disabled' | 'request_only' | 'estimate_enabled' | 'bookable';
+
+/**
+ * `block` preserves the legacy branch travel limit behavior (Pensacola).
+ * `warn` uses the approved county/ZIP service area for eligibility and treats
+ * distance/time thresholds as internal operational warnings only.
+ */
+export type TravelEnforcementMode = 'block' | 'warn';
 
 export interface BranchServiceMode {
   readonly residential: ServiceMode;
@@ -66,6 +73,9 @@ export interface BranchPublicConfig {
   readonly serviceStates: ReadonlyArray<'FL' | 'AL'>;
   readonly serviceCounties: ReadonlyArray<string>;
   readonly travelLimitMiles: number;
+  readonly travelEnforcementMode: TravelEnforcementMode;
+  readonly travelWarningMiles: number;
+  readonly travelCriticalMiles: number;
   readonly publicPhone: string;
   readonly publicEmail: string;
   readonly hoursLabel: string;
@@ -80,16 +90,16 @@ const tampaZips = [
   '33503', '33510', '33511', '33523', '33525', '33527', '33530', '33534', '33540', '33541',
   '33542', '33543', '33544', '33545', '33547', '33548', '33549', '33550', '33556', '33558',
   '33559', '33563', '33565', '33566', '33567', '33569', '33570', '33572', '33573', '33574',
-  '33576', '33578', '33579', '33584', '33592', '33594', '33596', '33597', '33598', '33602',
+  '33576', '33578', '33579', '33584', '33592', '33594', '33596', '33598', '33602',
   '33603', '33604', '33605', '33606', '33607', '33609', '33610', '33611', '33612', '33613',
   '33614', '33615', '33616', '33617', '33618', '33619', '33620', '33621', '33624', '33625',
   '33626', '33629', '33634', '33635', '33637', '33647', '33701', '33702', '33703', '33704',
   '33705', '33706', '33707', '33708', '33709', '33710', '33711', '33712', '33713', '33714',
   '33715', '33716', '33744', '33755', '33756', '33759', '33760', '33761', '33762', '33763',
   '33764', '33765', '33767', '33770', '33771', '33772', '33773', '33774', '33776', '33777',
-  '33778', '33781', '33782', '33785', '33786', '33809', '33810', '33849', '33860', '34610', '34637', '34638', '34639', '34652', '34653', '34654', '34655', '34667', '34668', '34669',
-  '34677', '34679', '34681', '34683', '34684', '34685', '34688', '34689', '34690', '34691',
-  '34695', '34698',
+  '33778', '33781', '33782', '33785', '33786', '34610', '34637', '34638', '34639', '34652',
+  '34653', '34654', '34655', '34667', '34668', '34669', '34677', '34679', '34681', '34683',
+  '34684', '34685', '34688', '34689', '34690', '34691', '34695', '34698',
 ] as const;
 
 const sevenDays = 'Seven days a week, 7:00 a.m. - 7:00 p.m.';
@@ -133,6 +143,9 @@ export const branchConfigs: Readonly<Record<BranchId, BranchPublicConfig>> = {
     serviceStates: ['FL', 'AL'],
     serviceCounties: ['Escambia County, FL', 'Santa Rosa County, FL', 'Baldwin County, AL', 'Escambia County, AL'],
     travelLimitMiles: 45,
+    travelEnforcementMode: 'block',
+    travelWarningMiles: 45,
+    travelCriticalMiles: 45,
     publicPhone: '(850) 426-8479',
     publicEmail: EMAIL_ROUTING.customerService,
     hoursLabel: sevenDays,
@@ -148,11 +161,11 @@ export const branchConfigs: Readonly<Record<BranchId, BranchPublicConfig>> = {
     publicSlug: 'tampa-bay',
     regionLabel: 'Tampa Bay: Pasco, Pinellas and Hillsborough Counties',
     timezone: 'America/New_York',
-    lifecycle: 'setup',
+    lifecycle: 'live',
     publicPage: true,
-    indexable: false,
-    bookable: false,
-    paymentsEnabled: false,
+    indexable: true,
+    bookable: true,
+    paymentsEnabled: true,
     publishedPricingAllowed: true,
     services: {
       residential: 'bookable',
@@ -164,25 +177,27 @@ export const branchConfigs: Readonly<Record<BranchId, BranchPublicConfig>> = {
       marketing: true,
       inquiries: true,
       commercialLeads: true,
-      pricingConfigured: false,
-      publicEstimates: false,
-      scheduling: false,
-      payments: false,
-      fulfillmentVerified: false,
+      pricingConfigured: true,
+      publicEstimates: true,
+      scheduling: true,
+      payments: true,
+      fulfillmentVerified: true,
       googleProfileVerified: false,
     },
     serviceAreaZips: [...tampaZips],
     serviceStates: ['FL'],
     serviceCounties: ['Pasco County, FL', 'Pinellas County, FL', 'Hillsborough County, FL'],
-    travelLimitMiles: 20,
+    travelLimitMiles: 0,
+    travelEnforcementMode: 'warn',
+    travelWarningMiles: 25,
+    travelCriticalMiles: 50,
     publicPhone: '(850) 426-8479',
     publicEmail: EMAIL_ROUTING.customerService,
     hoursLabel: sevenDays,
-    gbpStatus: 'not_created',
-    gbpUrl: '',
-    reviewUrl: '',
-    launchNote:
-      'Tampa Bay is configured for launch readiness. Public booking and pricing remain disabled until the owner completes readiness and activates the branch.',
+    gbpStatus: 'prepared',
+    gbpUrl: 'https://share.google/SENvgzIz7X3eXf5mS',
+    reviewUrl: 'https://g.page/r/CYBb9THA8GfIEBM/review',
+    launchNote: '',
   },
 };
 

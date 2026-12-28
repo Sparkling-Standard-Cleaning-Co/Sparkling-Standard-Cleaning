@@ -18,6 +18,7 @@ import {
   type OperationalAlertAction,
 } from '../../../src/lib/admin/operational-alerts.ts';
 import { readAvailabilityAlerts } from '../../../src/lib/booking/availability-monitor.ts';
+import { readBookingReviewAlerts } from '../../../src/lib/booking/operational-review.ts';
 
 interface Env extends AdminDbEnv {}
 
@@ -42,7 +43,7 @@ async function count(db: D1Database, sql: string, bind: unknown[] = []): Promise
 interface AlertRecord {
   key: string;
   kind: string;
-  severity: 'high' | 'medium' | 'low';
+  severity: 'critical' | 'urgent' | 'high' | 'medium' | 'low';
   status: string;
   title: string;
   message: string;
@@ -471,6 +472,22 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
       db,
       actor.role === 'owner' ? null : actor.branchId,
     );
+    const bookingReviewAlerts = await readBookingReviewAlerts(
+      db,
+      actor.role === 'owner' ? null : actor.branchId,
+    );
+    for (const alert of bookingReviewAlerts) {
+      alertStates.set(alert.alert_key, {
+        alert_key: alert.alert_key,
+        status: alert.status,
+        acknowledged_at: alert.acknowledged_at,
+        resolved_at: alert.resolved_at,
+        resolution_note: alert.resolution_note,
+        dismissed_at: alert.dismissed_at,
+        updated_at: alert.updated_at,
+        last_seen_at: alert.last_seen_at,
+      });
+    }
     for (const alert of availabilityAlerts) {
       alertStates.set(alert.alert_key, {
         alert_key: alert.alert_key,
@@ -758,6 +775,50 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
         ownerRole: owner.role,
       });
     };
+
+    for (const alert of bookingReviewAlerts) {
+      if (alert.status === 'resolved' || alert.status === 'dismissed') continue;
+      const detail = alert.detail;
+      const issues = Array.isArray(detail.issues)
+        ? (detail.issues as Array<Record<string, unknown>>)
+        : [];
+      const requestId = String(detail.requestId ?? '');
+      addAlert({
+        key: alert.alert_key,
+        kind: 'booking_review',
+        severity: alert.severity,
+        title: alert.title || 'Booking requires operational review',
+        message: alert.explanation || String(detail.problem ?? ''),
+        explanation:
+          alert.explanation ||
+          'A customer booking or reservation requires management review before it can be confirmed.',
+        rootCause: alert.root_cause || String(detail.rootCause ?? 'booking_review'),
+        recommendation:
+          alert.recommendation ||
+          String(detail.recommendation ?? 'Open the request and confirm staffing or contact the customer.'),
+        count: 1,
+        firstSeen: alert.first_seen_at || null,
+        lastSeen: alert.last_seen_at || null,
+        view: 'calendar',
+        branchId: String(detail.branchId ?? '') || undefined,
+        records: [
+          {
+            label: String(detail.reference ?? alert.alert_key),
+            detail: [
+              String(detail.customer ?? 'Customer'),
+              String(detail.service ?? 'Cleaning'),
+              [String(detail.requestedDate ?? ''), String(detail.requestedWindow ?? '')].filter(Boolean).join(' '),
+              String(detail.travelWarningLevel ?? '') ? `travel ${String(detail.travelWarningLevel)}` : '',
+              issues.length ? `${issues.length} issue(s)` : '',
+            ]
+              .filter(Boolean)
+              .join(' · '),
+            ...(requestId ? { id: requestId } : {}),
+          },
+        ],
+        canRecheck: true,
+      });
+    }
 
     for (const alert of availabilityAlerts) {
       const detail = alert.detail;
@@ -1113,7 +1174,9 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
     const observability = {
       openAlerts: alerts.length,
       escalatedAlerts: alerts.filter((alert) => alert.escalated === true).length,
-      highSeverityAlerts: alerts.filter((alert) => alert.severity === 'high').length,
+      highSeverityAlerts: alerts.filter(
+        (alert) => alert.severity === 'high' || alert.severity === 'critical',
+      ).length,
       oldestAcknowledgedAt:
         alerts
           .map((alert) => alert.acknowledgedAt)

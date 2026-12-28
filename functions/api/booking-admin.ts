@@ -13,6 +13,7 @@
 // and do not block availability; confirmation always revalidates the slot for
 // the actual cleaning resources.
 import { bookingConfig, bookingResources, validResourceIds } from '../../src/config/booking.ts';
+import { branchConfig, type BranchId } from '../../src/config/branches.ts';
 import {
   bookingStore,
   getBookingHold,
@@ -21,6 +22,11 @@ import {
   type BookingHold,
   type BookingStorageEnv,
 } from '../../src/lib/booking/holds.ts';
+import {
+  calendarEnvForBranchWithDb,
+  type GoogleCalendarEnv,
+} from '../../src/lib/booking/google-calendar.ts';
+import type { AdminDbEnv } from '../../src/lib/admin/d1.ts';
 import {
   getPendingBookingRequest,
   requestIdForHold,
@@ -37,7 +43,7 @@ import {
 } from '../../src/lib/booking/google-calendar.ts';
 import { writeLedgerJson } from '../../src/lib/payments/ledger.ts';
 
-interface Env extends BookingEnv, BookingStorageEnv {
+interface Env extends BookingEnv, BookingStorageEnv, AdminDbEnv, GoogleCalendarEnv {
   BOOKING_OWNER_TOKEN?: string;
   GIFT_OWNER_TOKEN?: string;
   PHOTO_OWNER_TOKEN?: string;
@@ -46,6 +52,7 @@ interface Env extends BookingEnv, BookingStorageEnv {
 interface BookingSlot {
   id: string;
   holdId: string;
+  branchId: BranchId;
   date: string;
   start: string;
   end: string;
@@ -89,11 +96,16 @@ function authorized(request: Request, env: Env): boolean {
   return Boolean(match && constantTimeEqual(match[1]!.trim(), expected));
 }
 
+function branchSlotId(value: unknown): BranchId {
+  return value === 'branch_tampa' ? 'branch_tampa' : 'branch_pensacola';
+}
+
 function slotFromRequest(request: PendingBookingRequest): BookingSlot {
   const resourceIds = request.resourceIds ?? [];
   return {
     id: request.id,
     holdId: request.holdId,
+    branchId: branchSlotId(request.branchId),
     date: request.date,
     start: request.start,
     end: request.end,
@@ -112,6 +124,7 @@ function slotFromHold(hold: BookingHold): BookingSlot {
   return {
     id: hold.id,
     holdId: hold.id,
+    branchId: branchSlotId(hold.branchId),
     date: hold.date,
     start: hold.start,
     end: hold.end,
@@ -171,7 +184,9 @@ export async function onRequestGet(context: { request: Request; env: Env }): Pro
   const slot = resolved.request ? slotFromRequest(resolved.request) : resolved.hold ? slotFromHold(resolved.hold) : null;
   if (!slot) return json({ ok: false, error: 'not_found' }, 404);
   const eventId = resolved.request?.calendarEventId ?? resolved.hold?.calendarEventId;
-  const calendarEvent = eventId ? await getCalendarEvent(env, eventId) : null;
+  const branchId = branchSlotId(resolved.request?.branchId ?? resolved.hold?.branchId);
+  const calendarEnv = eventId ? await calendarEnvForBranchWithDb(env, env.DB, branchId) : null;
+  const calendarEvent = eventId && calendarEnv ? await getCalendarEvent(calendarEnv, eventId) : null;
   return json({
     ok: true,
     request: resolved.request,
@@ -264,6 +279,7 @@ async function validatedSlot(
     date,
     durationMinutes,
     destination: slot.destination,
+    branchId: slot.branchId,
     crewSize,
     ...(requiredResources ? { requiredResourceIds: requiredResources } : {}),
     ignoreHoldId: slot.holdId,
@@ -313,6 +329,8 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
   const { request: pending, hold } = resolved;
   if (!pending && !hold) return json({ ok: false, error: 'not_found' }, 404);
   let slot = pending ? slotFromRequest(pending) : slotFromHold(hold!);
+  const branchTimeZone = branchConfig(slot.branchId)?.timezone ?? bookingConfig.timeZone;
+  const calendarEnv = await calendarEnvForBranchWithDb(env, env.DB, slot.branchId);
 
   if (action === 'release' || action === 'cancel' || action === 'decline') {
     const eventId = pending?.calendarEventId ?? hold?.calendarEventId;
@@ -320,7 +338,8 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       return json({ ok: false, error: 'confirmed_booking_requires_cancel' }, 409);
     }
     if (action === 'cancel' && eventId) {
-      const deleted = await deleteCalendarEvent(env, eventId);
+      if (!calendarEnv) return json({ ok: false, error: 'calendar_not_configured' }, 503);
+      const deleted = await deleteCalendarEvent(calendarEnv, eventId);
       if (!deleted.ok) return json({ ok: false, error: deleted.reason ?? 'calendar_delete_failed' }, 502);
     }
     if (pending) {
@@ -363,8 +382,9 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     });
     if (!validated.ok) return json({ ok: false, error: validated.error }, 409);
     slot = validated.slot;
+    if (!calendarEnv) return json({ ok: false, error: 'calendar_not_configured' }, 503);
 
-    const existingEventId = await findCalendarEventByReference(env, slot.reference);
+    const existingEventId = await findCalendarEventByReference(calendarEnv, slot.reference);
     if (existingEventId) {
       await persistSlot(bucket, pending, hold, slot, {
         status: 'confirmed',
@@ -373,13 +393,13 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
       return json({ ok: true, duplicate: true, eventId: existingEventId, slot, status: 'confirmed' });
     }
 
-    const created = await createCalendarEvent(env, {
+    const created = await createCalendarEvent(calendarEnv, {
       summary: `Sparkling Standard Cleaning — ${slot.reference || 'Booking'}`,
       description: `Owner-confirmed booking for request ${slot.reference || 'unknown'}. Hold ${slot.holdId}. Resources: ${slot.resourceIds.join(', ')}.`,
       location: slot.locationText,
       start: slot.start,
       end: slot.end,
-      timeZone: bookingConfig.timeZone,
+      timeZone: branchTimeZone,
       reference: slot.reference,
       resourceIds: slot.resourceIds,
     });
@@ -406,10 +426,11 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
     if (!validated.ok) return json({ ok: false, error: validated.error }, 409);
     slot = validated.slot;
     if (slot.calendarEventId) {
-      const updated = await updateCalendarEvent(env, slot.calendarEventId, {
+      if (!calendarEnv) return json({ ok: false, error: 'calendar_not_configured' }, 503);
+      const updated = await updateCalendarEvent(calendarEnv, slot.calendarEventId, {
         start: slot.start,
         end: slot.end,
-        timeZone: bookingConfig.timeZone,
+        timeZone: branchTimeZone,
         resourceIds: slot.resourceIds,
       });
       if (!updated.ok) return json({ ok: false, error: updated.reason ?? 'calendar_write_failed' }, 502);
@@ -434,10 +455,11 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
   if (!validated.ok) return json({ ok: false, error: validated.error }, 409);
   slot = validated.slot;
   if (slot.calendarEventId) {
-    const updated = await updateCalendarEvent(env, slot.calendarEventId, {
+    if (!calendarEnv) return json({ ok: false, error: 'calendar_not_configured' }, 503);
+    const updated = await updateCalendarEvent(calendarEnv, slot.calendarEventId, {
       start: slot.start,
       end: slot.end,
-      timeZone: bookingConfig.timeZone,
+      timeZone: branchTimeZone,
       resourceIds: slot.resourceIds,
     });
     if (!updated.ok) return json({ ok: false, error: updated.reason ?? 'calendar_write_failed' }, 502);

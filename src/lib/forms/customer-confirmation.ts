@@ -321,7 +321,12 @@ export function buildCustomerConfirmation(
   const summary = buildRequestSummary(fields);
   const intro = introFor(summary.kind, summary.estimate !== null);
   const payNow = fields.payment_choice === 'pay_now';
-  const steps = nextStepsFor(summary.kind, summary.estimate !== null, payNow);
+  const steps = [...nextStepsFor(summary.kind, summary.estimate !== null, payNow)];
+  if (fields.assignment_status === 'pending_assignment' && summary.kind === 'reservation') {
+    steps.unshift(
+      'Your requested date and start time are pending staffing review. This is not a confirmed appointment, and no payment has been collected for a pending request.',
+    );
+  }
   return {
     // Fixed subject for every request type — never "booking confirmed",
     // "your receipt" or "your invoice" (see docs/operations/FINANCIAL-WORKFLOW.md).

@@ -95,6 +95,7 @@ test('a valid application is stored privately with an optional resume and no liv
 
 test('Tampa applications are rejected until the branch is publicly live', async () => {
   const database = db();
+  database.raw.exec("UPDATE branches SET lifecycle_status = 'setup', status = 'inactive' WHERE id = 'branch_tampa'");
   const request = new Request('https://sparkling-standard.test/api/careers-application', {
     method: 'POST',
     headers: { Origin: 'https://sparkling-standard.test', 'CF-Connecting-IP': '203.0.113.10' },
@@ -122,6 +123,7 @@ test('Tampa applications are rejected until the branch is publicly live', async 
 
 test('public careers options withhold Tampa data until the branch is live', async () => {
   const database = db();
+  database.raw.exec("UPDATE branches SET lifecycle_status = 'setup', status = 'inactive' WHERE id = 'branch_tampa'");
   const inactive = await onCareersOptionsGet({
     request: new Request('https://sparkling-standard.test/api/careers-options'),
     env: { DB: database },

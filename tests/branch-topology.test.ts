@@ -83,7 +83,7 @@ test('branch migration creates the two canonical branches and lifecycle gates', 
     JSON.stringify(rows),
     JSON.stringify([
       { id: BRANCH_PENSACOLA, lifecycle_status: 'live', public_slug: 'pensacola', status: 'active' },
-      { id: BRANCH_TAMPA, lifecycle_status: 'setup', public_slug: 'tampa-bay', status: 'inactive' },
+      { id: BRANCH_TAMPA, lifecycle_status: 'live', public_slug: 'tampa-bay', status: 'active' },
     ]),
   );
   const columns = db.raw.prepare('PRAGMA table_info(pricing_versions)').all().map((column) => column.name);
@@ -93,7 +93,7 @@ test('branch migration creates the two canonical branches and lifecycle gates', 
   assert.equal(indexes.includes('idx_pricing_one_published'), false);
 });
 
-test('pricing versions are isolated per branch and Tampa cannot serve public pricing', async () => {
+test('pricing versions are isolated per branch and Tampa serves its own published pricing', async () => {
   const db = freshDb();
   const snapshot = normalizePricingSnapshot({}).snapshot;
   setPathValue(snapshot, 'owner.hourlyRates.ownerLaborTarget', 41.25);
@@ -117,18 +117,21 @@ test('pricing versions are isolated per branch and Tampa cannot serve public pri
     request: new Request(`https://sparkling-standard.com/api/pricing?branch=${BRANCH_TAMPA}`),
     env: { DB: db },
   });
-  assert.equal(publicResponse.status, 404);
+  assert.equal(publicResponse.status, 200);
+  const publicBody = (await publicResponse.json()) as { branch?: string };
+  assert.equal(publicBody.branch, BRANCH_TAMPA);
 });
 
-test('service branch resolution is server-owned and Tampa is not bookable', async () => {
+test('service branch resolution is server-owned and both approved branches are bookable', async () => {
   const db = freshDb();
   const fromZip = await resolveServiceBranch(db, { zip: '32503', state: 'FL' });
   assert.equal(fromZip.id, BRANCH_PENSACOLA);
   assert.equal(fromZip.bookable, true);
   const requestedTampa = await resolveServiceBranch(db, { requestedBranchId: BRANCH_TAMPA, zip: '33602', state: 'FL' });
   assert.equal(requestedTampa.id, BRANCH_TAMPA);
-  assert.equal(requestedTampa.bookable, false);
-  await assert.rejects(() => assertBookableBranch(db, BRANCH_TAMPA), /branch_not_bookable/);
+  assert.equal(requestedTampa.bookable, true);
+  const bookable = await assertBookableBranch(db, BRANCH_TAMPA);
+  assert.equal(bookable.id, BRANCH_TAMPA);
   const branches = await effectiveBranches(db);
   assert.equal(branches.length, 2);
   assert.equal((await effectiveBranch(db, 'branch_unknown')), null);
@@ -212,6 +215,6 @@ test('a Tampa inquiry is persisted to Tampa without creating a booking', async (
   assert.equal(requests.count, 0, 'Tampa inquiry creates no booking request');
   const tampa = await effectiveBranch(db, BRANCH_TAMPA);
   assert.equal(tampa?.capabilities.inquiries, true);
-  assert.equal(tampa?.capabilities.publicEstimates, false);
-  assert.equal(tampa?.capabilities.fulfillmentVerified, false);
+  assert.equal(tampa?.capabilities.publicEstimates, true);
+  assert.equal(tampa?.capabilities.fulfillmentVerified, true);
 });

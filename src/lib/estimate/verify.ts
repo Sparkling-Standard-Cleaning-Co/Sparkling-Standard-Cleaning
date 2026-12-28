@@ -228,12 +228,21 @@ export function isConfirmedPropertyPin(fields: Record<string, string>): boolean 
   );
 }
 
+interface BranchTravelPolicyOptions {
+  maxOneWayMiles?: number | null;
+  travelEnforcementMode?: 'block' | 'warn';
+  travelWarningMiles?: number | null;
+  travelCriticalMiles?: number | null;
+}
+
 function buildEstimateContext(
   routed: RoutedTravelInfo | undefined,
   fields: Record<string, string>,
   config: PricingConfig,
-  maxOneWayMiles?: number | null,
+  travelPolicy: BranchTravelPolicyOptions = {},
 ): EstimateContext {
+  const maxOneWayMiles = travelPolicy.maxOneWayMiles;
+  const warningOnly = travelPolicy.travelEnforcementMode === 'warn';
   return {
     pricingConfig: config,
     travel: {
@@ -247,7 +256,18 @@ function buildEstimateContext(
         surrounding: config.travel.zoneAdjustments.surrounding.value,
       },
       maxInstantDistanceMiles: config.travel.clientDefaults.maxInstantDistanceMiles.value,
-      ...(typeof maxOneWayMiles === 'number' && maxOneWayMiles > 0 ? { maxOneWayMiles } : {}),
+      ...(!warningOnly && typeof maxOneWayMiles === 'number' && maxOneWayMiles > 0
+        ? { maxOneWayMiles }
+        : {}),
+      ...(travelPolicy.travelEnforcementMode
+        ? { travelEnforcementMode: travelPolicy.travelEnforcementMode }
+        : {}),
+      ...(typeof travelPolicy.travelWarningMiles === 'number' && travelPolicy.travelWarningMiles > 0
+        ? { travelWarningMiles: travelPolicy.travelWarningMiles }
+        : {}),
+      ...(typeof travelPolicy.travelCriticalMiles === 'number' && travelPolicy.travelCriticalMiles > 0
+        ? { travelCriticalMiles: travelPolicy.travelCriticalMiles }
+        : {}),
       maxDrivingMinutes: config.drivingPolicy.maxDrivingMinutes.value,
       reviewBandMinutes: config.drivingPolicy.reviewBandMinutes.value,
     },
@@ -384,7 +404,14 @@ export async function verifyReservationQuote(
   env: QuoteVerificationEnv,
   now: number = Date.now(),
   config: PricingConfig = pricing,
-  options: { branchId?: string; origin?: LatLng | null; travelLimitMiles?: number | null } = {},
+  options: {
+    branchId?: string;
+    origin?: LatLng | null;
+    travelLimitMiles?: number | null;
+    travelEnforcementMode?: 'block' | 'warn';
+    travelWarningMiles?: number | null;
+    travelCriticalMiles?: number | null;
+  } = {},
 ): Promise<QuoteVerification> {
   const configVersion = config.instantQuote.configVersion.value;
   const clientConfigVersion = fields.quote_config_version?.trim() || null;
@@ -514,7 +541,23 @@ export async function verifyReservationQuote(
     pinCheck = 'unknown';
   }
 
-  const estimate = calculateEstimate(draft, buildEstimateContext(routed, fields, config, options.travelLimitMiles));
+  const estimate = calculateEstimate(
+    draft,
+    buildEstimateContext(routed, fields, config, {
+      ...(options.travelLimitMiles !== undefined
+        ? { maxOneWayMiles: options.travelLimitMiles }
+        : {}),
+      ...(options.travelEnforcementMode
+        ? { travelEnforcementMode: options.travelEnforcementMode }
+        : {}),
+      ...(options.travelWarningMiles !== undefined
+        ? { travelWarningMiles: options.travelWarningMiles }
+        : {}),
+      ...(options.travelCriticalMiles !== undefined
+        ? { travelCriticalMiles: options.travelCriticalMiles }
+        : {}),
+    }),
+  );
   breakdown = estimate.pricing;
   ongoingServer = estimate.ongoing
     ? {

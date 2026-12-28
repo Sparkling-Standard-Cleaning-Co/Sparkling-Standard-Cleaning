@@ -561,8 +561,21 @@ let resolvedBranchId = 'branch_pensacola';
           surrounding: pricing.travel.zoneAdjustments.surrounding.value,
         },
         maxInstantDistanceMiles: pricing.travel.clientDefaults.maxInstantDistanceMiles.value,
-        ...(typeof routedForDestination?.travelLimitMiles === 'number' && routedForDestination.travelLimitMiles > 0
+        ...(routedForDestination?.travelEnforcementMode === 'warn'
+          ? { travelEnforcementMode: 'warn' as const }
+          : {}),
+        ...(routedForDestination?.travelEnforcementMode !== 'warn' &&
+        typeof routedForDestination?.travelLimitMiles === 'number' &&
+        routedForDestination.travelLimitMiles > 0
           ? { maxOneWayMiles: routedForDestination.travelLimitMiles }
+          : {}),
+        ...(typeof routedForDestination?.travelWarningMiles === 'number' &&
+        routedForDestination.travelWarningMiles > 0
+          ? { travelWarningMiles: routedForDestination.travelWarningMiles }
+          : {}),
+        ...(typeof routedForDestination?.travelCriticalMiles === 'number' &&
+        routedForDestination.travelCriticalMiles > 0
+          ? { travelCriticalMiles: routedForDestination.travelCriticalMiles }
           : {}),
         maxDrivingMinutes: pricing.drivingPolicy.maxDrivingMinutes.value,
         reviewBandMinutes: pricing.drivingPolicy.reviewBandMinutes.value,
@@ -2986,7 +2999,9 @@ let resolvedBranchId = 'branch_pensacola';
           status.textContent =
             finalized.status === 'alternatives'
               ? `${schedulingCopy || 'That start time is no longer available with your final details.'} No payment has been taken. Choose an available time above, or reserve without paying.`
-              : 'We could not confirm a live held slot for that arrival time, so secure payment cannot start yet. No payment has been taken. Choose another available time or reserve without paying.';
+              : finalized.status === 'preferred' && schedulingCopy
+                ? `${schedulingCopy} No payment has been taken. Use Request to Reserve This Cleaning (Pay Later) to send this preferred date for operational review.`
+                : 'We could not confirm a live held slot for that arrival time, so secure payment cannot start yet. No payment has been taken. Choose another available time or reserve without paying.';
         }
         return;
       }

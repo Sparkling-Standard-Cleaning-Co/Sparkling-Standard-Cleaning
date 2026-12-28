@@ -198,6 +198,13 @@ export interface TravelEstimate {
   adjustment: number;
   requiresManualConfirmation: boolean;
   /**
+   * Internal operational travel distance/time warning. A `warning` or
+   * `critical` level never blocks an eligible service-area customer; it
+   * generates management review context.
+   */
+  operationalTravelWarning?: 'none' | 'warning' | 'critical';
+  operationalTravelWarningReason?: string;
+  /**
    * How travel was established:
    *  - 'route' — a live provider route from the private operating origin
    *    (the only mode that counts as verified travel);
@@ -288,4 +295,10 @@ export interface RoutedTravelInfo {
   branchId?: string;
   /** Editable branch one-way travel limit applied to this route. */
   travelLimitMiles?: number;
+  /** Branch policy: `warn` keeps eligible service-area addresses bookable. */
+  travelEnforcementMode?: 'block' | 'warn';
+  /** Configurable branch warning threshold (one-way miles). */
+  travelWarningMiles?: number;
+  /** Configurable branch elevated-warning threshold (one-way miles). */
+  travelCriticalMiles?: number;
 }

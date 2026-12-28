@@ -258,7 +258,7 @@ const viewMeta: Record<string, [string, string]> = {
   promotions: ['Promotions & Discounts', 'Owner-controlled codes, schedules, limits and redemption reporting.'],
   reviews: ['Google Reviews', 'Completed-service review invitations, branch review links and owner controls.'],
   pricing: ['Pricing & Estimator Control', 'Published prices, draft changes, simulations and version history.'],
-  branches: ['Branches & Launch', 'Pensacola live operations and Tampa Bay prelaunch readiness.'],
+  branches: ['Branches & Launch', 'Pensacola and Tampa Bay operating branches, readiness and launch settings.'],
   settings: ['Settings & Audit', 'Access, security, configuration and audit history.'],
 };
 
@@ -976,12 +976,17 @@ function showApp(nextActor: AdminActor): void {
   suppressViewHistory = true;
   const initialCustomerLocation =
     initialView === 'customers' ? customerFromLocation() : { customerId: '', tab: 'overview' as Customer360TabId };
+  const requestedRecord = new URLSearchParams(window.location.search).get('request') ?? '';
+  const initialRequestId = /^[A-Za-z0-9_-]{2,140}$/.test(requestedRecord) ? requestedRecord : '';
   preserveCustomerLocation = Boolean(initialCustomerLocation.customerId);
   if (initialView === 'customers') initCustomerDirectoryFromLocation();
   void loadView(initialView)
     .then(async () => {
       if (initialView === 'customers' && initialCustomerLocation.customerId) {
         await openCustomer(initialCustomerLocation.customerId, initialCustomerLocation.tab, { history: 'none' });
+      }
+      if (initialView === 'calendar' && initialRequestId) {
+        await openRequest(initialRequestId);
       }
     })
     .catch((error) => setAppError(friendly(error)))
@@ -2644,7 +2649,11 @@ function requestStage(request: Record<string, unknown>): string {
   if (appointment === 'cancelled' || appointment === 'no_show') return 'Declined / cancelled';
   if (['declined', 'released', 'expired'].includes(String(request.status))) return 'Declined / cancelled';
   if (String(request.status) === 'confirmed') return 'Confirmed appointment';
-  if (String(request.status) === 'pending') return 'Pending request';
+  if (String(request.status) === 'pending') {
+    return String(request.assignment_status ?? '') === 'pending_assignment'
+      ? 'Pending assignment review'
+      : 'Pending request';
+  }
   return titleCase(String(request.status ?? ''));
 }
 
@@ -2665,6 +2674,12 @@ function requestReviewReason(request: Record<string, unknown>): string {
     payload = {};
   }
   if (status === 'pending') {
+    const assignmentReason = String(request.review_reason ?? '').trim();
+    if (assignmentReason) return assignmentReason;
+    const travelWarning = String(request.travel_warning_level ?? '').trim();
+    if (travelWarning === 'critical' || travelWarning === 'warning') {
+      return `Travel ${travelWarning === 'critical' ? 'elevated warning' : 'warning'}${Number(request.travel_distance_miles ?? 0) > 0 ? ` (${Number(request.travel_distance_miles).toFixed(1)} mi one way)` : ''}`;
+    }
     const checkoutFailure = String(payload.checkout_failure_reason ?? payload.checkout_error ?? '').trim();
     if (checkoutFailure) return `Checkout failed: ${checkoutFailure}`;
     if (String(request.payment_status ?? '') === 'paid_awaiting_confirmation') return 'Payment received; confirmation checks are pending';
@@ -2752,7 +2767,7 @@ function renderRequestRows(): void {
   }
   target.innerHTML = `<div class="admin-table-scroll"><table class="admin-table"><thead><tr><th><input type="checkbox" data-admin-request-select-all-visible aria-label="Select all visible requests" /></th><th>Start</th><th>Reference</th><th>Customer</th><th>Service</th><th>Property</th><th>Payment</th><th>Status</th><th>Action</th></tr></thead><tbody>${rows.map((request) => {
     const id = String(request.id);
-    return `<tr><td><input type="checkbox" data-admin-request-select value="${esc(id)}" aria-label="Select request ${esc(request.quote_reference ?? id)}" /></td><td>${esc(dateTime(request.start_at))}</td><td>${esc(request.quote_reference)}${Number(request.is_test) === 1 ? ' <span class="admin-status">Test</span>' : ''}</td><td>${esc([request.first_name, request.last_name].filter(Boolean).join(' ') || 'Unlinked request')}</td><td>${esc(requestServiceLabel(request))}</td><td>${esc(requestLocation(request))}</td><td>${esc(requestPayment(request))}</td><td><span class="admin-status">${esc(requestStage(request))}</span>${requestReviewReason(request) ? `<p class="admin-muted">${esc(requestReviewReason(request))}</p>` : ''}</td><td><button class="btn btn--ghost btn--small" type="button" data-admin-action="request-open" data-id="${esc(id)}">Open</button></td></tr>`;
+    return `<tr><td><input type="checkbox" data-admin-request-select value="${esc(id)}" aria-label="Select request ${esc(request.quote_reference ?? id)}" /></td><td>${esc(dateTime(request.start_at))}</td><td>${esc(request.quote_reference)}${Number(request.is_test) === 1 ? ' <span class="admin-status">Test</span>' : ''}</td><td>${esc([request.first_name, request.last_name].filter(Boolean).join(' ') || 'Unlinked request')}</td><td>${esc(requestServiceLabel(request))}</td><td>${esc(requestLocation(request))}</td><td>${esc(requestPayment(request))}</td><td><span class="admin-status">${esc(requestStage(request))}</span>${String(request.assignment_status ?? '') === 'pending_assignment' ? ' <span class="admin-status admin-status--warn">Staffing / review</span>' : ''}${requestReviewReason(request) ? `<p class="admin-muted">${esc(requestReviewReason(request))}</p>` : ''}</td><td><button class="btn btn--ghost btn--small" type="button" data-admin-action="request-open" data-id="${esc(id)}">Open</button></td></tr>`;
   }).join('')}</tbody></table></div>`;
   updateRequestBulkToolbar();
 }
@@ -2850,6 +2865,8 @@ async function openRequest(requestId: string): Promise<void> {
   const status = String(request.status ?? '');
   const pending = status === 'pending';
   const confirmed = Boolean(request.appointment_id);
+  const branchZoneLabel = String(request.branch_id ?? '') === 'branch_tampa' ? 'Eastern' : 'Central';
+  const assignmentPending = String(request.assignment_status ?? '') === 'pending_assignment';
   const customerName = [request.first_name, request.last_name].filter(Boolean).join(' ') || request.company_name || '';
   const email = String(data.email ?? '');
 
@@ -2941,8 +2958,9 @@ async function openRequest(requestId: string): Promise<void> {
           <details class="admin-detail-toggle" style="margin-top:1rem;"><summary>Propose a new time</summary>
             <form class="admin-form" data-form="request-propose">
               <input type="hidden" name="requestId" value="${esc(requestId)}" />
-              <label>Start (Central) <input name="start" type="datetime-local" required /></label>
-              <label>End (Central) <input name="end" type="datetime-local" required /></label>
+              <input type="hidden" name="timeZone" value="${esc(String(request.branch_id ?? '') === 'branch_tampa' ? 'America/New_York' : 'America/Chicago')}" />
+              <label>Start (${esc(branchZoneLabel)}) <input name="start" type="datetime-local" required /></label>
+              <label>End (${esc(branchZoneLabel)}) <input name="end" type="datetime-local" required /></label>
               <button class="btn btn--secondary btn--small" type="submit">Propose This Time</button>
             </form>
           </details>
@@ -2963,8 +2981,9 @@ async function openRequest(requestId: string): Promise<void> {
             <details class="admin-detail-toggle"><summary>Reschedule</summary>
               <form class="admin-form" data-form="request-reschedule">
                 <input type="hidden" name="requestId" value="${esc(requestId)}" />
-                <label>New start (Central) <input name="start" type="datetime-local" required /></label>
-                <label>New end (Central) <input name="end" type="datetime-local" required /></label>
+                <input type="hidden" name="timeZone" value="${esc(String(request.branch_id ?? '') === 'branch_tampa' ? 'America/New_York' : 'America/Chicago')}" />
+                <label>New start (${esc(branchZoneLabel)}) <input name="start" type="datetime-local" required /></label>
+                <label>New end (${esc(branchZoneLabel)}) <input name="end" type="datetime-local" required /></label>
                 <button class="btn btn--secondary btn--small" type="submit">Reschedule Appointment</button>
               </form>
             </details>
@@ -3025,6 +3044,7 @@ async function openRequest(requestId: string): Promise<void> {
       </div>
     </div>
     ${duplicates.length ? `<div class="admin-warning"><strong>Possible duplicate requests.</strong> ${duplicates.map((duplicate) => `${esc(duplicate.quote_reference)} (${esc(dateTime(duplicate.start_at))})`).join(', ')}. Nothing was merged or deleted. Review before confirming.</div>` : ''}
+    ${assignmentPending ? `<div class="admin-warning"><strong>Pending assignment / operational review.</strong> ${esc(String(request.review_reason || payload.review_reason || 'Staffing or capacity could not be confirmed for this request.'))} Requested crew: ${esc(String(payload.required_crew_size || '1'))}. The customer requested this date/window; no payment was collected. Confirm once an eligible crew is available, propose another time, or decline with a reason.</div>` : ''}
     ${Number(request.staffing_pending) === 1 ? `<div class="admin-warning"><strong>Additional cleaner required.</strong> ${esc(request.staffing_reason || 'The assigned crew cannot finish inside the operating window.')} Required crew: ${esc(String(request.appointment_crew_size ?? ''))}. Assign the missing cleaner before the service, or contact the customer with a reschedule or refund option.</div>` : ''}
     <dl class="admin-definition">
       <dt>Requested</dt><dd>${esc(dateTime(request.start_at, request.branch_id))} – ${esc(dateTime(request.end_at, request.branch_id))}</dd>
@@ -8930,7 +8950,7 @@ function careerStatusLabel(value: string): string {
 
 function careerBranchLabel(value: string): string {
   if (value === 'pensacola' || value === 'branch_pensacola') return 'Pensacola';
-  if (value === 'tampa' || value === 'branch_tampa') return 'Tampa future interest';
+  if (value === 'tampa' || value === 'branch_tampa') return 'Tampa Bay';
   return value === 'either' ? 'Either branch' : titleCase(value);
 }
 
@@ -14601,15 +14621,23 @@ document.addEventListener('submit', (event) => {
   if (kind === 'request-decline') void submitRequestAction({ action: 'decline', requestId: value('requestId'), reason: value('reason'), notify: checked('notify') });
   if (kind === 'request-notify') void submitRequestAction({ action: 'notify', requestId: value('requestId') });
   if (kind === 'request-propose' || kind === 'request-reschedule') {
-    const start = iso(value('start'));
-    const end = iso(value('end'));
+    const startRaw = value('start');
+    const endRaw = value('end');
+    const zone = value('timeZone') === 'America/New_York' ? 'America/New_York' : 'America/Chicago';
+    const zoneLabel = zone === 'America/New_York' ? 'Eastern Time' : 'Central Time';
+    const localToIso = (raw: string): string =>
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(raw)
+        ? zonedIso(raw.slice(0, 10), raw.slice(11, 16), zone)
+        : iso(raw);
+    const start = localToIso(startRaw);
+    const end = localToIso(endRaw);
     if (!start || !end) {
-      setAppError('Choose a valid start and end time in Central Time.');
+      setAppError(`Choose a valid start and end time in ${zoneLabel}.`);
     } else {
       void submitRequestAction({
         action: kind === 'request-propose' ? 'propose' : 'reschedule',
         requestId: value('requestId'),
-        date: value('start').slice(0, 10),
+        date: startRaw.slice(0, 10),
         start,
         end,
       });

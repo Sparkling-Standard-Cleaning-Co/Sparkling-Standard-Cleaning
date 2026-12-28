@@ -21,6 +21,7 @@ import {
 } from '../../../src/lib/booking/availability-monitor.ts';
 import { availabilityForDate, availabilityForRange, type BookingEnv } from '../../../src/lib/booking/service.ts';
 import { localMinutesOfDay } from '../../../src/lib/booking/time.ts';
+import { escalateBookingReviewAlerts } from '../../../src/lib/booking/operational-review.ts';
 
 interface Env extends BookingEnv, CommunicationEnv, AdminDbEnv {
   OPS_ALERT_TOKEN?: string;
@@ -412,7 +413,12 @@ export async function onRequestPost(context: { request: Request; env: Env }): Pr
   }
   if (action !== 'probe') return json({ ok: false, error: 'action_invalid' }, 400);
   try {
-    return json(await runProbe(db, context.env, runKey));
+    const result = await runProbe(db, context.env, runKey);
+    const bookingEscalation = await escalateBookingReviewAlerts(db, context.env).catch(() => ({
+      escalated: 0,
+      checked: 0,
+    }));
+    return json({ ...result, bookingEscalation });
   } catch (error) {
     console.error('[booking-health] probe_handler_failed', {
       name: error instanceof Error ? error.name : 'unknown',

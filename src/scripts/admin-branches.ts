@@ -51,6 +51,9 @@ interface BranchSettings {
   originLng: number | null;
   originPlaceId: string;
   travelLimitMiles: number | null;
+  travelEnforcementMode?: 'block' | 'warn';
+  travelWarningMiles?: number;
+  travelCriticalMiles?: number;
   calendarBinding?: {
     configured: boolean;
     source: string;
@@ -250,7 +253,7 @@ function fillForm(): void {
       <dt>Manager</dt><dd>${esc(branch.managerName || 'Active owner account can manage')}</dd>
       <dt>Active bookable staff assigned</dt><dd>${esc(String(branch.staffSummary?.activeBookable ?? 0))}</dd>
       <dt>Branch price book</dt><dd>${pricing ? `${esc(String(pricing.status ?? ''))} version ${esc(String(pricing.latestVersion ?? ''))}${pricing.publishedAt ? ` (published ${esc(String(pricing.publishedAt).slice(0, 10))})` : ''}` : 'Source baseline active; create a branch draft to customize'}</dd>
-      <dt>Public website status</dt><dd>${esc(branch.lifecycle === 'live' ? 'Live / potentially indexable' : branch.lifecycle === 'paused' || branch.lifecycle === 'retired' ? titleCase(branch.lifecycle) : 'Prelaunch (noindex)')}</dd>
+      <dt>Public website status</dt><dd>${esc(branch.lifecycle === 'live' ? 'Live / indexable' : branch.lifecycle === 'paused' || branch.lifecycle === 'retired' ? titleCase(branch.lifecycle) : 'Not public (noindex)')}</dd>
       <dt>Operating hours</dt><dd>${esc(branch.hours?.workdayStart ?? '07:00')}-${esc(branch.hours?.workdayEnd ?? '19:00')} ${esc(branch.timezone)}</dd>
     </dl>`;
   }
@@ -267,6 +270,9 @@ function fillForm(): void {
   set('serviceChurch', branch.services.church);
   set('launchNote', branch.launchNote);
   set('travelLimitMiles', branch.travelLimitMiles === null ? '' : String(branch.travelLimitMiles));
+  set('travelEnforcementMode', branch.travelEnforcementMode ?? 'block');
+  set('travelWarningMiles', String(branch.travelWarningMiles ?? 25));
+  set('travelCriticalMiles', String(branch.travelCriticalMiles ?? 50));
   const branchField = field<HTMLInputElement>('branchId');
   if (branchField) branchField.value = branch.id;
   const addressBlock = document.querySelector<HTMLElement>('[data-branch-form] [data-admin-address-block]');
@@ -486,6 +492,9 @@ async function save(): Promise<void> {
     originLng: data.get('longitude') || null,
     originPlaceId: data.get('placeId'),
     travelLimitMiles: data.get('travelLimitMiles') || null,
+    travelEnforcementMode: data.get('travelEnforcementMode') || 'block',
+    travelWarningMiles: data.get('travelWarningMiles') || null,
+    travelCriticalMiles: data.get('travelCriticalMiles') || null,
     serviceAreaZips: zips,
     serviceStates: [
       ...(data.get('serviceStateFL') ? ['FL'] : []),
@@ -522,7 +531,7 @@ async function save(): Promise<void> {
     branches = result.branches ?? branches;
     renderSelect();
     fillForm();
-    status('Branch setup saved. Pricing publication and public booking remain gated by the lifecycle.', 'ok');
+    status('Branch setup saved. Public pages, pricing and booking follow the saved lifecycle and configuration.', 'ok');
   } catch (error) {
     status(error instanceof Error ? error.message : 'Branch setup could not be saved.', 'error');
   }

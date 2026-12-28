@@ -71,6 +71,9 @@ export function localBusinessNode(site: URL, socialUrls: string[]): JsonLdNode {
       { '@type': 'City', name: 'Cantonment' },
       { '@type': 'Text', name: business.serviceArea.surroundingLabel },
       { '@type': 'Text', name: business.serviceArea.alabamaLabel },
+      { '@type': 'AdministrativeArea', name: 'Pasco County, Florida' },
+      { '@type': 'AdministrativeArea', name: 'Pinellas County, Florida' },
+      { '@type': 'AdministrativeArea', name: 'Hillsborough County, Florida' },
     ],
     paymentAccepted: [...business.payments.accepted, ...business.payments.alternate].join(', '),
     currenciesAccepted: 'USD',
@@ -99,6 +102,9 @@ export function serviceNode(input: {
       { '@type': 'City', name: 'Cantonment' },
       { '@type': 'Text', name: business.serviceArea.surroundingLabel },
       { '@type': 'Text', name: business.serviceArea.alabamaLabel },
+      { '@type': 'AdministrativeArea', name: 'Pasco County, Florida' },
+      { '@type': 'AdministrativeArea', name: 'Pinellas County, Florida' },
+      { '@type': 'AdministrativeArea', name: 'Hillsborough County, Florida' },
     ],
   });
 }

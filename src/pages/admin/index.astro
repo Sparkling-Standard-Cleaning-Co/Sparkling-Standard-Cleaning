@@ -208,7 +208,7 @@ import {
                 <select data-admin-branch-view>
                   <option value="all">All branches</option>
                   <option value="branch_pensacola">Pensacola</option>
-                  <option value="branch_tampa">Tampa Bay (prelaunch)</option>
+                  <option value="branch_tampa">Tampa Bay</option>
                 </select>
               </label>
               <span class="admin-status" data-admin-role></span>
@@ -717,7 +717,7 @@ import {
                 <label>Existing customer (optional) <select name="customerId" data-quick-customer><option value="">New inquiry</option></select></label>
                 <label>Property (optional) <select name="propertyId" data-quick-property><option value="">Choose a customer first</option></select></label>
                 <p class="admin-field--wide admin-muted" data-quick-customer-note role="status" aria-live="polite"></p>
-                <label>Branch <select name="branchId" data-quick-branch data-admin-address-branch><option value="branch_pensacola">Pensacola</option><option value="branch_tampa" disabled>Tampa Bay / Central Florida (inactive)</option></select></label>
+                <label>Branch <select name="branchId" data-quick-branch data-admin-address-branch><option value="branch_pensacola">Pensacola</option><option value="branch_tampa">Tampa Bay</option></select></label>
                 <label>Contact name <input name="customerName" maxlength="200" /></label>
                 <label>Contact email <input name="customerEmail" type="email" maxlength="200" /></label>
                 <label>Contact phone <input name="customerPhone" maxlength="40" /></label>
@@ -1093,7 +1093,7 @@ import {
                   <select name="branch">
                     <option value="">All branches</option>
                     <option value="pensacola">Pensacola</option>
-                    <option value="tampa">Tampa future interest</option>
+                    <option value="tampa">Tampa Bay</option>
                   </select>
                 </label>
                 <label>Position
@@ -2016,7 +2016,7 @@ import {
                 </fieldset>
                 <fieldset class="field admin-field--wide"><legend>Eligible branches</legend>
                   <label><input type="checkbox" name="branches" value="branch_pensacola" /> Pensacola</label>
-                  <label><input type="checkbox" name="branches" value="branch_tampa" /> Tampa Bay / Central Florida (inactive)</label>
+                  <label><input type="checkbox" name="branches" value="branch_tampa" /> Tampa Bay</label>
                 </fieldset>
                 <fieldset class="field admin-field--wide"><legend>Restrictions</legend>
                   <label><input type="checkbox" name="newCustomersOnly" /> New customers only</label>
@@ -2039,8 +2039,8 @@ import {
               <h2 class="admin-section-title">Pricing &amp; Estimator Control</h2>
               <p class="admin-muted">
                 Change the pricing used by the residential, STR, commercial and church estimators.
-                Each branch has an independent immutable price book. Pensacola is live; Tampa Bay
-                remains draft/prelaunch and cannot publish until its launch checks pass.
+                Each branch has an independent immutable price book. Pensacola and Tampa Bay are
+                live public operating branches with their own published baseline.
               </p>
               <label class="admin-inline-field">Pricing branch
                 <select data-pricing-branch></select>
@@ -2087,7 +2087,7 @@ import {
               <div class="admin-detail-head">
                 <div>
                   <h2 class="admin-section-title">Branches &amp; Launch Control</h2>
-                  <p class="admin-muted">One legal entity, independent operating branches. Pensacola is live. Tampa Bay remains prelaunch and cannot publish public pricing or accept bookings until every launch prerequisite is complete and the owner explicitly advances it.</p>
+                  <p class="admin-muted">One legal entity, independent operating branches. Pensacola and Tampa Bay are live. Lifecycle, service area, hours, pricing and branch status can be reviewed and updated here.</p>
                 </div>
                 <button class="btn btn--ghost btn--small" type="button" data-branch-refresh>Refresh</button>
               </div>
@@ -2264,7 +2264,7 @@ import {
 
               <section class="admin-form-section">
                 <h3>Operating origin &amp; travel</h3>
-                <p class="admin-muted">This private branch origin determines customer travel eligibility and dispatch planning. It is never published. Verify it with Google Places before activation.</p>
+                <p class="admin-muted">This private branch origin is the default dispatch reference. It is never published. The approved county/ZIP service area determines customer eligibility; travel distance stays an operational planning and warning metric.</p>
                 <input type="hidden" name="branchId" value="" data-admin-address-branch />
                 <div class="admin-field--wide admin-address-block" data-admin-address-block>
                   <div class="admin-address-grid">
@@ -2280,7 +2280,24 @@ import {
                   </div>
                   <p class="admin-address-status" data-admin-address-status role="status" aria-live="polite"></p>
                 </div>
-                <label>Travel limit (one-way miles) <input name="travelLimitMiles" type="number" min="1" max="500" step="0.5" /></label>
+                <div class="admin-form admin-form--grid">
+                  <label>Travel policy
+                    <select name="travelEnforcementMode">
+                      <option value="warn">Advisory warnings — service area determines eligibility</option>
+                      <option value="block">Legacy hard travel limit</option>
+                    </select>
+                  </label>
+                  <label>Travel warning threshold (one-way miles)
+                    <input name="travelWarningMiles" type="number" min="0" max="500" step="0.5" />
+                  </label>
+                  <label>Travel elevated-warning threshold (one-way miles)
+                    <input name="travelCriticalMiles" type="number" min="0" max="500" step="0.5" />
+                  </label>
+                  <label>Legacy hard travel limit (one-way miles)
+                    <input name="travelLimitMiles" type="number" min="1" max="500" step="0.5" />
+                  </label>
+                </div>
+                <p class="admin-muted">Advisory thresholds notify management about long-distance bookings without rejecting an otherwise eligible address. The legacy hard limit is retained only for Pensacola's existing travel policy.</p>
               </section>
 
               <div data-branch-readiness style="margin-bottom:1rem;"></div>
