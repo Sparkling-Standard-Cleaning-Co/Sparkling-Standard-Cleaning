@@ -6,14 +6,19 @@ owner-reported setting into a code-verified fact. Historical records stay histor
 
 Last reviewed: **2026-12-27** (mobile administration overhaul integrated into the Tampa Bay production release).
 See the release evidence at `docs/verification/2026-12-27-MOBILE-ADMIN-OVERHAUL.md`,
-`docs/verification/2026-12-27-TAMPA-BAY-EXPANSION.md`, `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`,
+`docs/verification/2026-12-27-TAMPA-OPERATIONAL-LAUNCH-CHECKLIST.md`, `docs/verification/2026-12-27-TAMPA-BAY-EXPANSION.md`, `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`,
 the implementation tracker at `docs/verification/2026-12-27-TAMPA-BAY-IMPLEMENTATION-TRACKER.md`, and the Tampa
 launch guide at `docs/operations/TAMPA-BAY-LAUNCH.md`.
 
-**2026-12-27 mobile administration overhaul release - deployed:** application code **`fce0014`** is live on
-`main` and `production-safe` in Cloudflare Pages production deployment
-**`d6e5e143-2cb6-4f8b-bf0e-4fa726d5d589`** (direct upload after the Git-triggered Pages build failed at
-the platform stage). The admin console now renders usable mobile record cards and working forms across all
+**2026-12-27 mobile administration overhaul release - deployed via GitHub → Cloudflare Pages:** application code
+**`f950740`** (includes mobile overhaul `fce0014`, dispatch team roster fix, and Cloudflare Node fix `2c77c91`)
+is live on `main` and `production-safe` through Git-triggered Cloudflare Pages production deployment
+**`caf2876d-e011-4c06-95d0-0a3e55e9449f`** (and preceding verified Git deployment
+**`6e022cf9-2761-4839-8438-8509a7887e7c`** for `2c77c91`). The Git-build root cause was fixed: `.node-version`
+had pinned Node `22.16.0`, but Astro `7.5.3` requires `>=22.23.4`; `.node-version`, `package.json` engines
+and lockfile metadata now require `22.23.4`, and Cloudflare build logs confirm `nodejs@22.23.4` + successful
+Git builds. No manual direct upload is needed for `main` pushes. The admin console now renders usable mobile
+record cards and working forms across all
 26 destinations and secondary workspaces: fixed late CSS max-height table clipping/overlaps, long-value
 wrapping, document tab wrapping, job-action selects, 44px mobile touch targets and 16px mobile inputs,
 compact 24px form checkboxes (also eliminating the 1024px Branch settings overflow), in-flow action menus,

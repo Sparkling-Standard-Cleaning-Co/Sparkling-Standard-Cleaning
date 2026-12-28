@@ -1,7 +1,7 @@
 # Mobile Administration Interface Overhaul — 2026-12-27
 
-**Release source:** `fce0014353c22559b92f81cdb5925066d30ac548` (`fce0014`) on `production-safe` and `main`  
-**Production deployment:** `d6e5e143-2cb6-4f8b-bf0e-4fa726d5d589` (Cloudflare Pages, `main`)  
+**Application release source:** `f9507405b10da704abd975eccce37871c094edfe` (`f950740`, includes `fce0014` mobile overhaul and `2c77c91` Cloudflare Pages Node fix) on `production-safe` and `main`  
+**Production deployment:** Git-triggered Cloudflare Pages deployment `caf2876d-e011-4c06-95d0-0a3e55e9449f` (`main`, source `f950740`); earlier verified deployments `6e022cf9-2761-4839-8438-8509a7887e7c` (`2c77c91`) and `d6e5e143-2cb6-4f8b-bf0e-4fa726d5d589` (`fce0014`)  
 **Baseline:** Tampa Bay multi-location release `5f655f0` / deployment `1ca957ee-434a-40cb-8ae5-5ae3d592ca82`  
 **Database change:** none (remains 92 migrations / 153 tables, 0 foreign-key violations)
 
@@ -29,7 +29,8 @@ Make the administrative console genuinely operable on phones and tablets without
 7. **Off-screen action menus.** Customer/action/header `details` menus now render as in-flow panels on phones, remain inside the viewport and retain all actions.
 8. **Dialogs and drawers.** Confirmation, calendar reschedule, job detail, charge-card and packet-preview dialogs stay within the phone viewport; complex packet-preview, charge-card and pipeline-drawer flows use full-screen mobile layouts with safe scrolling and stacked action buttons. Close actions remain tappable and no longer wrap into fragments.
 9. **Dense forms and filters.** Branch toolbar selector is full-width and tappable; approved ZIPs use a bounded scroll panel; timekeeping staff/account forms stack in one column; document editor padding/font is adapted for phone editing; pricing branch selector is styled; financial/report/gift KPI grids compact on wider phones.
-10. **Desktop preservation.** Responsive fixes live in clearly scoped final mobile rules plus the compact checkbox correction. Desktop table presentation (`display: table`), sidebar rail width, and all existing desktop workflows remain verified at 1024/1280/1440px.
+10. **Dispatch team roster refresh.** The Team card under Dispatch & Coverage now loads its staff roster directly from the dispatch dashboard response (including employee email) instead of waiting for the Jobs view to populate it. The Add team member form and Lead/Solo/Helper qualification + Bookable controls are available immediately in the Team Schedule tab.
+11. **Desktop preservation.** Responsive fixes live in clearly scoped final mobile rules plus the compact checkbox correction. Desktop table presentation (`display: table`), sidebar rail width, and all existing desktop workflows remain verified at 1024/1280/1440px.
 
 ## Validation evidence
 
@@ -64,5 +65,5 @@ New regression test file: `tests/browser/admin-mobile-overhaul.test.mjs` covers:
 ## Residual notes
 
 - Authenticated production business workflows were not executed against the live owner account; they were verified using populated mock-backed browser tests (no secrets or real customer data in test fixtures). The live production check covered the login/admin shell, CSS asset identity and responsive gate.
-- Cloudflare Pages Git-integration builds continued to fail at the platform stage; direct upload of the validated build remains the reliable deployment path.
+- **Cloudflare Git deployment root cause fixed (`2c77c91`).** Cloudflare Pages build logs showed `.node-version` pinned `22.16.0` while Astro `7.5.3` requires Node `>=22.23.4`, causing `Node.js v22.16.0 is not supported by Astro!`. `.node-version`, `package.json` engines, `package-lock.json` root metadata and deployment/operations docs now require `22.23.4`. The next `main` push built using `nodejs@22.23.4` and deployed successfully through Git integration (`6e022cf9-2761-4839-8438-8509a7887e7c` from `2c77c91`) without manual upload. The team roster fix `f950740` then deployed automatically as `caf2876d-e011-4c06-95d0-0a3e55e9449f`. Production stayed healthy throughout.
 - Verified viewport coverage is Chromium plus mobile-admin shell/workflow checks in Firefox and WebKit; physical-device testing is not claimed.
