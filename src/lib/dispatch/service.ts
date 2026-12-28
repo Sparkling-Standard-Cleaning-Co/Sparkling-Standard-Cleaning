@@ -663,7 +663,7 @@ export async function dispatchDashboard(
   const branchOrigin = (await branchTravelOrigin(db, branchId, env)).origin;
   const teamRows = await db
     .prepare(
-      `SELECT tm.id, tm.display_name, tm.branch_id, tm.status, tm.is_bookable, tm.is_solo, tm.is_lead,
+      `SELECT tm.id, tm.display_name, tm.email, tm.branch_id, tm.status, tm.is_bookable, tm.is_solo, tm.is_lead,
               tm.dispatch_services_json, tm.dispatch_equipment_json, tm.dispatch_transport_mode,
               tm.dispatch_can_drive, tm.dispatch_vehicle_seats, tm.dispatch_can_transport_equipment,
               tm.dispatch_max_weekly_hours, tm.dispatch_overtime_approved, tm.workdays,
@@ -716,6 +716,7 @@ export async function dispatchDashboard(
     return ({
     id: row.id,
     name: row.display_name,
+    email: String(row.email ?? ''),
     status: row.status,
     bookable: Number(row.is_bookable) === 1,
     role,

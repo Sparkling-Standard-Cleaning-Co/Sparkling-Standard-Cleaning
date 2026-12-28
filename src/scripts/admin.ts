@@ -8426,6 +8426,7 @@ async function loadQuickEstimate(): Promise<void> {
 interface DispatchTeamMember {
   id: string;
   name: string;
+  email?: string;
   status: string;
   bookable: boolean;
   role: string;
@@ -8755,6 +8756,17 @@ async function loadDispatch(): Promise<void> {
       profileSelect.value = selected;
       setDispatchProfile(selected);
     }
+  }
+  if (Array.isArray(data.team)) {
+    renderTeamTable(data.team.map((member) => ({
+      id: member.id,
+      display_name: member.name,
+      email: member.email ?? '',
+      status: member.status,
+      is_bookable: member.bookable ? 1 : 0,
+      is_solo: member.role === 'solo' ? 1 : 0,
+      is_lead: member.role === 'lead' || member.role === 'solo' ? 1 : 0,
+    })));
   }
 }
 
@@ -9351,6 +9363,24 @@ function renderJobs(): void {
   </section>`).join('');
 }
 
+function renderTeamTable(team: Array<Record<string, unknown>>): void {
+  const teamTarget = document.querySelector<HTMLElement>('[data-admin-team]');
+  if (!teamTarget) return;
+  renderTable(teamTarget, ['Name', 'Email', 'Qualification', 'Bookable', 'Status', 'Actions'], team.map((member) => {
+    const solo = Number(member.is_solo) === 1;
+    const lead = Number(member.is_lead) === 1;
+    const qualification = solo ? 'Solo-qualified' : lead ? 'Lead' : 'Helper';
+    return [
+      esc(member.display_name),
+      esc(member.email),
+      can('job.write') ? `<select class="admin-select" data-team-qualification="${esc(member.id)}"><option value="helper"${!solo && !lead ? ' selected' : ''}>Helper</option><option value="lead"${lead && !solo ? ' selected' : ''}>Lead</option><option value="solo"${solo ? ' selected' : ''}>Solo-qualified</option></select>` : esc(qualification),
+      can('job.write') ? `<input type="checkbox" data-team-bookable="${esc(member.id)}"${Number(member.is_bookable) ? ' checked' : ''} />` : Number(member.is_bookable) ? 'Yes' : 'No',
+      `<span class="admin-status">${esc(member.status)}</span>`,
+      can('job.write') ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="team-save" data-id="${esc(member.id)}">Save</button>` : '',
+    ];
+  }), 'No team members are recorded yet.');
+}
+
 async function loadJobs(): Promise<void> {
   const from = addDateKey(centralTodayKey(), -1825);
   const to = addDateKey(centralTodayKey(), 365);
@@ -9363,23 +9393,9 @@ async function loadJobs(): Promise<void> {
   if (!['today', 'upcoming', 'unassigned', 'in_progress', 'completed', 'cancelled', 'all'].includes(jobView)) jobView = 'upcoming';
   renderJobs();
   await loadDispatch().catch((error) => setAppError(friendly(error)));
-  const teamTarget = document.querySelector<HTMLElement>('[data-admin-team]');
-  if (teamTarget) {
-    renderTable(teamTarget, ['Name', 'Email', 'Qualification', 'Bookable', 'Status', 'Actions'], team.map((member) => {
-      const solo = Number(member.is_solo) === 1;
-      const lead = Number(member.is_lead) === 1;
-      const qualification = solo ? 'Solo-qualified' : lead ? 'Lead' : 'Helper';
-      return [
-        esc(member.display_name),
-        esc(member.email),
-        can('job.write') ? `<select class="admin-select" data-team-qualification="${esc(member.id)}"><option value="helper"${!solo && !lead ? ' selected' : ''}>Helper</option><option value="lead"${lead && !solo ? ' selected' : ''}>Lead</option><option value="solo"${solo ? ' selected' : ''}>Solo-qualified</option></select>` : esc(qualification),
-        can('job.write') ? `<input type="checkbox" data-team-bookable="${esc(member.id)}"${Number(member.is_bookable) ? ' checked' : ''} />` : Number(member.is_bookable) ? 'Yes' : 'No',
-        `<span class="admin-status">${esc(member.status)}</span>`,
-        can('job.write') ? `<button class="btn btn--ghost btn--small" type="button" data-admin-action="team-save" data-id="${esc(member.id)}">Save</button>` : '',
-      ];
-    }), 'No team members are recorded yet.');
-  }
+  renderTeamTable(team);
 }
+
 async function openChecklist(appointmentId: string): Promise<void> {
   const target = document.querySelector<HTMLElement>('[data-admin-checklist]');
   if (!target) return;
