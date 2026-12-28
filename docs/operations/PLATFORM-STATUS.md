@@ -4,11 +4,42 @@ The **single authoritative place for current external-platform status**. Update 
 owner confirmation or direct external verification, and date every change. Never convert an
 owner-reported setting into a code-verified fact. Historical records stay historical.
 
-Last reviewed: **2026-12-27** (mobile administration overhaul integrated into the Tampa Bay production release).
-See the release evidence at `docs/verification/2026-12-27-MOBILE-ADMIN-OVERHAUL.md`,
-`docs/verification/2026-12-27-TAMPA-OPERATIONAL-LAUNCH-CHECKLIST.md`, `docs/verification/2026-12-27-TAMPA-BAY-EXPANSION.md`, `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`,
-the implementation tracker at `docs/verification/2026-12-27-TAMPA-BAY-IMPLEMENTATION-TRACKER.md`, and the Tampa
-launch guide at `docs/operations/TAMPA-BAY-LAUNCH.md`.
+Last reviewed: **2026-12-27/28** (Tampa Bay final production activation).
+See the release evidence at `docs/verification/2026-12-27-TAMPA-BAY-FINAL-ACTIVATION.md` and the updated
+owner guide at `docs/operations/TAMPA-BAY-LAUNCH.md`. Historical release evidence remains at
+`docs/verification/2026-12-27-MOBILE-ADMIN-OVERHAUL.md`,
+`docs/verification/2026-12-27-TAMPA-OPERATIONAL-LAUNCH-CHECKLIST.md`,
+`docs/verification/2026-12-27-TAMPA-BAY-EXPANSION.md`, `docs/verification/2026-12-27-PRODUCTION-ACTIVATION.md`,
+and `docs/verification/2026-12-27-TAMPA-BAY-IMPLEMENTATION-TRACKER.md`.
+
+**2026-12-27/28 Tampa Bay final production activation - LIVE:** application code **`8789fa8`** is live on
+`main` and `production-safe` through automated Cloudflare Pages Git deployment
+**`cdd0bd47-570f-4dc6-b99f-27cf4e43122a`** (Active, branch `main`, source `8789fa8`). Pre-migration
+encrypted backup run **`52212997951`** succeeded (`sparkling-standard-backup-2026-12-28T02-56-20-complete.ssbk`,
+291 files, 15,242,036 bytes, SHA-256 `17904fadf62d8fc587a5a298602965763ffaca50c7238cdb9cf1d808d303a7c2`,
+R2 + OneDrive verified, isolated restore 152 tables / 92 migrations); production D1 migration run
+**`52214453662`** applied migration 0093 → **93 migrations, 153 tables, 0 foreign-key violations** with
+business counts preserved. Tampa Bay is **live/active**: public `/locations/tampa-bay/` is 200
+`index, follow` in the sitemap, `/service-area/` and `/careers/` show Tampa, Tampa pricing version 1
+matches the baseline fingerprint and returns 200, Tampa calendar is connected in `America/New_York`,
+and checkout readiness is live with all payment checks true. Service-area county/ZIP eligibility (127
+ZCTAs in Pasco/Pinellas/Hillsborough) replaces the hard 20-mile Tampa rejection; travel is advisory
+with editable 25-mile warning / 50-mile elevated thresholds (Pensacola retains its 45-mile blocking
+policy). When staffing/capacity cannot confirm a slot, customers can submit a preferred date/window as
+a pending-assignment request (no hold, no appointment, no payment collected); management confirms,
+proposes, reschedules or declines in existing workflows, with deduplicated urgent/critical operational
+alerts, acknowledgement/resolution, direct admin links and scheduled escalation for upcoming
+unresolved appointments. GBP recorded as `prepared` with supplied share link
+`https://share.google/SENvgzIz7X3eXf5mS`, canonical Maps URL, Place ID `ChIJi_Vpj_skGSsRgFv1McDwZ8g`
+and review URL `https://g.page/r/CYBb9THA8GfIEBM/review`; automatic review sending remains off; GBP
+verification was not established from the public listing and does not block booking. Validation:
+`astro check` 0 errors, 45 pages / 2,854 links validate, unit **1,422 tests (1,421 pass, 1 pre-existing
+skip)**, browser **324/324**, Firefox/WebKit **2/2**, smoke 21 pages, perf budget 9 checks, migration
+rehearsal 39 checks, source integrity and factual audit pass. No live charge, refund, booking, hold,
+signature, customer message or calendar event was created by verification. Remaining owner actions:
+complete Hayli's Dispatch & Coverage profile (not required for booking), add real Tampa employee(s)
+for additional capacity, verify/update GBP when eligible. Evidence:
+`docs/verification/2026-12-27-TAMPA-BAY-FINAL-ACTIVATION.md`.
 
 **2026-12-27 mobile administration overhaul release - deployed via GitHub → Cloudflare Pages:** application code
 **`f950740`** (includes mobile overhaul `fce0014`, dispatch team roster fix, and Cloudflare Node fix `2c77c91`)

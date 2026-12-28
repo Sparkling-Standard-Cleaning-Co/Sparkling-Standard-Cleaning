@@ -1,37 +1,42 @@
 ﻿# Tampa Bay launch state
 
-> **2026-12-27 production release:** Tampa Bay multi-location operations are implemented and deployed
-> in source `5f655f0` / production deployment `1ca957ee-434a-40cb-8ae5-5ae3d592ca82`.
-> See `docs/verification/2026-12-27-TAMPA-BAY-EXPANSION.md` for full evidence and the owner launch
-> guide in `C:\Users\thoma\Downloads\Sparkling-Standard-Tampa-Bay-Launch-2026-12-27\`.
-> Tampa remains intentionally **prelaunch** (`setup` / inactive, no public booking/payment) until the
-> owner adds real operating capacity and activates it in Admin -> Branches & Launch.
+> **2026-12-27/28 final production activation:** Tampa Bay is **live / active** in source `8789fa8`
+> / Cloudflare Pages production deployment `cdd0bd47-570f-4dc6-b99f-27cf4e43122a` (automated Git
+> deployment from `main`). See `docs/verification/2026-12-27-TAMPA-BAY-FINAL-ACTIVATION.md`.
+> Public estimates, booking requests, live availability where staffed and payments are active for
+> approved Pasco, Pinellas and Hillsborough County addresses. Pensacola remains live and unchanged.
 
 ## Current state (verified in production)
 
-- Branch ID: `branch_tampa`; lifecycle `setup`; status `inactive`.
-- Public page: `/locations/tampa-bay/` — 200, polished prelaunch page, `noindex, nofollow`, not in sitemap.
-- Inquiry intake: enabled through the Tampa-specific form; creates a Tampa inquiry, never a booking.
-- Public estimates/pricing/availability/booking/payment: disabled at the server until the branch is live.
+- Branch ID: `branch_tampa`; lifecycle `live`; status `active`.
+- Public page: `/locations/tampa-bay/` - 200, `index, follow`, canonical
+  `https://sparkling-standard.com/locations/tampa-bay/`, included in `sitemap-0.xml`.
+- Public services: residential estimator/booking with live availability where staffing supports it;
+  dates without confirmed staffing can still be submitted as a pending-assignment request for
+  operational review (no hold, no payment collected). Commercial/church remain proposal-based.
 - Staff: Hayli's existing employee identity (`team_hayli`) is assigned to Pensacola and Tampa through
   `team_member_branches`; no duplicate employee/admin account. `planning_crews = 0` for Tampa, so no
-  non-personnel capacity is fabricated. A second real employee is an owner action.
+  non-personnel capacity is fabricated. Additional employees are an owner action.
 - Manager: active owner account (Hayli) is configured as Tampa operations manager.
-- Public contact: `(850) 426-8479`, `customer-service@sparkling-standard.com`; hours 7:00 AM–7:00 PM
+- Public contact: `(850) 426-8479`, `customer-service@sparkling-standard.com`; hours 7:00 AM-7:00 PM
   Eastern, seven days (structured hours editable in admin).
-- Coverage: 132 approved Census ZCTAs in Pasco, Pinellas and Hillsborough; editable 20-mile initial
-  one-way travel limit.
+- Coverage: **127** approved Census ZCTAs whose majority land area is in Pasco, Pinellas or
+  Hillsborough; county/ZIP territory determines eligibility. Travel is an operational planning metric
+  with editable advisory thresholds (warning 25 mi / elevated 50 mi one-way); no hard 20-mile booking
+  rejection. Pensacola keeps its existing 45-mile blocking policy.
 - Private operating origin: Ridge Road & US Highway 19, Port Richey, FL 34668, verified via production
   geocode (`28.2804511, -82.7172131`; Pasco County). Internal only; never published or used as a GBP
   address. Editable in Branches & Launch.
 - Tampa calendar: production **Sparkling Standard - Tampa Bookings**, bound to `GOOGLE_CALENDAR_ID_TAMPA`,
-  verified connected in `America/New_York`; no events created by verification.
+  verified connected in `America/New_York`; admin confirm/reschedule now use this branch calendar/timezone.
 - Pricing: existing published Tampa version 1 matches the Pensacola/source baseline fingerprint
   `2026-10-25.engine-calibration-supportive-tax.v1.49705bdc08ec90b4`; each branch has an independent
   price book and owner edits to Tampa do not change Pensacola.
-- Google Business Profile: not created (`not_created`); separate Tampa GBP is an external owner action
-  once genuinely eligible and is not a website-booking prerequisite. Automatic review requests remain
-  off; review URL is empty.
+- Google Business Profile: recorded as `prepared` with supplied public share link
+  `https://share.google/SENvgzIz7X3eXf5mS`, canonical Maps URL, Place ID
+  `ChIJi_Vpj_skGSsRgFv1McDwZ8g`, and review URL
+  `https://g.page/r/CYBb9THA8GfIEBM/review`. Verification status was not established from the public
+  listing and is not a website-booking blocker. Automatic review requests remain off.
 
 ## How branch behavior works
 
@@ -41,8 +46,9 @@
   branch price book. GBP verification is warning-only.
 - The saved branch dispatch origin is authoritative for public booking, pricing/travel verification,
   manual booking and dispatch. Legacy `TRAVEL_ORIGIN` is a Pensacola-only fallback; Tampa never borrows it.
-- Public availability, quote verification and checkout enforce the branch one-way travel limit; an
-  over-limit address requires personal review instead of offering false online slots.
+- Public availability, quote verification and checkout accept every approved county/ZIP service
+  address. Tampa travel thresholds raise internal operational warnings/alerts only; Pensacola's
+  legacy blocking limit remains unchanged.
 - Employees may belong to multiple branches. Public booking resources, manual booking, admin scheduling
   and dispatch use membership; cross-branch appointments block the same employee in both branches.
 - Employee starting origins support branch default, documented personal address, alternate/temporary
@@ -53,26 +59,30 @@
   URL without a deployment. Setting lifecycle back to `paused` or services to `request_only` turns
   public booking back off; Pensacola is independent.
 
-## Owner activation checklist (no deployment required)
+## Owner post-activation checklist (no deployment required)
 
-1. **Staffing and dispatch:** add real Tampa employee(s) in Admin -> Employees; assign branches, workdays,
-   hours, services, equipment, transport and onboarding. In Dispatch & Coverage configure Hayli and other
-   employees' starting origin preference, documented personal address and optional alternate/temporary
-   location. Dispatch recommendations require complete services/equipment/transport/origin setup.
-2. **Branch settings:** Admin -> Branches & Launch -> Tampa Bay: review manager, contact, structured
-   hours/holidays, approved ZIPs, travel limit and origin. Resolve every readiness blocker.
-3. **Pricing:** review the existing Tampa version in Pricing & Estimator Control; edit/publish Tampa only
-   if needed. Leave Pensacola untouched unless intentionally updating it.
-4. **Google Business Profile (optional for website booking):** after genuinely eligible, create/verify the
-   separate Tampa Bay profile externally; record GBP status, identifier, Maps URL and review URL in Branch
-   settings. Never use a virtual office or borrowed address. Automatic review requests stay off.
-5. **Activate:** set Tampa lifecycle to `live` and save. Readiness validates all hard requirements; public
-   page becomes indexable, sitemap includes it, and approved Tampa addresses receive branch-aware
-   estimates, real availability and checkout per saved service settings. Use `planning_crews = 0` while
-   capacity must be real employees only.
-6. **Operate safely:** set lifecycle `paused` or individual services `request_only` at any time to stop
-   public online booking. Review the Travel limit (20 miles default from the Port Richey origin may exclude
-   much of Hillsborough/Pinellas) and staffing before promising full three-county availability.
+1. **Complete Hayli's dispatch profile (recommended):** Admin → Schedule → Dispatch & Coverage →
+   `Team Schedule` → `Employee Dispatch Profile`; record documented service categories, equipment,
+   transportation, workdays/shift and preferred/registered/alternate starting location. This clears
+   internal urgent dispatch-profile alerts and enables dispatch recommendations. It is not required
+   for public booking.
+2. **Add real Tampa employee(s):** Admin → Schedule → Dispatch & Coverage → `Team Schedule` → Team
+   → Add team member; then Admin → Team → Employees & Payroll → `Open file` for branch membership,
+   qualifications, onboarding and pay; configure availability/dispatch profile. For a second
+   simultaneous crew, an additional Lead/Solo bookable employee is required. Multi-person work that
+   cannot yet be staffed is captured as pending-assignment review rather than rejected.
+3. **Branch settings:** Admin → Settings → Branches & Launch → Tampa Bay: review manager, contact,
+   hours/holidays, approved ZIPs/counties, travel enforcement mode and warning/elevated thresholds,
+   origin, GBP fields and lifecycle. Set lifecycle `paused` or a service mode to `request_only` at any
+   time to stop public online booking for that branch; Pensacola is independent.
+4. **Pricing:** Admin → Settings → Pricing & Estimator Control → select Tampa Bay to edit/publish the
+   independent Tampa price book. Leave Pensacola untouched unless intentionally updating it.
+5. **Google Business Profile:** update status/identifier/profile URL/Maps URL/review URL in Branches &
+   Launch after genuine external verification; automatic review requests remain off. Manual review
+   invitations can be sent from Sales & Marketing → Reviews once completed Tampa services exist.
+6. **Operate safely:** review Today dashboard booking-review alerts (urgent/critical), Calendar &
+   Requests pending-assignment queue (confirm/propose/reschedule/decline) and Dispatch & Coverage.
+   Two-person/otherwise unstaffed requests remain pending review with no payment collected.
 
 ## Tax and commercial facts
 
@@ -84,15 +94,17 @@
 - Commercial/church Tampa work remains proposal -> signed agreement -> owner-issued invoice payment
   link; commercial public checkout remains disabled by owner policy. No separate Stripe account.
 
-## Owner/accountant confirmations still recommended
+## Owner/accountant confirmations
 
-- Confirm Florida business-tax registration/local requirements, insurance coverage for Tampa work and
-  agreements/scope before activating public Tampa bookings.
-- Confirm actual staffing, equipment, transport, backup coverage and practical travel limit.
-- Approve Tampa GBP creation/verification when eligible.
+- Insurance/registration readiness was owner-confirmed for this activation. Florida business-tax and
+  local compliance remain the owner's ongoing responsibility; surtax table verifies 2026–2027 and
+  fails closed after 2027-12-31 until re-verified.
+- Staffing is thin (one active/bookable Tampa employee); additional capacity is an owner action.
+- GBP verification status was not established from the public listing; it is recorded as prepared and
+  does not block website booking.
 
 ## Not claimed
 
-No Tampa live booking capability, GBP, review URL, second employee, service revenue, local phone, or
-legal/tax registration is implied by the prelaunch deployment. Verification created no customer,
-charge, booking, signature, message, calendar event or review request.
+No second employee, GBP verification, service revenue, local phone, or live payment charge is implied.
+Production verification created no customer, charge, booking, hold, signature, message, calendar event
+or review request.

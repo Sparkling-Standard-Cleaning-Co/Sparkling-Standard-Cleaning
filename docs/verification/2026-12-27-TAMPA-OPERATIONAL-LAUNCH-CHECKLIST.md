@@ -1,5 +1,11 @@
 # Tampa Bay Operational Launch Checklist — 2026-12-27
 
+> **Superseded by final activation:** Tampa Bay is now live/active (`923c1b9` baseline → `8789fa8`
+> release, Cloudflare production deployment `cdd0bd47-570f-4dc6-b99f-27cf4e43122a`, production D1
+> 93 migrations). See `docs/verification/2026-12-27-TAMPA-BAY-FINAL-ACTIVATION.md`. The 20-mile hard
+> limit was replaced by county/ZIP eligibility with editable advisory travel warning thresholds; the
+> activation and booking-review changes below are historical pre-activation notes.
+
 **Scope:** final safe configuration completion using owner-confirmed decisions; no fabricated employees, availability, records, payments or Pensacola changes.
 **Verified production state:** all items below checked read-only or configured by migration `0092` and the deployed admin builds; no production customer or business record was mutated during verification.
 
